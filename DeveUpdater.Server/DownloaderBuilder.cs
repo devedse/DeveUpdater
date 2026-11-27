@@ -141,7 +141,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             foreach (var arg in new[]
             {
                 "publish", options.DownloaderProject!, "-c", "Release", "-r", rid, "--self-contained", "--nologo",
-                "-p:PublishSingleFile=true", "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+                "-p:PublishSingleFile=true", "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:EnableCompressionInSingleFile=true",
                 "-p:DebugType=none", $"-p:Version={Version}", $"-p:BrandingFile={brandingPath}", $"-p:BrandingIcon={iconPath}", "-o", output,
             })
             {

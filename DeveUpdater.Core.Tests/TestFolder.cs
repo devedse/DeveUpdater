@@ -1,4 +1,4 @@
-namespace DeveUpdater.Core.Tests;
+namespace DeveUpdater.Tests;
 
 /// <summary>A scratch folder that is deleted afterwards, with helpers to write files into it.</summary>
 internal sealed class TestFolder : IDisposable

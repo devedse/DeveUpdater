@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Headless UI checks of the downloader with screenshots; run it with the output folder as argument (artifacts/ui-tests). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <_ILLinkSuppressions Include="..\DeveUpdater.Client\ILLink.Suppressions.xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Client\DeveUpdater.Client.csproj" />
+    <PackageReference Include="Avalonia.Headless" Version="12.1.2" />
+    <PackageReference Include="Avalonia.Skia" Version="12.1.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\DeveUpdater.Core.Tests\TestFolder.cs" Link="TestFolder.cs" />
+    <Compile Include="..\DeveUpdater.Core.Tests\FakeServer.cs" Link="FakeServer.cs" />
+  </ItemGroup>
+</Project>

@@ -5,6 +5,8 @@ using DeveUpdater.Core.Publishing;
 
 namespace DeveUpdater.Core.Tests;
 
+using DeveUpdater.Tests;
+
 /// <summary>A server (catalog + fake HTTP) and a player's install folder, for whole updates.</summary>
 internal sealed class World : IDisposable
 {

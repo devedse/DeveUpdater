@@ -3,6 +3,8 @@ using DeveUpdater.Core.Publishing;
 
 namespace DeveUpdater.Core.Tests;
 
+using DeveUpdater.Tests;
+
 [TestClass]
 public sealed class IndexTests
 {

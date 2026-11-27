@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>deveupdater</AssemblyName>
+    <RootNamespace>DeveUpdater.Cli</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Description>DeveUpdater from the command line: check, install or update an app from a DeveUpdater server, and start it.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Core\DeveUpdater.Core.csproj" />
+  </ItemGroup>
+</Project>

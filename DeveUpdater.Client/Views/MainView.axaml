@@ -1,0 +1,58 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:DeveUpdater.Client.ViewModels"
+             x:Class="DeveUpdater.Client.Views.MainView"
+             x:DataType="vm:MainViewModel">
+  <StackPanel Margin="24,20,24,20" Spacing="16">
+    <!-- The game: icon, name and the build on the server. -->
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+      <Image x:Name="GameIcon" Width="64" Height="64" VerticalAlignment="Top"
+             ToolTip.Tip="The game's icon." />
+      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+        <TextBlock Text="{Binding DisplayName}" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="The game this downloader installs and keeps up to date." />
+        <TextBlock Text="{Binding BuildText}" Opacity="0.7"
+                   IsVisible="{Binding BuildText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                   ToolTip.Tip="The newest build on the server: when it was published, how big it is and how many files it has." />
+      </StackPanel>
+    </Grid>
+
+    <!-- What is going on: one line, the step, a bar and the numbers. -->
+    <StackPanel Spacing="6" AutomationProperties.Name="Status">
+      <TextBlock Text="{Binding Status}" FontWeight="SemiBold" TextWrapping="Wrap"
+                 ToolTip.Tip="What the downloader is doing right now." />
+      <TextBlock Text="{Binding StepText}" Opacity="0.75"
+                 IsVisible="{Binding StepText, Converter={x:Static ObjectConverters.IsNotNull}}"
+                 ToolTip.Tip="An update asks the server, looks at your files, downloads what is missing, builds the new files and installs them." />
+      <ProgressBar Value="{Binding Progress}" Maximum="100" MinHeight="6" IsIndeterminate="{Binding IsIndeterminate}"
+                   IsVisible="{Binding IsWorking}"
+                   ToolTip.Tip="Progress of the current step." />
+      <TextBlock Text="{Binding Detail}" Opacity="0.75" TextWrapping="Wrap"
+                 IsVisible="{Binding Detail, Converter={x:Static ObjectConverters.IsNotNull}}"
+                 ToolTip.Tip="How far the current step is, how fast it goes and how long it should still take." />
+      <TextBlock Text="{Binding Error}" Foreground="#C0392B" TextWrapping="Wrap"
+                 IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
+                 ToolTip.Tip="Why the last attempt did not work." />
+    </StackPanel>
+
+    <!-- Where the game goes. -->
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+      <TextBlock Text="Install folder" VerticalAlignment="Center" Opacity="0.75" />
+      <TextBox Grid.Column="1" Text="{Binding InstallDirectory}" IsReadOnly="True"
+               ToolTip.Tip="Where the game is installed. Files you put there yourself (saves, mods) are never deleted." />
+      <Button Grid.Column="2" Content="Change…" Command="{Binding ChangeFolderCommand}"
+              ToolTip.Tip="Choose another folder. If the game is already there (for example copied from a USB stick), those files are used and only what differs is downloaded." />
+    </Grid>
+
+    <!-- The actions. -->
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+      <Button Content="Check all files" Command="{Binding CheckAllFilesCommand}" IsVisible="{Binding ShowCheckAll}" VerticalAlignment="Center"
+              ToolTip.Tip="Reads every file of the game and repairs anything that is damaged, downloading only what is needed. Takes longer than the normal check, which trusts files whose size and time did not change." />
+      <TextBlock Grid.Column="1" Text="{Binding VersionText}" Opacity="0.5" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right"
+                 ToolTip.Tip="This downloader's version and the server it gets the game from." />
+      <Button Grid.Column="2" Classes="accent" Content="{Binding ButtonText}" Command="{Binding MainActionCommand}"
+              MinWidth="150" Height="40" FontSize="16" HorizontalContentAlignment="Center"
+              ToolTip.Tip="{Binding ButtonTip}" />
+    </Grid>
+  </StackPanel>
+</UserControl>

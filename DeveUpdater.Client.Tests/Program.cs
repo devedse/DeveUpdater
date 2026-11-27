@@ -1,0 +1,228 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Media.Imaging;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using DeveUpdater.Client;
+using DeveUpdater.Client.ViewModels;
+using DeveUpdater.Client.Views;
+using DeveUpdater.Core.Index;
+using DeveUpdater.Core.Publishing;
+using DeveUpdater.Core.Tests;
+using DeveUpdater.Tests;
+
+// Headless checks of the downloader against an in-memory server: install, a download paused half-way, up to date, an
+// automatic update, offline, no build yet, and the "unknown server" message, each rendered (light, and some dark).
+// Screenshots go to the output folder (default artifacts/ui-tests).
+
+AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+SynchronizationContext.SetSynchronizationContext(new AvaloniaSynchronizationContext());
+var output = args.Length == 0 ? "artifacts/ui-tests" : args[0];
+Directory.CreateDirectory(output);
+
+using var server = new TestFolder();
+using var signer = BuildSigner.Create();
+var catalog = new AppCatalog(server.Path, TimeSpan.FromSeconds(30), 4096, signer);
+var now = DateTimeOffset.UtcNow;
+void Publish(string app)
+{
+    now = now.AddMinutes(10);
+    catalog.Tick(now);
+    var state = catalog.Tick(now.AddMinutes(1)).Single(a => a.Name == app);
+    catalog.Publish(state);
+}
+
+server.Write("apps/game1/settings.json", """{ "displayName": "Unreal Game 1" }""");
+server.Write("incoming/game1/UnrealGame1.exe", TestFolder.Random(300_000, 1));
+server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 2));
+server.Write("incoming/game1/Game/Config/DefaultGame.ini", "[/Script/Engine]\n");
+server.Sub("incoming/empty-game");
+Publish("game1");
+catalog.Tick(now.AddMinutes(30));
+
+var fake = new FakeServer(catalog);
+using var install = new TestFolder();
+var context = new ClientContext { App = "game1", DisplayName = "Unreal Game 1", Server = FakeServer.Address, PublicKey = signer.PublicKey, InstallDirectoryOverride = Path.Combine(install.Path, "Unreal Game 1") };
+var window = new MainWindow();
+var model = new MainViewModel(context) { View = window, Handler = fake };
+window.Content = model;
+window.Title = model.WindowTitle;
+window.Show();
+
+// Tooltips on every control (the owner's rule).
+Settle();
+var untipped = window.GetVisualDescendants().OfType<Control>().Where(c => c is Button or TextBox or ProgressBar && ToolTip.GetTip(c) == null).ToList();
+Check(untipped.Count == 0, "every button, text box and progress bar has a tooltip" + (untipped.Count > 0 ? ": missing on " + string.Join(", ", untipped.Select(c => c.GetType().Name)) : string.Empty));
+
+// 1. Not installed yet.
+Await(model.CheckAsync());
+Check(model.State == ScreenState.NotInstalled && model.ButtonText == "Install", "a new player sees Install");
+Check(model.BuildText!.Contains("4.3 MB", StringComparison.Ordinal) && model.BuildText.Contains("3 files", StringComparison.Ordinal), "the build on the server is described: " + model.BuildText);
+Save(window, output, "not-installed");
+
+// 2. Installing, paused half-way through the download so the progress shows.
+using var gate = new ManualResetEventSlim(false);
+int fileRequests = 0;
+fake.Intercept = r =>
+{
+    if (r.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && Interlocked.Increment(ref fileRequests) > 2)
+    {
+        gate.Wait(TimeSpan.FromSeconds(30));
+    }
+
+    return null;
+};
+var installing = model.MainActionCommand.ExecuteAsync(null);
+var until = DateTime.UtcNow.AddSeconds(30);
+while (!(model.StepText?.Contains("Downloading", StringComparison.Ordinal) == true && model.Progress > 0) && DateTime.UtcNow < until)
+{
+    Pump();
+}
+
+Thread.Sleep(700); // a moment more, so the speed and time left appear
+Pump();
+Check(model.State == ScreenState.Working && model.ButtonText == "Cancel" && model.MainActionCommand.CanExecute(null), "while installing the button cancels (and can be clicked)");
+Check(model.StepText!.StartsWith("Step 3 of 5", StringComparison.Ordinal), "the step is named: " + model.StepText);
+Save(window, output, "downloading");
+Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
+Save(window, output, "downloading-dark");
+Application.Current.RequestedThemeVariant = ThemeVariant.Light;
+gate.Set();
+fake.Intercept = null;
+Await(installing);
+Check(model.State == ScreenState.UpToDate && model.ButtonText == "Play", "after installing: Play");
+Check(File.Exists(Path.Combine(install.Path, "Unreal Game 1", "Game", "Content", "Paks", "pakchunk0-Windows.pak")), "the game is in the install folder");
+Save(window, output, "up-to-date");
+
+// 3. A new build: opening the downloader updates by itself, downloading only what changed.
+var pak = File.ReadAllBytes(server["incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak"]);
+pak[2_000_000] ^= 0xFF;
+server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", pak);
+Publish("game1");
+long served = fake.BytesServed;
+Await(model.StartAsync());
+Check(model.State == ScreenState.UpToDate, "the update ran by itself");
+Check(fake.BytesServed - served == 4096, $"one block downloaded ({fake.BytesServed - served} bytes)");
+Check(model.Detail!.Contains("came from files you already had", StringComparison.Ordinal), "the result says what was reused: " + model.Detail);
+Save(window, output, "updated");
+
+// 4. Damaged files: "Check all files" repairs them.
+var installedPak = Path.Combine(install.Path, "Unreal Game 1", "Game", "Content", "Paks", "pakchunk0-Windows.pak");
+var time = File.GetLastWriteTimeUtc(installedPak);
+using (var file = File.OpenWrite(installedPak))
+{
+    file.Write(new byte[10]);
+}
+
+File.SetLastWriteTimeUtc(installedPak, time);
+Await(model.CheckAllFilesCommand.ExecuteAsync(null));
+Check(model.State == ScreenState.UpToDate && File.ReadAllBytes(installedPak).AsSpan().SequenceEqual(pak), "check all files repaired the damage");
+
+// 5. Cancel half-way: what was downloaded is kept.
+server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 3));
+Publish("game1");
+gate.Reset();
+fileRequests = 0;
+fake.Intercept = r =>
+{
+    if (r.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && Interlocked.Increment(ref fileRequests) > 2)
+    {
+        gate.Wait(TimeSpan.FromSeconds(30));
+    }
+
+    return null;
+};
+Await(model.CheckAsync());
+var updating = model.MainActionCommand.ExecuteAsync(null);
+until = DateTime.UtcNow.AddSeconds(30);
+while (model.Progress <= 0 && DateTime.UtcNow < until)
+{
+    Pump();
+}
+
+var cancelling = model.MainActionCommand.ExecuteAsync(null);
+gate.Set();
+Await(cancelling);
+Await(updating);
+Check(model.State == ScreenState.Failed && model.Status.Contains("kept", StringComparison.Ordinal) && model.ButtonText == "Try again", "Cancel stops the update and says nothing is lost");
+Save(window, output, "cancelled");
+fake.Intercept = null;
+Await(model.StartAsync());
+Check(model.State == ScreenState.UpToDate, "trying again finishes the update");
+pak = File.ReadAllBytes(server["incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak"]);
+
+// 6. The server is unreachable, but the game is installed: it can still be played.
+fake.Intercept = _ => throw new HttpRequestException("No such host is known.");
+Await(model.CheckAsync());
+Check(model.State == ScreenState.UpToDate && model.Error!.Contains("Could not reach the server", StringComparison.Ordinal), "offline with an installed game: Play, and why it could not check");
+Save(window, output, "offline");
+fake.Intercept = null;
+
+// 7. The server has no build yet.
+var emptyModel = new MainViewModel(context with { App = "empty-game", DisplayName = "Empty Game", InstallDirectoryOverride = Path.Combine(install.Path, "empty") }) { View = window, Handler = fake };
+window.Content = emptyModel;
+Await(emptyModel.CheckAsync());
+Check(emptyModel.State == ScreenState.NoBuild && emptyModel.ButtonText == "Try again", "no build yet: try again later");
+Save(window, output, "no-build");
+
+// 8. A downloader that does not know its server.
+window.Content = new ProblemViewModel(ClientContext.Create([], out var problem) == null ? problem! : "?");
+Save(window, output, "unknown-server");
+Check(problem!.Contains("--server", StringComparison.Ordinal), "a development build without arguments says how to start it");
+var dev = ClientContext.Create(["--server", "http://localhost:8080", "--app", "game1", "--dir", "/tmp/x"], out _)!;
+Check(dev.App == "game1" && !dev.Branded && dev.InstallDirectory == "/tmp/x", "a development build takes the server and app from the command line");
+Check(context.DefaultInstallDirectory.EndsWith("Unreal Game 1", StringComparison.Ordinal), "the default folder is named after the game: " + context.DefaultInstallDirectory);
+
+Console.WriteLine("All downloader checks passed.");
+return 0;
+
+static void Pump()
+{
+    Dispatcher.UIThread.RunJobs();
+    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+    Thread.Sleep(5);
+}
+
+static void Await(Task task)
+{
+    var until = DateTime.UtcNow.AddMinutes(2);
+    while (!task.IsCompleted)
+    {
+        if (DateTime.UtcNow > until)
+        {
+            throw new TimeoutException("Operation did not finish.");
+        }
+
+        Pump();
+    }
+
+    task.GetAwaiter().GetResult();
+}
+
+static void Check(bool condition, string what)
+{
+    if (!condition)
+    {
+        throw new Exception("Check failed: " + what);
+    }
+
+    Console.WriteLine("  ok: " + what);
+}
+
+static void Settle()
+{
+    for (var i = 0; i < 40; i++)
+    {
+        Pump();
+    }
+}
+
+static void Save(Window window, string output, string name)
+{
+    Settle();
+    using var frame = window.CaptureRenderedFrame() ?? throw new Exception("No rendered frame for " + name);
+    frame.Save(Path.Combine(output, name + ".png"), PngBitmapEncoderOptions.Default);
+    Console.WriteLine("  " + name + ".png");
+}

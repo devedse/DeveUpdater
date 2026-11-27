@@ -1,0 +1,14 @@
+<Project Sdk="MSTest.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.14" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Server\DeveUpdater.Server.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\DeveUpdater.Core.Tests\TestFolder.cs" Link="TestFolder.cs" />
+  </ItemGroup>
+</Project>

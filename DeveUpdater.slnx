@@ -5,8 +5,12 @@
   </Folder>
   <Folder Name="/Apps/">
     <Project Path="DeveUpdater.Server/DeveUpdater.Server.csproj" />
+    <Project Path="DeveUpdater.Client/DeveUpdater.Client.csproj" />
+    <Project Path="DeveUpdater.Cli/DeveUpdater.Cli.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="DeveUpdater.Core.Tests/DeveUpdater.Core.Tests.csproj" />
+    <Project Path="DeveUpdater.Server.Tests/DeveUpdater.Server.Tests.csproj" />
+    <Project Path="DeveUpdater.Client.Tests/DeveUpdater.Client.Tests.csproj" />
   </Folder>
 </Solution>

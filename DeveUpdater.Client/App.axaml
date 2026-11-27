@@ -1,0 +1,19 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sty="using:FluentAvalonia.Styling"
+             xmlns:vm="using:DeveUpdater.Client.ViewModels"
+             xmlns:views="using:DeveUpdater.Client.Views"
+             x:Class="DeveUpdater.Client.App"
+             Name="DeveUpdater"
+             RequestedThemeVariant="Default">
+  <Application.Styles>
+    <!-- Fluent controls, with DeveParTools' teal accent. -->
+    <sty:FluentAvaloniaTheme PreferSystemTheme="False" PreferUserAccentColor="False" CustomAccentColor="#087F8C" />
+  </Application.Styles>
+  <Application.DataTemplates>
+    <DataTemplate DataType="vm:MainViewModel"><views:MainView /></DataTemplate>
+    <DataTemplate DataType="vm:ProblemViewModel">
+      <TextBlock Margin="24" MaxWidth="480" TextWrapping="Wrap" Text="{Binding Message}" />
+    </DataTemplate>
+  </Application.DataTemplates>
+</Application>

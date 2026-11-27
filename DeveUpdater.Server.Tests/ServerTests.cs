@@ -1,0 +1,296 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using DeveUpdater.Core;
+using DeveUpdater.Core.Client;
+using DeveUpdater.Core.Index;
+using DeveUpdater.Core.Publishing;
+using DeveUpdater.Tests;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DeveUpdater.Server.Tests;
+
+/// <summary>The real server (in memory) with its own data folder; publishing is driven by the test.</summary>
+internal sealed class TestServerHost : IDisposable
+{
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+    public TestServerHost(string? password = null, string? downloaderProject = null)
+    {
+        Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("DATA_DIR", Data.Path);
+            b.UseSetting("RUN_WATCHER", "false");
+            b.UseSetting("BLOCK_SIZE", "4KiB");
+            b.UseSetting("SETTLE_SECONDS", "30");
+            b.UseSetting("DOWNLOADER_PROJECT", downloaderProject ?? Path.Combine(Data.Path, "no-such.csproj"));
+            if (password != null)
+            {
+                b.UseSetting("ADMIN_PASSWORD", password);
+            }
+        });
+        Client = Factory.CreateClient();
+    }
+
+    public TestFolder Data { get; } = new();
+
+    public WebApplicationFactory<Program> Factory { get; }
+
+    public HttpClient Client { get; }
+
+    public AppCatalog Catalog => Factory.Services.GetRequiredService<AppCatalog>();
+
+    public BuildSigner Signer => Factory.Services.GetRequiredService<BuildSigner>();
+
+    public void Put(string app, string path, byte[] data) => Data.Write($"incoming/{app}/{path}", data);
+
+    /// <summary>Publishes incoming/{app} as it is now.</summary>
+    public string Publish(string app)
+    {
+        _now = _now.AddMinutes(10);
+        Catalog.Tick(_now);
+        var state = Catalog.Tick(_now.AddMinutes(1)).Single(a => a.Name == app);
+        Assert.AreNotEqual(PublishOutcome.SourceChanged, Catalog.Publish(state));
+        return state.Store.Current!.Fingerprint;
+    }
+
+    public UpdateEngine Engine(string app, string install) => new(new UpdateEngineOptions
+    {
+        Server = Factory.Server.BaseAddress,
+        App = app,
+        PublicKey = Signer.PublicKey,
+        InstallDirectory = install,
+        Handler = Factory.Server.CreateHandler(),
+        MaxRangeBytes = 64 * 1024,
+    });
+
+    public void Dispose()
+    {
+        Client.Dispose();
+        Factory.Dispose();
+        Data.Dispose();
+    }
+}
+
+[TestClass]
+public sealed class ServerTests
+{
+    [TestMethod]
+    public async Task InstallAndUpdate_ThroughTheRealServer()
+    {
+        using var host = new TestServerHost();
+        var pak = TestFolder.Random(600_000, 1);
+        host.Put("game1", "Game.exe", TestFolder.Random(20_000, 2));
+        host.Put("game1", "Game/Content/Paks/pak0.pak", pak);
+        host.Put("game1", "Game/Content/Movies/intro movie.mp4", TestFolder.Random(30_000, 3));
+        string v1 = host.Publish("game1");
+        using var install = new TestFolder();
+        using var engine = host.Engine("game1", install.Path);
+
+        var plan = await engine.UpdateAsync();
+        Assert.AreEqual(650_000, plan.DownloadBytes);
+        CollectionAssert.AreEqual(pak, File.ReadAllBytes(install["Game/Content/Paks/pak0.pak"]));
+        Assert.IsTrue(File.Exists(install["Game/Content/Movies/intro movie.mp4"]), "paths with spaces");
+        Assert.AreEqual(v1, engine.State.Fingerprint);
+
+        // Change a little in the middle of the pak: only that part comes over the wire.
+        pak[300_000] ^= 0xFF;
+        host.Put("game1", "Game/Content/Paks/pak0.pak", pak);
+        host.Publish("game1");
+        var update = await engine.UpdateAsync();
+        Assert.AreEqual(4096, update.DownloadBytes);
+        CollectionAssert.AreEqual(pak, File.ReadAllBytes(install["Game/Content/Paks/pak0.pak"]));
+
+        // The dashboard saw both sessions.
+        var dashboard = await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard);
+        var row = dashboard!.Apps.Single();
+        Assert.AreEqual("game1", row.Name);
+        Assert.AreEqual("Game.exe", row.Launch);
+        Assert.AreEqual(2, row.Recent.Count);
+        Assert.AreEqual("done", row.Recent[0].Report.State);
+        Assert.AreEqual(4096, row.Recent[0].Report.BytesDownloaded);
+        Assert.IsGreaterThanOrEqualTo(654_096, row.ServedToday);
+        string csv = await host.Client.GetStringAsync("api/dashboard/game1/sessions.csv");
+        Assert.AreEqual(3, csv.Trim().Split('\n').Length, "header + 2 sessions");
+        Assert.AreEqual(2, File.ReadAllLines(host.Data["apps/game1/sessions.jsonl"]).Length, "the log is kept on disk");
+    }
+
+    [TestMethod]
+    public async Task Files_AreServedAsRangesOfTheCurrentBuildOnly()
+    {
+        using var host = new TestServerHost();
+        var data = TestFolder.Random(10_000, 4);
+        host.Put("g", "a.bin", data);
+        string v1 = host.Publish("g");
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"api/apps/g/builds/{v1}/files/a.bin");
+        request.Headers.Range = new RangeHeaderValue(100, 199);
+        using var response = await host.Client.SendAsync(request);
+        Assert.AreEqual(HttpStatusCode.PartialContent, response.StatusCode);
+        CollectionAssert.AreEqual(data[100..200], await response.Content.ReadAsByteArrayAsync());
+        StringAssert.Contains(response.Headers.CacheControl!.ToString(), "immutable");
+
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/files/missing.bin")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync($"api/apps/nope/builds/{v1}/index")).StatusCode);
+        var index = BuildIndex.Parse(await host.Client.GetByteArrayAsync($"api/apps/g/builds/{v1}/index"));
+        Assert.AreEqual(v1, index.Fingerprint);
+        byte[] signature = await host.Client.GetByteArrayAsync($"api/apps/g/builds/{v1}/index.sig");
+        Assert.IsTrue(BuildSigner.Verify(host.Signer.PublicKey, index.ToBytes(), signature));
+        Assert.AreEqual(Convert.ToBase64String(host.Signer.PublicKey), await host.Client.GetStringAsync("api/key"));
+
+        host.Put("g", "b.bin", [1, 2, 3]);
+        host.Publish("g");
+        Assert.AreEqual(HttpStatusCode.Gone, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/files/a.bin")).StatusCode, "the old build is gone");
+        Assert.AreEqual(HttpStatusCode.Gone, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/index")).StatusCode);
+
+        var apps = await host.Client.GetFromJsonAsync("api/apps", DeveUpdaterJson.Default.ListAppInfo);
+        Assert.AreEqual(1, apps!.Count);
+        Assert.AreEqual(10_003, apps[0].TotalSize);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/nope")).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Sessions_LiveAndFinished()
+    {
+        using var host = new TestServerHost();
+        host.Put("g", "a.bin", [1]);
+        host.Publish("g");
+        var report = new SessionReport { State = "downloading", ToFingerprint = "x", BytesToDownload = 100, BytesDownloaded = 40 };
+        Assert.AreEqual(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("api/apps/g/sessions/abc123", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await host.Client.PostAsJsonAsync("api/apps/g/sessions/bad-id!", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.PostAsJsonAsync("api/apps/nope/sessions/abc", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
+
+        var row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single();
+        Assert.AreEqual(1, row.Live.Count, "updating right now");
+        Assert.AreEqual(40, row.Live[0].Report.BytesDownloaded);
+
+        await host.Client.PostAsJsonAsync("api/apps/g/sessions/abc123", report with { State = "failed", Message = "disk full" }, DeveUpdaterJson.Default.SessionReport);
+        row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single();
+        Assert.AreEqual(0, row.Live.Count);
+        Assert.AreEqual("disk full", row.Recent.Single().Report.Message);
+
+        // A new tracker (a restarted server) reads the log back.
+        var tracker = new SessionTracker(host.Catalog.AppsDirectory);
+        Assert.AreEqual("failed", tracker.Recent("g").Single().Report.State);
+        File.AppendAllText(host.Data["apps/g/sessions.jsonl"], "{ broken line\n");
+        Assert.AreEqual(1, new SessionTracker(host.Catalog.AppsDirectory).Recent("g").Count);
+    }
+
+    [TestMethod]
+    public async Task Dashboard_IsProtectedByThePassword_DownloadsAreNot()
+    {
+        using var host = new TestServerHost(password: "s3cret");
+        host.Put("g", "Game.exe", [1, 2, 3]);
+        string v1 = host.Publish("g");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("api/dashboard")).StatusCode);
+
+        using var wrong = new HttpRequestMessage(HttpMethod.Get, "api/dashboard");
+        wrong.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:nope")));
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(wrong)).StatusCode);
+        using var garbage = new HttpRequestMessage(HttpMethod.Get, "api/dashboard");
+        garbage.Headers.Authorization = new AuthenticationHeaderValue("Basic", "%%%");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(garbage)).StatusCode);
+
+        using var right = new HttpRequestMessage(HttpMethod.Get, "/");
+        right.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
+        var page = await host.Client.SendAsync(right);
+        Assert.AreEqual(HttpStatusCode.OK, page.StatusCode);
+        StringAssert.Contains(await page.Content.ReadAsStringAsync(), "DeveUpdater");
+
+        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync("api/apps/g")).StatusCode, "players need no password");
+        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/index")).StatusCode);
+        string get = await host.Client.GetStringAsync("get/g");
+        StringAssert.Contains(get, "Download for Windows");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("get/nope")).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Icons_ComeFromTheAppFolderOrTheDefault()
+    {
+        using var host = new TestServerHost();
+        host.Put("g", "Game.exe", [1, 2, 3]);
+        host.Publish("g");
+        var png = await host.Client.GetAsync("icon/g");
+        Assert.AreEqual("image/png", png.Content.Headers.ContentType!.MediaType, "the largest image of the default icon");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("icon/nope")).StatusCode);
+        var app = host.Catalog.Find("g")!;
+        Assert.AreEqual("default", Icons.For(app).Source, "Game.exe is not a real program");
+
+        byte[] bmpIco = [0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 1, 2, 3, 4];
+        host.Data.Write("apps/g/icon.ico", bmpIco);
+        Assert.AreEqual("icon.ico", Icons.For(app).Source);
+        Assert.IsNull(Icons.LargestPng(bmpIco), "not a PNG image");
+        Assert.AreEqual("image/x-icon", (await host.Client.GetAsync("icon/g")).Content.Headers.ContentType!.MediaType);
+        Assert.IsNull(Icons.LargestPng([1, 2]));
+        Assert.IsNotNull(Icons.LargestPng(Icons.Default));
+
+        Assert.IsNull(PeIcons.Extract(host.Data["apps/g/icon.ico"]), "not a program");
+        Assert.IsNull(PeIcons.Extract(host.Data["missing.exe"]));
+        host.Data.Write("fake.exe", [(byte)'M', (byte)'Z', .. new byte[100]]);
+        Assert.IsNull(PeIcons.Extract(host.Data["fake.exe"]), "MZ but no PE header");
+    }
+
+    [TestMethod]
+    public async Task Downloaders_WithoutTheSource_SayWhy()
+    {
+        using var host = new TestServerHost();
+        host.Put("g", "a.bin", [1]);
+        host.Publish("g");
+        var response = await host.Client.GetAsync("download/g/win-x64");
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "cannot build downloaders");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/g/downloader/win-x64/info")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("download/nope/win-x64")).StatusCode);
+        var row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
+        Assert.IsFalse(row.DownloadersAvailable);
+        Assert.AreEqual("not available on this server", row.Apps[0].Downloaders[0].Status);
+    }
+
+    [TestMethod]
+    public void Options_AreReadFromTheEnvironment()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DATA_DIR"] = "/srv/data",
+            ["PUBLIC_BASE_URL"] = "https://updates.example.com",
+            ["SETTLE_SECONDS"] = "12.5",
+            ["BLOCK_SIZE"] = "1MiB",
+            ["DOWNLOADER_RIDS"] = "win-x64, linux-arm64",
+        }).Build();
+        var o = ServerOptions.FromConfiguration(config);
+        Assert.AreEqual("/srv/data", o.DataDirectory);
+        Assert.AreEqual("https://updates.example.com/", o.PublicBaseUrl!.AbsoluteUri);
+        Assert.AreEqual(TimeSpan.FromSeconds(12.5), o.Settle);
+        Assert.AreEqual(1 << 20, o.BlockSize);
+        CollectionAssert.AreEqual(new[] { "win-x64", "linux-arm64" }, o.DownloaderRids.ToArray());
+        Assert.IsNull(o.AdminPassword);
+
+        Assert.AreEqual(65536, ServerOptions.ParseSize("64KB"));
+        Assert.AreEqual(4096, ServerOptions.ParseSize("4096"));
+        Assert.AreEqual(4096, ServerOptions.ParseSize("4096B"));
+
+        using var t = new TestFolder();
+        t.Write("pw.txt", "from-a-secret\n");
+        var withFile = ServerOptions.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ADMIN_PASSWORD_FILE"] = t["pw.txt"] }).Build());
+        Assert.AreEqual("from-a-secret", withFile.AdminPassword);
+
+        Assert.AreEqual("Unreal Game 1 Downloader.exe", DownloaderBuilder.FileNameFor("Unreal Game 1", "win-x64"));
+        Assert.AreEqual("Unreal-Game-1-downloader", DownloaderBuilder.FileNameFor("Unreal Game 1", "linux-x64"));
+        Assert.AreEqual("A_B Downloader.exe", DownloaderBuilder.FileNameFor("A:B", "win-x64"));
+        Assert.AreEqual("Game Downloader.exe", DownloaderBuilder.FileNameFor("...", "win-x64"));
+        Assert.AreEqual("Windows", Dashboard.RidLabel("win-x64"));
+        Assert.AreEqual("macOS", Dashboard.RidLabel("osx-arm64"));
+        Assert.AreEqual("freebsd-x64", Dashboard.RidLabel("freebsd-x64"));
+    }
+}
+
+/// <summary>Typed JSON for the dashboard (the server's own source-generated context).</summary>
+internal static class ServerJsonFor
+{
+    public static System.Text.Json.Serialization.Metadata.JsonTypeInfo<DashboardModel> Dashboard => ServerJson.Default.DashboardModel;
+}

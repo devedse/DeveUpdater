@@ -1,0 +1,104 @@
+using System.Reflection;
+using System.Text.Json;
+using DeveUpdater.Core;
+using DeveUpdater.Core.Client;
+
+namespace DeveUpdater.Client;
+
+/// <summary>
+/// Who this downloader is for: the app, its name, the server and the server's key. A downloader built by the server has
+/// all of it embedded (branding.json); a development build takes it from the command line:
+/// <c>--server http://localhost:8080 --app game1 [--key base64] [--dir folder]</c>.
+/// </summary>
+public sealed record ClientContext
+{
+    public required string App { get; init; }
+
+    public required string DisplayName { get; init; }
+
+    public required Uri Server { get; init; }
+
+    /// <summary>The server's public key, or null in a development build without --key (then it is asked from the server).</summary>
+    public byte[]? PublicKey { get; init; }
+
+    /// <summary>Whether this is a downloader built by the server (it then also updates itself).</summary>
+    public bool Branded { get; init; }
+
+    /// <summary>An install folder given on the command line, which wins over the saved one.</summary>
+    public string? InstallDirectoryOverride { get; init; }
+
+    /// <summary>This program's version (the server's version when it built it; 1.0.0 in development).</summary>
+    public static string Version { get; } = typeof(ClientContext).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
+
+    /// <summary>Where this downloader keeps its own settings: %LOCALAPPDATA%\DeveUpdater\{app}\settings.json.</summary>
+    public string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeveUpdater", App, "settings.json");
+
+    /// <summary>
+    /// The default install folder: %LOCALAPPDATA%\Programs\{name} on Windows (no administrator rights needed), and
+    /// ~/.local/share/{name} elsewhere.
+    /// </summary>
+    public string DefaultInstallDirectory
+    {
+        get
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string name = string.Concat(DisplayName.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c is ':' or '*' or '?' or '"' or '<' or '>' or '|' ? '_' : c)).Trim(' ', '.');
+            return OperatingSystem.IsWindows() ? Path.Combine(local, "Programs", name) : Path.Combine(local, name);
+        }
+    }
+
+    /// <summary>The install folder: the command line's, the one the player chose, or the default.</summary>
+    public string InstallDirectory => InstallDirectoryOverride ?? ClientSettings.Load(SettingsPath).InstallDirectory ?? DefaultInstallDirectory;
+
+    /// <summary>The embedded branding, or the command line; null with a reason when neither says which server to use.</summary>
+    public static ClientContext? Create(string[] args, out string? problem)
+    {
+        problem = null;
+        string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
+        string? dir = Arg("--dir");
+        using var stream = typeof(ClientContext).Assembly.GetManifestResourceStream("DeveUpdater.Branding.json");
+        if (stream != null)
+        {
+            var branding = JsonSerializer.Deserialize(stream, DeveUpdaterJson.Default.Branding)!;
+            return new ClientContext
+            {
+                App = branding.App,
+                DisplayName = branding.DisplayName,
+                Server = new Uri(branding.ServerUrl),
+                PublicKey = Convert.FromBase64String(branding.PublicKey),
+                Branded = true,
+                InstallDirectoryOverride = dir,
+            };
+        }
+
+        if (Arg("--server") is not { } server || Arg("--app") is not { } app)
+        {
+            problem = "This downloader was not made by a DeveUpdater server, so it does not know which game to get. Download it from the server's page, or start it with --server <address> --app <name>.";
+            return null;
+        }
+
+        return new ClientContext
+        {
+            App = app,
+            DisplayName = Arg("--name") ?? app,
+            Server = new Uri(server),
+            PublicKey = Arg("--key") is { } key ? Convert.FromBase64String(key) : null,
+            InstallDirectoryOverride = dir,
+        };
+    }
+
+    /// <summary>The server's key: the embedded one, or (development builds only) the one the server reports.</summary>
+    public async Task<byte[]> PublicKeyAsync(CancellationToken token)
+    {
+        if (PublicKey != null)
+        {
+            return PublicKey;
+        }
+
+        using var http = new HttpClient { BaseAddress = Server, Timeout = TimeSpan.FromSeconds(30) };
+        return Convert.FromBase64String((await http.GetStringAsync("api/key", token).ConfigureAwait(false)).Trim());
+    }
+
+    /// <summary>The program's icon (the app's, when the server built it).</summary>
+    public static Stream? Icon() => typeof(ClientContext).Assembly.GetManifestResourceStream("DeveUpdater.Icon.ico");
+}

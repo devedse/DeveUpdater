@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The downloader players run. The server builds one per app and system (see DownloaderBuilder):
+      dotnet publish -r win-x64 -p:BrandingFile=branding.json -p:BrandingIcon=icon.ico (+ single file, trimmed, ReadyToRun)
+    BrandingFile (app, name, server address, public key) is embedded; BrandingIcon becomes the program's icon.
+    Without them (a development build) the server and app come from the command line.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>DeveUpdater.Client</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <BrandingIcon Condition="'$(BrandingIcon)' == ''">..\Assets\icon.ico</BrandingIcon>
+    <ApplicationIcon>$(BrandingIcon)</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <Description>DeveUpdater downloader: installs a game, keeps it up to date by downloading only what changed, and starts it.</Description>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <_ILLinkSuppressions Include="ILLink.Suppressions.xml" />
+    <EmbeddedResource Include="$(BrandingIcon)" LogicalName="DeveUpdater.Icon.ico" />
+    <EmbeddedResource Include="$(BrandingFile)" LogicalName="DeveUpdater.Branding.json" Condition="'$(BrandingFile)' != ''" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.2" />
+    <PackageReference Include="FluentAvaloniaUI" Version="3.1.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Core\DeveUpdater.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeveUpdater.Client.Tests" />
+  </ItemGroup>
+</Project>
