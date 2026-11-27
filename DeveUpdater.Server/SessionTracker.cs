@@ -16,11 +16,15 @@ public sealed record SessionEntry
     public DateTimeOffset LastSeen { get; init; }
 
     public required SessionReport Report { get; init; }
+
+    /// <summary>Where the downloader's reports came from (the most recent one).</summary>
+    public ClientAddresses? Addresses { get; init; }
 }
 
 /// <summary>
 /// The update sessions the downloaders report: the ones running now ("clients updating right now") and a log of
-/// finished ones per app, kept in apps/{app}/sessions.jsonl (one JSON object per line). Also counts the bytes served.
+/// finished ones per app, kept in apps/{app}/sessions.jsonl (one JSON object per line), with the IP addresses the
+/// reports came from (see <see cref="ClientAddresses"/>). Also counts the bytes served.
 /// </summary>
 public sealed class SessionTracker
 {
@@ -41,10 +45,13 @@ public sealed class SessionTracker
     }
 
     /// <summary>Records a report. A final one ("done", "failed", "cancelled") moves the session to the app's log.</summary>
-    public void Report(string app, string id, SessionReport report)
+    public void Report(string app, string id, SessionReport report, ClientAddresses? addresses = null)
     {
         var now = _time.GetUtcNow();
-        var entry = _live.AddOrUpdate((app, id), _ => new SessionEntry { Id = id, App = app, Started = now, LastSeen = now, Report = report }, (_, old) => old with { LastSeen = now, Report = report });
+        var entry = _live.AddOrUpdate(
+            (app, id),
+            _ => new SessionEntry { Id = id, App = app, Started = now, LastSeen = now, Report = report, Addresses = addresses },
+            (_, old) => old with { LastSeen = now, Report = report, Addresses = addresses ?? old.Addresses });
         if (report.IsFinal)
         {
             _live.TryRemove((app, id), out _);

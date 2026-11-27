@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.HttpOverrides;
 using DeveUpdater.Core;
 using DeveUpdater.Core.Index;
 using DeveUpdater.Core.Publishing;
@@ -32,6 +33,19 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 var app = builder.Build();
+
+// Behind a reverse proxy: first note where the request came from, with the proxy's headers as they arrived (for the
+// session log), then let the proxy's headers set the scheme and host (for the address built into downloaders when
+// PUBLIC_BASE_URL is not set) and the client address.
+app.Use(async (context, next) =>
+{
+    context.Items[ClientAddresses.ItemKey] = ClientAddresses.From(context);
+    await next();
+});
+var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost, ForwardLimit = null };
+forwarded.KnownIPNetworks.Clear();
+forwarded.KnownProxies.Clear();
+app.UseForwardedHeaders(forwarded);
 string dashboardHtml = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.index.html"));
 
 // The dashboard is protected when ADMIN_PASSWORD is set; everything players need stays public.
@@ -100,7 +114,7 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, str
     return Results.File(BuildPaths.Combine(build.FilesDirectory, path), "application/octet-stream", enableRangeProcessing: true);
 });
 
-api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, SessionTracker sessions) =>
+api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, HttpContext context, SessionTracker sessions) =>
 {
     if (catalog.Find(name) == null)
     {
@@ -112,7 +126,7 @@ api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport
         return Results.BadRequest("The session id must be 1–64 letters and digits.");
     }
 
-    sessions.Report(name, id, report);
+    sessions.Report(name, id, report, ClientAddresses.Of(context));
     return Results.NoContent();
 });
 
@@ -210,6 +224,7 @@ namespace DeveUpdater.Server
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(DashboardModel))]
     [JsonSerializable(typeof(SessionEntry))]
+    [JsonSerializable(typeof(ClientAddresses))]
     [JsonSerializable(typeof(BuiltDownloader))]
     public sealed partial class ServerJson : JsonSerializerContext;
 
@@ -271,11 +286,11 @@ namespace DeveUpdater.Server
 
         public static string Csv(IEnumerable<SessionEntry> entries)
         {
-            var csv = new StringBuilder("started,ended,state,from,to,build_bytes,bytes_to_download,bytes_downloaded,blocks_total,blocks_local,blocks_downloaded,files_changed,duration_s,client_version,message\n");
+            var csv = new StringBuilder("started,ended,state,from,to,build_bytes,bytes_to_download,bytes_downloaded,blocks_total,blocks_local,blocks_downloaded,files_changed,duration_s,client_version,player_ip,direct_ip,forwarded_for,message\n");
             foreach (var e in entries)
             {
                 var r = e.Report;
-                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\"\n");
+                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},{e.Addresses?.Player},{e.Addresses?.Direct},\"{e.Addresses?.ForwardedFor}\",\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\"\n");
             }
 
             return csv.ToString();

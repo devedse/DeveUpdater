@@ -84,6 +84,8 @@ function sessionRow(e, live) {
     <td class="num">${local}%</td>
     <td class="num">${r.filesChanged}</td>
     <td class="num">${dur(r.durationMs)}</td>
+    <td title="The player's address, as the reverse proxy reports it${e.addresses?.forwardedFor ? ' (X-Forwarded-For: ' + esc(e.addresses.forwardedFor) + ')' : ''}"><code>${esc(e.addresses?.player ?? '—')}</code></td>
+    <td title="The address that connected to this server: your reverse proxy or tunnel, or the player when there is none."><code>${esc(e.addresses?.direct ?? '—')}</code></td>
   </tr>`;
 }
 
@@ -122,7 +124,7 @@ function appCard(a, model) {
     </div>
     <details ${a.live.length ? 'open' : ''}>
       <summary title="Each update a player ran: from which build to which, how much was downloaded and how much came from their own files.">Update sessions (${a.live.length} running, ${a.recent.length} recent)</summary>
-      ${sessions ? `<table><thead><tr><th>Started</th><th>Build</th><th>State</th><th class="num" title="Downloaded / needed">Downloaded</th><th class="num" title="Share of the changed files that came from the player's own disk">From own files</th><th class="num">Files changed</th><th class="num">Took</th></tr></thead><tbody>${sessions}</tbody></table>` : '<div class="activity" style="padding:0 16px 12px">No sessions yet.</div>'}
+      ${sessions ? `<table><thead><tr><th>Started</th><th>Build</th><th>State</th><th class="num" title="Downloaded / needed">Downloaded</th><th class="num" title="Share of the changed files that came from the player's own disk">From own files</th><th class="num">Files changed</th><th class="num">Took</th><th title="The player's address, as the reverse proxy reports it">Player IP</th><th title="The address that connected to this server (the proxy, or the player without one)">Connected from</th></tr></thead><tbody>${sessions}</tbody></table>` : '<div class="activity" style="padding:0 16px 12px">No sessions yet.</div>'}
     </details>
   </section>`;
 }

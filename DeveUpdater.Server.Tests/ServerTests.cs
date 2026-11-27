@@ -160,24 +160,49 @@ public sealed class ServerTests
         host.Put("g", "a.bin", [1]);
         host.Publish("g");
         var report = new SessionReport { State = "downloading", ToFingerprint = "x", BytesToDownload = 100, BytesDownloaded = 40 };
-        Assert.AreEqual(HttpStatusCode.NoContent, (await host.Client.PostAsJsonAsync("api/apps/g/sessions/abc123", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
+        async Task<HttpStatusCode> Post(string id, SessionReport r, params (string Name, string Value)[] headers)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"api/apps/g/sessions/{id}") { Content = JsonContent.Create(r, DeveUpdaterJson.Default.SessionReport) };
+            foreach (var (name, value) in headers)
+            {
+                request.Headers.TryAddWithoutValidation(name, value);
+            }
+
+            return (await host.Client.SendAsync(request)).StatusCode;
+        }
+
+        // Through Cloudflare and a proxy: the player's address comes from CF-Connecting-IP, and the chain is kept.
+        Assert.AreEqual(HttpStatusCode.NoContent, await Post("abc123", report, ("X-Forwarded-For", "203.0.113.7, 172.18.0.4"), ("CF-Connecting-IP", "198.51.100.9")));
         Assert.AreEqual(HttpStatusCode.BadRequest, (await host.Client.PostAsJsonAsync("api/apps/g/sessions/bad-id!", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.PostAsJsonAsync("api/apps/nope/sessions/abc", report, DeveUpdaterJson.Default.SessionReport)).StatusCode);
 
         var row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single();
         Assert.AreEqual(1, row.Live.Count, "updating right now");
         Assert.AreEqual(40, row.Live[0].Report.BytesDownloaded);
+        Assert.AreEqual("198.51.100.9", row.Live[0].Addresses!.Player);
+        Assert.AreEqual("203.0.113.7, 172.18.0.4", row.Live[0].Addresses!.ForwardedFor);
 
-        await host.Client.PostAsJsonAsync("api/apps/g/sessions/abc123", report with { State = "failed", Message = "disk full" }, DeveUpdaterJson.Default.SessionReport);
+        // Behind a plain proxy: the first X-Forwarded-For entry (the port is dropped).
+        await Post("abc123", report with { State = "failed", Message = "disk full" }, ("X-Forwarded-For", "[2001:db8::5]:4433, 10.0.0.2"));
         row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single();
         Assert.AreEqual(0, row.Live.Count);
         Assert.AreEqual("disk full", row.Recent.Single().Report.Message);
+        Assert.AreEqual("2001:db8::5", row.Recent.Single().Addresses!.Player);
+        StringAssert.Contains(await host.Client.GetStringAsync("api/dashboard/g/sessions.csv"), ",2001:db8::5,");
+
+        // No proxy headers (or nonsense in them): the direct address; X-Real-IP when that is all there is.
+        Assert.AreEqual(HttpStatusCode.NoContent, await Post("def456", report with { State = "done" }, ("X-Real-IP", "192.0.2.44")));
+        Assert.AreEqual(HttpStatusCode.NoContent, await Post("ghi789", report with { State = "done" }, ("X-Forwarded-For", "not-an-ip")));
+        var recent = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single().Recent;
+        Assert.AreEqual("192.0.2.44", recent.Single(e => e.Id == "def456").Addresses!.Player);
+        Assert.AreEqual(recent.Single(e => e.Id == "ghi789").Addresses!.Direct, recent.Single(e => e.Id == "ghi789").Addresses!.Player);
 
         // A new tracker (a restarted server) reads the log back.
         var tracker = new SessionTracker(host.Catalog.AppsDirectory);
-        Assert.AreEqual("failed", tracker.Recent("g").Single().Report.State);
+        Assert.AreEqual("failed", tracker.Recent("g").Single(e => e.Id == "abc123").Report.State);
+        Assert.AreEqual("2001:db8::5", tracker.Recent("g").Single(e => e.Id == "abc123").Addresses!.Player, "the addresses are in the log on disk");
         File.AppendAllText(host.Data["apps/g/sessions.jsonl"], "{ broken line\n");
-        Assert.AreEqual(1, new SessionTracker(host.Catalog.AppsDirectory).Recent("g").Count);
+        Assert.AreEqual(3, new SessionTracker(host.Catalog.AppsDirectory).Recent("g").Count);
     }
 
     [TestMethod]

@@ -12,7 +12,7 @@ everything, and starts the game.
   pak → 1.1 MB downloaded).
 - **Safe**: every build is signed and every block checked; files are swapped in only when all of them are complete;
   the player's own files (saves, mods) are never touched.
-- **A dashboard**: every game, who is updating right now, and a log of every update.
+- **A dashboard**: every game, who is updating right now, and a log of every update (with the player's IP address, and the address of the proxy it came through).
 
 ## Run it
 
