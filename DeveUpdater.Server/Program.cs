@@ -172,6 +172,7 @@ app.MapGet("/icon/{name}", (string name) =>
 
 // The dashboard.
 app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8"));
+app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
 app.MapGet("/api/dashboard", (HttpContext context, SessionTracker sessions, DownloaderBuilder downloaders)
     => Results.Json(Dashboard.Build(catalog, sessions, downloaders, options), ServerJson.Default.DashboardModel));
 app.MapGet("/api/dashboard/{name}/sessions.csv", (string name, SessionTracker sessions) => Results.Text(Dashboard.Csv(sessions.Recent(name, 500)), "text/csv"));

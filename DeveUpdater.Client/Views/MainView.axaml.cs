@@ -14,7 +14,10 @@ public sealed partial class MainView : UserControl
         {
             try
             {
-                GameIcon.Source = new Bitmap(icon);
+                using var memory = new MemoryStream();
+                icon.CopyTo(memory);
+                byte[] ico = memory.ToArray();
+                GameIcon.Source = new Bitmap(new MemoryStream(Core.IcoFile.LargestPng(ico) ?? ico));
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException)
             {

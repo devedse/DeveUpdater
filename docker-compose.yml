@@ -1,20 +1,13 @@
-# DeveUpdater: copy a complete build into ./data/incoming/<game>/ and it is published once the copy has finished.
-# Players download the game's downloader from http://<server>:8080/get/<game>.
 services:
   deveupdater:
     image: ghcr.io/devedse/deveupdater:latest
+    container_name: deveupdater
     restart: unless-stopped
     ports:
       - "8080:8080"
     volumes:
-      # One folder for everything: incoming/ (your builds), apps/ (the server's copies), server/ (key, downloaders).
-      - ./data:/data
+      - ./data:/data                                   # incoming/ (your builds), apps/ and server/ (the server's)
     environment:
-      # The address players use; it is built into every downloader. Without it, the address of the first download is used.
-      PUBLIC_BASE_URL: "http://192.168.1.10:8080/"
-      # A build is published when nothing in incoming/<game> changed for this long.
-      SETTLE_SECONDS: "60"
-      # Protects the dashboard (downloads stay public). Or use ADMIN_PASSWORD_FILE with a Docker secret.
-      ADMIN_PASSWORD: "change-me"
-      # Which downloaders the server builds: win-x64, linux-x64.
-      DOWNLOADER_RIDS: "win-x64,linux-x64"
+      PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into the downloaders)
+      ADMIN_PASSWORD: "change-me"                      # protects the dashboard; downloads stay public
+      SETTLE_SECONDS: "60"                             # publish once nothing changed for this long
