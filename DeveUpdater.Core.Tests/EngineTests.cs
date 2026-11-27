@@ -308,7 +308,8 @@ public sealed class EngineTests
         var plan = await engine.UpdateAsync();
         w.AssertInstalled();
         Assert.IsGreaterThan(0, plan.LocalBytes, "the interrupted download is searched");
-        Assert.IsLessThan((1 << 20) + (8 * 4 * World.Block), w.Server.BytesServed, "barely more than the file once");
+        // At most the 8 ranges that were on their way when it was cancelled are downloaded twice.
+        Assert.IsLessThanOrEqualTo((1 << 20) + (8 * 4 * World.Block), w.Server.BytesServed, "barely more than the file once");
         Assert.IsFalse(Directory.Exists(engine.InterruptedDirectory));
     }
 
