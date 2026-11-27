@@ -30,25 +30,79 @@ public sealed record ClientContext
     /// <summary>This program's version (the server's version when it built it; 1.0.0 in development).</summary>
     public static string Version { get; } = typeof(ClientContext).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
 
+    private readonly string? _settingsPath;
+
     /// <summary>Where this downloader keeps its own settings: %LOCALAPPDATA%\DeveUpdater\{app}\settings.json.</summary>
-    public string SettingsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeveUpdater", App, "settings.json");
+    public string SettingsPath
+    {
+        get => _settingsPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeveUpdater", App, "settings.json");
+        init => _settingsPath = value;
+    }
+
+    /// <summary>The folder this downloader program is in (null for a development build started through dotnet).</summary>
+    public string? ProgramDirectory { get; init; } = SelfUpdate.Program is { } program ? Path.GetDirectoryName(program) : null;
+
+    /// <summary>The game's name as a folder name.</summary>
+    private string FolderName => string.Concat(DisplayName.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c is ':' or '*' or '?' or '"' or '<' or '>' or '|' ? '_' : c)).Trim(' ', '.') is { Length: > 0 } n ? n : App;
 
     /// <summary>
-    /// The default install folder: %LOCALAPPDATA%\Programs\{name} on Windows (no administrator rights needed), and
-    /// ~/.local/share/{name} elsewhere.
+    /// The default install folder: the folder the downloader is in, so "make a folder, put the downloader in it, run
+    /// it" installs the game right there. Run from Downloads, the Desktop, Documents or the home folder itself, it uses
+    /// a subfolder named after the game instead (so the game's files do not end up loose between other downloads).
+    /// A development build uses %LOCALAPPDATA%\Programs\{name} (~/.local/share/{name} elsewhere).
     /// </summary>
     public string DefaultInstallDirectory
     {
         get
         {
+            if (ProgramDirectory is { } here)
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string[] shared = [home, Path.Combine(home, "Downloads"), Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)];
+                bool isShared = shared.Any(s => s.Length > 0 && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(s)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(here)), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase));
+                return isShared ? Path.Combine(here, FolderName) : here;
+            }
+
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string name = string.Concat(DisplayName.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c is ':' or '*' or '?' or '"' or '<' or '>' or '|' ? '_' : c)).Trim(' ', '.');
-            return OperatingSystem.IsWindows() ? Path.Combine(local, "Programs", name) : Path.Combine(local, name);
+            return OperatingSystem.IsWindows() ? Path.Combine(local, "Programs", FolderName) : Path.Combine(local, FolderName);
         }
     }
 
-    /// <summary>The install folder: the command line's, the one the player chose, or the default.</summary>
-    public string InstallDirectory => InstallDirectoryOverride ?? ClientSettings.Load(SettingsPath).InstallDirectory ?? DefaultInstallDirectory;
+    /// <summary>
+    /// The install folder, in this order: the command line's; the downloader's own folder when the game is installed
+    /// there; the folder the game was last installed to or the player chose (so downloading the downloader again does
+    /// not start a second install); otherwise <see cref="DefaultInstallDirectory"/>.
+    /// </summary>
+    public string InstallDirectory
+    {
+        get
+        {
+            if (InstallDirectoryOverride != null)
+            {
+                return InstallDirectoryOverride;
+            }
+
+            if (ProgramDirectory is { } here && File.Exists(Path.Combine(here, ".deveupdater", "installed.json")))
+            {
+                return here;
+            }
+
+            return ClientSettings.Load(SettingsPath).InstallDirectory ?? DefaultInstallDirectory;
+        }
+    }
+
+    /// <summary>Remembers <paramref name="folder"/> as the install folder (after choosing it, and after installing there).</summary>
+    public void RememberInstallDirectory(string folder)
+    {
+        try
+        {
+            new ClientSettings { InstallDirectory = folder }.Save(SettingsPath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Only a convenience.
+        }
+    }
 
     /// <summary>The embedded branding, or the command line; null with a reason when neither says which server to use.</summary>
     public static ClientContext? Create(string[] args, out string? problem)

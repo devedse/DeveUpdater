@@ -242,7 +242,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         InstallDirectory = folder;
-        new ClientSettings { InstallDirectory = folder }.Save(_context.SettingsPath);
+        _context.RememberInstallDirectory(folder);
         await CheckAsync();
     }
 
@@ -265,6 +265,7 @@ public sealed partial class MainViewModel : ObservableObject
             Detail = plan.NothingToDo ? "Nothing needed to change." : $"Downloaded {Format.Bytes(plan.DownloadBytes)}; {Format.Bytes(plan.LocalBytes)} came from files you already had.";
             State = ScreenState.UpToDate;
             Status = "Up to date. Ready to play.";
+            _context.RememberInstallDirectory(InstallDirectory);
         }
         catch (OperationCanceledException)
         {

@@ -44,7 +44,7 @@ catalog.Tick(now.AddMinutes(30));
 
 var fake = new FakeServer(catalog);
 using var install = new TestFolder();
-var context = new ClientContext { App = "game1", DisplayName = "Unreal Game 1", Server = FakeServer.Address, PublicKey = signer.PublicKey, InstallDirectoryOverride = Path.Combine(install.Path, "Unreal Game 1") };
+var context = new ClientContext { App = "game1", DisplayName = "Unreal Game 1", Server = FakeServer.Address, PublicKey = signer.PublicKey, InstallDirectoryOverride = Path.Combine(install.Path, "Unreal Game 1"), SettingsPath = Path.Combine(install.Path, "settings.json") };
 var window = new MainWindow();
 var model = new MainViewModel(context) { View = window, Handler = fake };
 window.Content = model;
@@ -173,7 +173,17 @@ Save(window, output, "unknown-server");
 Check(problem!.Contains("--server", StringComparison.Ordinal), "a development build without arguments says how to start it");
 var dev = ClientContext.Create(["--server", "http://localhost:8080", "--app", "game1", "--dir", "/tmp/x"], out _)!;
 Check(dev.App == "game1" && !dev.Branded && dev.InstallDirectory == "/tmp/x", "a development build takes the server and app from the command line");
-Check(context.DefaultInstallDirectory.EndsWith("Unreal Game 1", StringComparison.Ordinal), "the default folder is named after the game: " + context.DefaultInstallDirectory);
+Check(context.DefaultInstallDirectory.EndsWith("Unreal Game 1", StringComparison.Ordinal), "a development build installs into a folder named after the game: " + context.DefaultInstallDirectory);
+
+// A released downloader installs into its own folder, but not loose into Downloads or onto the Desktop.
+string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+var inFolder = context with { InstallDirectoryOverride = null, ProgramDirectory = Path.Combine(install.Path, "games", "lowbeam") };
+Check(inFolder.DefaultInstallDirectory == Path.Combine(install.Path, "games", "lowbeam"), "the downloader's own folder is the default: " + inFolder.DefaultInstallDirectory);
+var inDownloads = context with { InstallDirectoryOverride = null, ProgramDirectory = Path.Combine(home, "Downloads") };
+Check(inDownloads.DefaultInstallDirectory == Path.Combine(home, "Downloads", "Unreal Game 1"), "run from Downloads: a subfolder named after the game: " + inDownloads.DefaultInstallDirectory);
+var installedHere = context with { InstallDirectoryOverride = null, ProgramDirectory = Path.Combine(install.Path, "Unreal Game 1") };
+Check(installedHere.InstallDirectory == Path.Combine(install.Path, "Unreal Game 1"), "a downloader next to an installed game uses that folder");
+Check(inFolder.InstallDirectory == Path.Combine(install.Path, "Unreal Game 1"), "elsewhere, the folder the game was installed to is remembered (no second install): " + inFolder.InstallDirectory);
 
 Console.WriteLine("All downloader checks passed.");
 return 0;
