@@ -97,7 +97,15 @@ public sealed class PublishingTests
 
         // A file that shrinks or vanishes while it is read counts as "still copying" too.
         File.WriteAllBytes(t["incoming/g/a.bin"], new byte[10]);
-        Assert.AreEqual(PublishOutcome.SourceChanged, app.Store.Publish(app.IncomingDirectory, SourceSnapshot.Take(t["incoming/g"]), signer, 1024, _ => File.Delete(t["incoming/g/b.bin"])));
+        // Deleted once, from the first progress report (on Windows a second delete of a file that is still open fails).
+        int deleted = 0;
+        Assert.AreEqual(PublishOutcome.SourceChanged, app.Store.Publish(app.IncomingDirectory, SourceSnapshot.Take(t["incoming/g"]), signer, 1024, _ =>
+        {
+            if (Interlocked.Exchange(ref deleted, 1) == 0)
+            {
+                File.Delete(t["incoming/g/b.bin"]);
+            }
+        }));
     }
 
     [TestMethod]
