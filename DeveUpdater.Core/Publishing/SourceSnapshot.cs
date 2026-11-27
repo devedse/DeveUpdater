@@ -54,7 +54,13 @@ public sealed class SourceSnapshot
         {
             try
             {
-                entries.Add(new SourceEntry(BuildPaths.Relative(root, file.FullName), file.Length, file.LastWriteTimeUtc.Ticks));
+                string path = BuildPaths.Relative(root, file.FullName);
+                if (BuildPaths.IsStateFolder(path))
+                {
+                    continue;
+                }
+
+                entries.Add(new SourceEntry(path, file.Length, file.LastWriteTimeUtc.Ticks));
             }
             catch (FileNotFoundException)
             {

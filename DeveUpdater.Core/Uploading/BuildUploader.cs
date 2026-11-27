@@ -54,6 +54,9 @@ public sealed record UploadOptions
     public bool Compress { get; init; } = true;
 
     public HttpMessageHandler? Handler { get; init; }
+
+    /// <summary>The uploader's own program file, left out of the build when it is in the folder (default: this process).</summary>
+    public string? Program { get; init; } = Environment.ProcessPath;
 }
 
 /// <summary>
@@ -88,6 +91,33 @@ public sealed class BuildUploader : IDisposable
 
     private string AppPath => $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/uploads";
 
+    /// <summary>
+    /// The files in the folder that are not uploaded: the uploader itself (when it is in the folder) and the
+    /// downloader's .deveupdater folder.
+    /// </summary>
+    public IReadOnlyList<string> LeftOut
+    {
+        get
+        {
+            string root = Path.GetFullPath(_options.Folder);
+            var all = new DirectoryInfo(root).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+                .Select(f => BuildPaths.Relative(root, f.FullName));
+            return all.Where(p => BuildPaths.IsStateFolder(p) || IsSelf(p)).OrderBy(p => p, BuildPaths.Comparer).ToList();
+        }
+    }
+
+    /// <summary>Whether <paramref name="path"/> (in the folder) is the uploader's own program.</summary>
+    private bool IsSelf(string path)
+    {
+        if (_options.Program is not { } program)
+        {
+            return false;
+        }
+
+        string full = Path.GetFullPath(Path.Combine(_options.Folder, path));
+        return string.Equals(full, Path.GetFullPath(program), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Uploads the folder and returns the final status (published).</summary>
     /// <exception cref="UpdateException">The server refused or could not be reached; the message says why.</exception>
     public async Task<UploadStatus> UploadAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
@@ -100,10 +130,10 @@ public sealed class BuildUploader : IDisposable
         var info = await GetJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo, token).ConfigureAwait(false);
 
         // 1. Hash the build.
-        long total = BuildIndexer.ListFiles(_options.Folder).Sum(f => f.Size), hashed = 0;
+        long total = BuildIndexer.ListFiles(_options.Folder, IsSelf).Sum(f => f.Size), hashed = 0;
         progress?.Report(new UploadProgress(UploadStage.Hashing, 0, total, "Reading the build"));
         var files = await Task.Run(
-            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build"))),
+            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build")), token, IsSelf),
             token).ConfigureAwait(false);
         var index = new BuildIndex(info.BlockSize, files);
 

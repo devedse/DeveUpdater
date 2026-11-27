@@ -27,10 +27,11 @@ public static class BuildIndexer
     /// <param name="copyTo">A folder to copy the build to (must not exist yet), or null to only hash.</param>
     /// <param name="progress">Called with the number of further bytes done (from several threads).</param>
     /// <exception cref="SourceChangedException">A file became shorter while it was read, or disappeared.</exception>
-    public static IReadOnlyList<IndexedFile> HashFolder(string source, string? copyTo, int blockSize, int threads = 0, Action<long>? progress = null, CancellationToken token = default)
+    /// <param name="leaveOut">Files (build paths) that are not part of the build, besides the .deveupdater folder.</param>
+    public static IReadOnlyList<IndexedFile> HashFolder(string source, string? copyTo, int blockSize, int threads = 0, Action<long>? progress = null, CancellationToken token = default, Func<string, bool>? leaveOut = null)
     {
         threads = threads > 0 ? threads : Environment.ProcessorCount;
-        var entries = ListFiles(source);
+        var entries = ListFiles(source, leaveOut);
         int chunk = Math.Max(1, ChunkTarget / blockSize) * blockSize;
         var blocks = new BlockHash[entries.Count][];
         var executable = new bool[entries.Count];
@@ -135,12 +136,16 @@ public static class BuildIndexer
         return entries.Select((e, i) => new IndexedFile(e.Path, e.Size, executable[i], blocks[i])).ToList();
     }
 
-    /// <summary>The files below <paramref name="root"/> (hidden ones included), in build order.</summary>
-    public static List<(string Path, string FullPath, long Size)> ListFiles(string root)
+    /// <summary>
+    /// The files of the build below <paramref name="root"/> (hidden ones included), in build order: everything except
+    /// the .deveupdater folder (<see cref="BuildPaths.IsStateFolder"/>) and what <paramref name="leaveOut"/> says.
+    /// </summary>
+    public static List<(string Path, string FullPath, long Size)> ListFiles(string root, Func<string, bool>? leaveOut = null)
     {
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
         return new DirectoryInfo(root).EnumerateFiles("*", options)
             .Select(f => (Path: BuildPaths.Relative(root, f.FullName), f.FullName, Size: f.Length))
+            .Where(f => !BuildPaths.IsStateFolder(f.Path) && leaveOut?.Invoke(f.Path) != true)
             .OrderBy(f => f.Path, BuildPaths.Comparer)
             .ToList();
     }

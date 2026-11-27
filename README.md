@@ -56,6 +56,9 @@ From your build machine, with `deveupdater` from the [latest release](https://gi
 deveupdater upload --server https://updates.example.com --app mygame --dir path/to/build --password <ADMIN_PASSWORD>
 ```
 
+Without `--dir` it uploads the current folder. `deveupdater` itself and any `.deveupdater` folder are left out, so it
+can live in the build folder.
+
 - **Only what the server doesn't have is sent.** The server looks for every block of your build in the build it
   already has, even in files that moved or got content inserted. Files that compress well (the `.exe`, DLLs) are sent
   compressed.

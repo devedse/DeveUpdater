@@ -35,7 +35,7 @@ public sealed class UploadTests
         }
     }
 
-    private static BuildUploader Uploader(TestServerHost host, string app, string folder, HttpMessageHandler? handler = null, string password = Password, bool compress = true) => new(new UploadOptions
+    private static BuildUploader Uploader(TestServerHost host, string app, string folder, HttpMessageHandler? handler = null, string password = Password, bool compress = true, string? program = null) => new(new UploadOptions
     {
         Server = host.Factory.Server.BaseAddress,
         App = app,
@@ -43,6 +43,7 @@ public sealed class UploadTests
         Folder = folder,
         Handler = handler ?? host.Factory.Server.CreateHandler(),
         Compress = compress,
+        Program = program,
     })
     { PollInterval = TimeSpan.FromMilliseconds(20) };
 
@@ -166,6 +167,30 @@ public sealed class UploadTests
         using var plain = await host.Client.SendAsync(request);
         Assert.AreEqual(HttpStatusCode.PartialContent, plain.StatusCode);
         Assert.AreEqual(100, (await plain.Content.ReadAsByteArrayAsync()).Length);
+    }
+
+    [TestMethod]
+    public async Task TheUploaderInTheBuildFolder_LeavesItselfAndDownloaderStateOut()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("Game.exe", [1, 2, 3]);
+        build.Write("Game/Content/a.pak", [4, 5, 6]);
+        build.Write("deveupdater.exe", [7, 7, 7]);
+        build.Write(".deveupdater/installed.json", "{}");
+        build.Write(".deveupdater/staging/x.bin", [8]);
+        using var uploader = Uploader(host, "self", build.Path, program: build["deveupdater.exe"]);
+        CollectionAssert.AreEqual(new[] { ".deveupdater/installed.json", ".deveupdater/staging/x.bin", "deveupdater.exe" }, uploader.LeftOut.ToArray());
+        await uploader.UploadAsync();
+        var current = host.Catalog.Find("self")!.Store.Current!;
+        CollectionAssert.AreEqual(new[] { "Game.exe", "Game/Content/a.pak" }, current.Index.Files.Select(f => f.Path).ToArray());
+        Assert.AreEqual("Game.exe", current.Index.Launch, "one program at the top again, so it knows what to start");
+
+        // Builds copied into incoming/ leave the downloader's folder out as well.
+        host.Put("copied", "Game.exe", [1]);
+        host.Put("copied", ".deveupdater/installed.json", [2]);
+        host.Publish("copied");
+        Assert.AreEqual(1, host.Catalog.Find("copied")!.Store.Current!.Index.Files.Count);
     }
 
     [TestMethod]

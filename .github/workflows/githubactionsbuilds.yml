@@ -94,7 +94,7 @@ jobs:
       shell: bash
       run: |
         mkdir -p dist
-        cp LICENSE publish/cli/
+        # Only the program: it can be unzipped straight into a build folder (the uploader leaves itself out).
         if [ "${{ runner.os }}" = "Windows" ]; then
           (cd publish/cli && 7z a -tzip "../../dist/deveupdater-${{ matrix.rid }}.zip" .)
         else

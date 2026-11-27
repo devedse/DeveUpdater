@@ -23,20 +23,21 @@ public static class Program
                 deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64]
                 deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files]
                 deveupdater play    --dir FOLDER
-                deveupdater upload  --server URL --app NAME --dir BUILD [--password PASSWORD] [--no-compression]
+                deveupdater upload  --server URL --app NAME [--dir BUILD] [--password PASSWORD] [--no-compression]
 
                 check    says whether FOLDER has the server's current build (exit code 3 when not)
                 update   installs or updates FOLDER, downloading only the parts it does not have yet
                          (waits while a new build is being uploaded)
                 play     starts the installed program
-                upload   makes BUILD the server's new build of NAME, sending only what the server does not have
-                         yet; the password is the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD)
+                upload   makes BUILD (default: the current folder) the server's new build of NAME, sending only
+                         what the server does not have yet; the password is the server's ADMIN_PASSWORD (or set
+                         DEVEUPDATER_PASSWORD). deveupdater itself and .deveupdater folders are left out.
                 """);
             return args.Length == 0 ? 2 : 0;
         }
 
         string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
-        string? dir = Arg("--dir");
+        string? dir = Arg("--dir") ?? (args[0] == "upload" ? Directory.GetCurrentDirectory() : null);
         if (dir == null)
         {
             Console.Error.WriteLine("--dir is required.");
@@ -147,6 +148,12 @@ public static class Program
             cancel.Cancel();
         };
         using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Password = password, Folder = folder, Compress = compress });
+        Console.WriteLine($"Uploading {Path.GetFullPath(folder)} as {app}.");
+        foreach (var path in uploader.LeftOut)
+        {
+            Console.WriteLine($"  left out: {path}");
+        }
+
         var status = await uploader.UploadAsync(new UploadConsoleProgress(), cancel.Token);
         Console.WriteLine();
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);

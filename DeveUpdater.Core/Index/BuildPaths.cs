@@ -77,6 +77,15 @@ public static class BuildPaths
         }
     }
 
+    /// <summary>The downloader's own folder in an install (state, staging); never part of a build.</summary>
+    public const string StateFolder = ".deveupdater";
+
+    /// <summary>
+    /// Whether <paramref name="path"/> is in the top-level .deveupdater folder, which is the downloader's bookkeeping
+    /// and never part of a build (in case a build is uploaded or copied from a folder where the downloader also ran).
+    /// </summary>
+    public static bool IsStateFolder(string path) => path == StateFolder || path.StartsWith(StateFolder + "/", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The full path of <paramref name="path"/> below <paramref name="root"/> (after <see cref="Validate"/>).</summary>
     public static string Combine(string root, string path)
     {
