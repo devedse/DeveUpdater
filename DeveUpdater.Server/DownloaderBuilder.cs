@@ -1,0 +1,234 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DeveUpdater.Core;
+using DeveUpdater.Core.Index;
+using DeveUpdater.Core.Publishing;
+
+namespace DeveUpdater.Server;
+
+/// <summary>A downloader built for one app and one system, ready to hand out.</summary>
+public sealed record BuiltDownloader(string Path, string FileName, string Version, long Size, string Sha256);
+
+/// <summary>
+/// Builds the branded downloader of an app: the DeveUpdater.Client project, published as one self-contained program
+/// with the app's icon and with the app's name, the server's address and the server's public key inside it.
+/// </summary>
+/// <remarks>
+/// <para>The container has the .NET SDK and the downloader's source (with its packages already restored), so this is
+/// a <c>dotnet publish</c> per app and system:</para>
+/// <code>
+/// dotnet publish DeveUpdater.Client -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true
+///     -p:PublishReadyToRun=true -p:BrandingFile=branding.json -p:BrandingIcon=icon.ico
+/// </code>
+/// <para>That takes a minute or two, so results are kept in server/downloaders/{app}/{rid}/{key}, where the key is a
+/// hash of everything that goes in (server version, system, name, address, public key, icon). A new icon or server
+/// version gives a new key and so a new build; players' downloaders update themselves to it.</para>
+/// </remarks>
+public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer, ILogger<DownloaderBuilder> log)
+{
+    private readonly SemaphoreSlim _one = new(1, 1);
+    private readonly ConcurrentDictionary<string, Task<BuiltDownloader>> _jobs = new();
+    private readonly ConcurrentDictionary<(string App, string Rid), string> _status = new();
+
+    /// <summary>The server's version, which is also the version of the downloaders it builds.</summary>
+    public static string Version { get; } = typeof(DownloaderBuilder).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
+
+    public bool Available => options.DownloaderProject != null && File.Exists(options.DownloaderProject);
+
+    public IReadOnlyList<string> Rids => options.DownloaderRids;
+
+    /// <summary>"ready", "building", "failed: …" or "not built yet", for the dashboard.</summary>
+    public string Status(string app, string rid) => !Available ? "not available on this server" : _status.GetValueOrDefault((app, rid), "not built yet");
+
+    /// <summary>The downloader of <paramref name="app"/> for <paramref name="rid"/>, built first when needed.</summary>
+    /// <param name="serverUrl">The address built into it.</param>
+    public Task<BuiltDownloader> GetAsync(AppState app, string rid, Uri serverUrl, CancellationToken token)
+    {
+        if (!Available)
+        {
+            throw new InvalidOperationException("This server has no downloader source (DOWNLOADER_PROJECT), so it cannot build downloaders.");
+        }
+
+        if (!Rids.Contains(rid))
+        {
+            throw new ArgumentException($"There is no downloader for {rid}; this server builds {string.Join(", ", Rids)}.", nameof(rid));
+        }
+
+        var (ico, _) = Icons.For(app);
+        var branding = new Branding { App = app.Name, DisplayName = app.DisplayName, ServerUrl = serverUrl.AbsoluteUri, PublicKey = Convert.ToBase64String(signer.PublicKey) };
+        byte[] brandingJson = JsonSerializer.SerializeToUtf8Bytes(branding, DeveUpdaterJson.Default.Branding);
+        string key = Key(rid, brandingJson, ico);
+        string folder = Path.Combine(options.DataDirectory, "server", "downloaders", app.Name, rid, key);
+        if (TryLoad(folder) is { } done)
+        {
+            _status[(app.Name, rid)] = "ready";
+            return Task.FromResult(done);
+        }
+
+        return _jobs.GetOrAdd(folder, key => Task.Run(async () =>
+        {
+            try
+            {
+                return await BuildAsync(app, rid, folder, brandingJson, ico, token);
+            }
+            finally
+            {
+                _jobs.TryRemove(key, out var _);
+            }
+        }, CancellationToken.None));
+    }
+
+    /// <summary>Signed facts about a built downloader, for the self-update of downloaders that are already out there.</summary>
+    public DownloaderInfo Describe(string app, string rid, BuiltDownloader built) => new()
+    {
+        Version = built.Version,
+        Size = built.Size,
+        Sha256 = built.Sha256,
+        Signature = Convert.ToBase64String(signer.Sign(Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(app, rid, built.Version, built.Size, built.Sha256)))),
+    };
+
+    private static string Key(string rid, byte[] branding, byte[] ico)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(Version + "\n" + rid + "\n"));
+        hash.AppendData(branding);
+        hash.AppendData(ico);
+        return Convert.ToHexStringLower(hash.GetHashAndReset())[..16];
+    }
+
+    private static BuiltDownloader? TryLoad(string folder)
+    {
+        string meta = Path.Combine(folder, "downloader.json");
+        if (!File.Exists(meta))
+        {
+            return null;
+        }
+
+        try
+        {
+            var built = JsonSerializer.Deserialize(File.ReadAllText(meta), ServerJson.Default.BuiltDownloader);
+            return built != null && File.Exists(built.Path) ? built : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<BuiltDownloader> BuildAsync(AppState app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
+    {
+        _status[(app.Name, rid)] = "waiting for another build";
+        await _one.WaitAsync(token);
+        try
+        {
+            _status[(app.Name, rid)] = "building";
+            string work = folder + ".work";
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, recursive: true);
+            }
+
+            Directory.CreateDirectory(work);
+            string brandingPath = Path.Combine(work, "branding.json"), iconPath = Path.Combine(work, "icon.ico");
+            await File.WriteAllBytesAsync(brandingPath, branding, token);
+            await File.WriteAllBytesAsync(iconPath, ico, token);
+            string output = Path.Combine(work, "publish");
+            var start = new ProcessStartInfo(DotnetExecutable) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            foreach (var arg in new[]
+            {
+                "publish", options.DownloaderProject!, "-c", "Release", "-r", rid, "--self-contained", "--nologo",
+                "-p:PublishSingleFile=true", "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+                "-p:DebugType=none", $"-p:Version={Version}", $"-p:BrandingFile={brandingPath}", $"-p:BrandingIcon={iconPath}", "-o", output,
+            })
+            {
+                start.ArgumentList.Add(arg);
+            }
+
+            start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            start.Environment["DOTNET_NOLOGO"] = "1";
+            log.LogInformation("Building the {Rid} downloader of {App}", rid, app.Name);
+            var clock = Stopwatch.StartNew();
+            using var process = Process.Start(start)!;
+            var stdout = process.StandardOutput.ReadToEndAsync(token);
+            var stderr = process.StandardError.ReadToEndAsync(token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(20));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                throw;
+            }
+
+            string text = await stdout + await stderr;
+            await File.WriteAllTextAsync(Path.Combine(work, "build.log"), text, CancellationToken.None);
+            string exe = Path.Combine(output, rid.StartsWith("win", StringComparison.Ordinal) ? "DeveUpdater.Client.exe" : "DeveUpdater.Client");
+            if (process.ExitCode != 0 || !File.Exists(exe))
+            {
+                string tail = string.Join('\n', text.Split('\n').Where(l => l.Contains("error", StringComparison.OrdinalIgnoreCase)).TakeLast(5));
+                throw new InvalidOperationException($"Building the {rid} downloader failed (exit code {process.ExitCode}). {tail}".Trim());
+            }
+
+            Directory.CreateDirectory(folder);
+            string target = Path.Combine(folder, Path.GetFileName(exe));
+            File.Move(exe, target, overwrite: true);
+            byte[] sha;
+            await using (var stream = File.OpenRead(target))
+            {
+                sha = await SHA256.HashDataAsync(stream, token);
+            }
+
+            var built = new BuiltDownloader(target, FileNameFor(app.DisplayName, rid), Version, new FileInfo(target).Length, Convert.ToHexStringLower(sha));
+            await File.WriteAllTextAsync(Path.Combine(folder, "downloader.json"), JsonSerializer.Serialize(built, ServerJson.Default.BuiltDownloader), CancellationToken.None);
+            Directory.Delete(work, recursive: true);
+            DeleteOlder(folder);
+            _status[(app.Name, rid)] = "ready";
+            log.LogInformation("Built the {Rid} downloader of {App} in {Seconds:0} s", rid, app.Name, clock.Elapsed.TotalSeconds);
+            return built;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _status[(app.Name, rid)] = "failed: " + e.Message;
+            log.LogError(e, "Building the {Rid} downloader of {App} failed", rid, app.Name);
+            throw;
+        }
+        finally
+        {
+            _one.Release();
+        }
+    }
+
+    /// <summary>"Unreal Game 1 Downloader.exe" (Windows) or "Unreal-Game-1-downloader" (Linux).</summary>
+    public static string FileNameFor(string displayName, string rid)
+    {
+        var invalid = Path.GetInvalidFileNameChars().Concat(['<', '>', ':', '"', '/', '\\', '|', '?', '*']).ToHashSet();
+        string name = new string(displayName.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim(' ', '.');
+        name = name.Length == 0 ? "Game" : name;
+        return rid.StartsWith("win", StringComparison.Ordinal) ? $"{name} Downloader.exe" : $"{name.Replace(' ', '-')}-downloader";
+    }
+
+    /// <summary>Removes builds of the same app and system with another key (an old icon or server version).</summary>
+    private static void DeleteOlder(string keep)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(Path.GetDirectoryName(keep)!).Where(d => d != keep))
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    /// <summary>The dotnet that runs this server (it has the SDK in the container), or "dotnet" from PATH.</summary>
+    private static string DotnetExecutable => Environment.ProcessPath is { } p && Path.GetFileNameWithoutExtension(p) == "dotnet" ? p : "dotnet";
+}

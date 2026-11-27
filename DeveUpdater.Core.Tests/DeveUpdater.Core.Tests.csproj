@@ -1,0 +1,8 @@
+<Project Sdk="MSTest.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Core\DeveUpdater.Core.csproj" />
+  </ItemGroup>
+</Project>

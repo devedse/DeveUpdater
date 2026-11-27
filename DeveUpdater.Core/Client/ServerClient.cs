@@ -1,0 +1,216 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace DeveUpdater.Core.Client;
+
+/// <summary>An update could not be checked or installed. The message says why, in words for the player.</summary>
+public class UpdateException : Exception
+{
+    public UpdateException(string message)
+        : base(message)
+    {
+    }
+
+    public UpdateException(string message, Exception inner)
+        : base(message, inner)
+    {
+    }
+}
+
+/// <summary>The server has published a newer build while this one was being downloaded; start over (nothing downloaded is lost).</summary>
+public sealed class BuildChangedException() : UpdateException("A newer build was published on the server while this one was downloading.");
+
+/// <summary>
+/// The server's API as the downloader uses it. All URLs are relative to the server address, so the server can also
+/// sit below a path behind a reverse proxy (https://example.com/updates/).
+/// </summary>
+/// <remarks>
+/// <code>
+/// GET  api/apps/{app}                                 → AppInfo (JSON)
+/// GET  api/apps/{app}/builds/{fingerprint}/index      → the build index;   …/index.sig → its signature
+/// GET  api/apps/{app}/builds/{fingerprint}/files/{path}   with "Range: bytes=a-b"
+/// POST api/apps/{app}/sessions/{id}                   ← SessionReport (JSON)
+/// GET  api/apps/{app}/downloader/{rid}/info           → DownloaderInfo;   download/{app}/{rid} → the downloader
+/// </code>
+/// <para>A request for a build that is no longer the current one gets 410 Gone (<see cref="BuildChangedException"/>).</para>
+/// </remarks>
+public sealed class ServerClient : IDisposable
+{
+    private readonly HttpClient _http;
+    private readonly string _app;
+
+    public ServerClient(Uri server, string app, string clientVersion, HttpMessageHandler? handler = null)
+    {
+        BaseAddress = server.AbsoluteUri.EndsWith('/') ? server : new Uri(server.AbsoluteUri + "/");
+        _app = app;
+        _http = handler == null ? new HttpClient(new SocketsHttpHandler { MaxConnectionsPerServer = 16, AutomaticDecompression = DecompressionMethods.None }) : new HttpClient(handler, disposeHandler: false);
+        _http.Timeout = Timeout.InfiniteTimeSpan; // per request below; downloads have a stall timeout instead
+        _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeveUpdater", clientVersion));
+    }
+
+    public Uri BaseAddress { get; }
+
+    /// <summary>How long a request may take before the server counts as not answering.</summary>
+    public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a download may go without receiving a byte.</summary>
+    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    private string AppPath => $"api/apps/{Uri.EscapeDataString(_app)}";
+
+    public async Task<AppInfo> GetAppAsync(CancellationToken token)
+    {
+        using var response = await SendAsync(HttpMethod.Get, AppPath, null, token).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new UpdateException($"The server does not know the app \"{_app}\".");
+        }
+
+        await EnsureSuccessAsync(response, "asking for the app").ConfigureAwait(false);
+        try
+        {
+            return await response.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.AppInfo, token).ConfigureAwait(false)
+                ?? throw new UpdateException("The server's answer about the app was empty.");
+        }
+        catch (JsonException e)
+        {
+            throw new UpdateException("The server's answer about the app could not be read.", e);
+        }
+    }
+
+    public async Task<(byte[] Index, byte[] Signature)> GetIndexAsync(string fingerprint, CancellationToken token)
+    {
+        string path = $"{AppPath}/builds/{fingerprint}/index";
+        return (await GetBytesAsync(path, token).ConfigureAwait(false), await GetBytesAsync(path + ".sig", token).ConfigureAwait(false));
+    }
+
+    private async Task<byte[]> GetBytesAsync(string path, CancellationToken token)
+    {
+        using var response = await SendAsync(HttpMethod.Get, path, null, token).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, "downloading the file list").ConfigureAwait(false);
+        return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+    }
+
+    /// <summary>Starts downloading bytes <paramref name="from"/> to <paramref name="to"/> (inclusive) of a file of the build.</summary>
+    /// <returns>The response with the requested bytes (status 206).</returns>
+    public async Task<HttpResponseMessage> GetRangeAsync(string fingerprint, string path, long from, long to, CancellationToken token)
+    {
+        string url = $"{AppPath}/builds/{fingerprint}/files/{string.Join('/', path.Split('/').Select(Uri.EscapeDataString))}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseAddress, url));
+        request.Headers.Range = new RangeHeaderValue(from, to);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(RequestTimeout);
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (IsNetworkProblem(e, token))
+        {
+            throw new UpdateException($"Could not download {path} from the server: {Reason(e)}", e);
+        }
+
+        try
+        {
+            await EnsureSuccessAsync(response, $"downloading {path}").ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.PartialContent && !(from == 0 && response.Content.Headers.ContentLength == to + 1))
+            {
+                throw new UpdateException($"The server sent all of {path} instead of the requested part (it does not support HTTP Range requests).");
+            }
+
+            return response;
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Sends a session report; problems are ignored (reports are only for the dashboard).</summary>
+    public async Task ReportAsync(string sessionId, SessionReport report, CancellationToken token)
+    {
+        try
+        {
+            using var content = JsonContent.Create(report, DeveUpdaterJson.Default.SessionReport);
+            using var response = await SendAsync(HttpMethod.Post, $"{AppPath}/sessions/{Uri.EscapeDataString(sessionId)}", content, token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is UpdateException or OperationCanceledException)
+        {
+        }
+    }
+
+    /// <summary>The newest downloader for <paramref name="rid"/>, or null when the server has none (yet).</summary>
+    public async Task<DownloaderInfo?> GetDownloaderInfoAsync(string rid, CancellationToken token)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"{AppPath}/downloader/{rid}/info", null, token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await response.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.DownloaderInfo, token).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Downloads the downloader for <paramref name="rid"/> into <paramref name="target"/>.</summary>
+    public async Task DownloadDownloaderAsync(string rid, Stream target, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseAddress, $"download/{Uri.EscapeDataString(_app)}/{rid}"));
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, "downloading the new downloader").ConfigureAwait(false);
+        await response.Content.CopyToAsync(target, token).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(method, new Uri(BaseAddress, path)) { Content = content };
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(RequestTimeout);
+        try
+        {
+            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            return response;
+        }
+        catch (Exception e) when (IsNetworkProblem(e, token))
+        {
+            throw new UpdateException($"Could not reach the server at {BaseAddress}: {Reason(e)}", e);
+        }
+    }
+
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, string what)
+    {
+        if (response.StatusCode == HttpStatusCode.Gone)
+        {
+            throw new BuildChangedException();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            string detail = string.Empty;
+            try
+            {
+                detail = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
+            }
+            catch (HttpRequestException)
+            {
+            }
+
+            throw new UpdateException($"The server answered {(int)response.StatusCode} ({response.ReasonPhrase}) when {what}." + (detail.Length is > 0 and < 300 ? " " + detail : string.Empty));
+        }
+    }
+
+    internal static bool IsNetworkProblem(Exception e, CancellationToken token) => e is HttpRequestException or IOException || (e is OperationCanceledException && !token.IsCancellationRequested);
+
+    internal static string Reason(Exception e) => e is OperationCanceledException ? "it did not answer in time." : e.Message;
+
+    public void Dispose() => _http.Dispose();
+}

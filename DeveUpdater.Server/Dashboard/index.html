@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeveUpdater</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23087F8C'/%3E%3Cpath d='M7 3h2v5h2.5L8 11.5 4.5 8H7z M4 12h8v1.5H4z' fill='white'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #ffffff; --text: #1b1f24; --muted: #5d6670; --line: #e2e5e9;
+    --accent: #087F8C; --accent-soft: #d8eef0; --good: #1f8a4c; --warn: #b26b00; --bad: #c0392b; --bar: #e7ebee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16191d; --card: #1f2328; --text: #e8eaed; --muted: #9aa3ad; --line: #2e343b; --accent: #2fb3c2; --accent-soft: #163b40; --bar: #2a3036; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .meta { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+  .empty { padding: 32px; text-align: center; color: var(--muted); background: var(--card); border-radius: 8px; border: 1px solid var(--line); }
+  .app { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .row { display: grid; grid-template-columns: 64px 1fr auto; gap: 16px; padding: 16px; align-items: start; }
+  .row img { width: 64px; height: 64px; border-radius: 10px; }
+  .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .title h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .badge.Receiving { background: #fff3d6; color: var(--warn); }
+  .badge.Failed { background: #fbe1de; color: var(--bad); }
+  .badge.Idle.none { background: var(--bar); color: var(--muted); }
+  @media (prefers-color-scheme: dark) { .badge.Receiving { background: #3b2f12; } .badge.Failed { background: #3d1f1b; } }
+  .activity { margin-top: 6px; color: var(--muted); }
+  .problem { margin-top: 6px; color: var(--warn); }
+  .bar { height: 6px; background: var(--bar); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .4s; }
+  .facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; color: var(--muted); font-size: 13px; }
+  .facts b { color: var(--text); font-weight: 600; }
+  .numbers { display: grid; grid-template-columns: repeat(2, auto); gap: 4px 18px; text-align: right; align-content: start; }
+  .numbers .n { font-size: 22px; font-weight: 600; }
+  .numbers .l { font-size: 12px; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 14px 96px; }
+  .btn { display: inline-block; padding: 6px 12px; border-radius: 5px; border: 1px solid var(--line); color: var(--text); text-decoration: none; font-size: 13px; background: transparent; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
+  .btn small { opacity: .75; margin-left: 4px; }
+  details { border-top: 1px solid var(--line); }
+  summary { cursor: pointer; padding: 10px 16px; color: var(--muted); user-select: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 6px 16px; text-align: left; border-top: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .ok { color: var(--good); } .fail { color: var(--bad); }
+  .live td { background: var(--accent-soft); }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  @media (max-width: 720px) { .row { grid-template-columns: 48px 1fr; } .row img { width: 48px; height: 48px; } .numbers { grid-column: 1 / -1; text-align: left; } .actions { padding-left: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>DeveUpdater</h1>
+  <div class="meta" id="meta" title="The server's version and where it keeps its files.">Loading…</div>
+</header>
+<main id="apps"><div class="empty">Loading…</div></main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const bytes = (b) => b < 1e3 ? `${b} bytes` : b < 1e6 ? `${(b / 1e3).toFixed(1)} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e9).toFixed(2)} GB`;
+const ago = (t) => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
+const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; };
+const short = (f) => f ? f.slice(0, 8) : '—';
+const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed' };
+
+function sessionRow(e, live) {
+  const r = e.report;
+  const pct = r.bytesToDownload > 0 ? Math.round(100 * r.bytesDownloaded / r.bytesToDownload) : 100;
+  const local = r.blocksTotal > 0 ? Math.round(100 * r.blocksLocal / Math.max(1, r.blocksLocal + r.blocksToDownload)) : 0;
+  const cls = r.state === 'done' ? 'ok' : r.state === 'failed' ? 'fail' : '';
+  return `<tr class="${live ? 'live' : ''}" title="${esc(r.message ?? '')}">
+    <td>${esc(ago(e.started))}</td>
+    <td><code>${short(r.fromFingerprint)}</code> → <code>${short(r.toFingerprint)}</code></td>
+    <td class="${cls}">${esc(r.state)}${live && r.state === 'downloading' ? ` ${pct}%` : ''}</td>
+    <td class="num">${bytes(r.bytesDownloaded)} / ${bytes(r.bytesToDownload)}</td>
+    <td class="num">${local}%</td>
+    <td class="num">${r.filesChanged}</td>
+    <td class="num">${dur(r.durationMs)}</td>
+  </tr>`;
+}
+
+function appCard(a, model) {
+  const none = !a.fingerprint;
+  const badge = a.activity === 'Idle' && none ? 'No build yet' : stateText[a.activity] ?? a.activity;
+  const progress = a.publishProgress != null ? `<div class="bar" title="Copying and hashing the new build: ${Math.round(a.publishProgress * 100)}%"><div style="width:${(a.publishProgress * 100).toFixed(1)}%"></div></div>` : '';
+  const downloads = model.downloadersAvailable ? a.downloaders.map(d =>
+    `<a class="btn" href="${esc(d.url)}" title="Download the ${esc(a.displayName)} downloader for ${esc(d.label)} (${esc(d.status)}). The first download after a change builds it, which takes a minute or two.">${esc(d.label)} downloader<small>${esc(d.status)}</small></a>`).join('') : '';
+  const sessions = a.live.map(e => sessionRow(e, true)).join('') + a.recent.map(e => sessionRow(e, false)).join('');
+  return `<section class="app">
+    <div class="row">
+      <img src="icon/${encodeURIComponent(a.name)}" alt="" title="The icon players see (from ${esc(a.iconSource)}). Put an icon.ico in apps/${esc(a.name)}/ to change it.">
+      <div>
+        <div class="title"><h2 title="Folder incoming/${esc(a.name)}">${esc(a.displayName)}</h2><span class="badge ${esc(a.activity)} ${none ? 'none' : ''}" title="What the server is doing with this app.">${esc(badge)}</span></div>
+        ${a.activityText ? `<div class="activity">${esc(a.activityText)}</div>` : ''}
+        ${progress}
+        ${a.problem ? `<div class="problem" title="Something to fix in apps/${esc(a.name)}/settings.json">⚠ ${esc(a.problem)}</div>` : ''}
+        <div class="facts">
+          <span title="Size of the current build.">Build <b>${none ? '—' : bytes(a.totalSize)}</b></span>
+          <span title="Number of files in the current build.">Files <b>${a.fileCount.toLocaleString()}</b></span>
+          <span title="When the current build went live.">Published <b>${esc(ago(a.publishedAt))}</b></span>
+          <span title="The program the downloader starts after updating.">Starts <b>${esc(a.launch ?? '—')}</b></span>
+          <span title="The build's fingerprint: it changes only when the files change.">Build id <b><code>${short(a.fingerprint)}</code></b></span>
+        </div>
+      </div>
+      <div class="numbers">
+        <div><div class="n" title="Players whose downloader reported in the last 30 seconds.">${a.live.length}</div><div class="l">updating now</div></div>
+        <div><div class="n" title="Bytes of build files served today (UTC).">${bytes(a.servedToday)}</div><div class="l">served today</div></div>
+      </div>
+    </div>
+    <div class="actions">
+      <a class="btn primary" href="get/${encodeURIComponent(a.name)}" title="The page to give players: the icon and a download button per system.">Player download page</a>
+      ${downloads}
+      <a class="btn" href="api/dashboard/${encodeURIComponent(a.name)}/sessions.csv" title="Every logged update session of this app as a spreadsheet (CSV).">Export log (CSV)</a>
+    </div>
+    <details ${a.live.length ? 'open' : ''}>
+      <summary title="Each update a player ran: from which build to which, how much was downloaded and how much came from their own files.">Update sessions (${a.live.length} running, ${a.recent.length} recent)</summary>
+      ${sessions ? `<table><thead><tr><th>Started</th><th>Build</th><th>State</th><th class="num" title="Downloaded / needed">Downloaded</th><th class="num" title="Share of the changed files that came from the player's own disk">From own files</th><th class="num">Files changed</th><th class="num">Took</th></tr></thead><tbody>${sessions}</tbody></table>` : '<div class="activity" style="padding:0 16px 12px">No sessions yet.</div>'}
+    </details>
+  </section>`;
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('api/dashboard', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    const model = await response.json();
+    $('#meta').textContent = `Version ${model.version} · data in ${model.dataDirectory} · a build is published ${model.settleSeconds} s after its files stop changing`;
+    const openNow = [...document.querySelectorAll('details')].map(d => d.open);
+    $('#apps').innerHTML = model.apps.length
+      ? model.apps.map(a => appCard(a, model)).join('')
+      : `<div class="empty">No apps yet. Create a folder <code>incoming/&lt;name&gt;</code> in ${esc(model.dataDirectory)} and copy a build into it.</div>`;
+    document.querySelectorAll('details').forEach((d, i) => { if (openNow[i] !== undefined) d.open = openNow[i]; });
+  } catch (e) {
+    $('#meta').textContent = `Cannot reach the server (${e.message}); trying again…`;
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

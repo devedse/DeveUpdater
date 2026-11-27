@@ -1,0 +1,125 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using DeveUpdater.Core;
+
+namespace DeveUpdater.Server;
+
+/// <summary>One update session as the dashboard shows it.</summary>
+public sealed record SessionEntry
+{
+    public required string Id { get; init; }
+
+    public required string App { get; init; }
+
+    public DateTimeOffset Started { get; init; }
+
+    public DateTimeOffset LastSeen { get; init; }
+
+    public required SessionReport Report { get; init; }
+}
+
+/// <summary>
+/// The update sessions the downloaders report: the ones running now ("clients updating right now") and a log of
+/// finished ones per app, kept in apps/{app}/sessions.jsonl (one JSON object per line). Also counts the bytes served.
+/// </summary>
+public sealed class SessionTracker
+{
+    /// <summary>A session that has not reported for this long is no longer counted as running.</summary>
+    public static readonly TimeSpan Stale = TimeSpan.FromSeconds(30);
+
+    private const int Kept = 500;
+    private readonly ConcurrentDictionary<(string App, string Id), SessionEntry> _live = new();
+    private readonly ConcurrentDictionary<string, List<SessionEntry>> _log = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string App, DateOnly Day), long> _served = new();
+    private readonly string _appsDirectory;
+    private readonly TimeProvider _time;
+
+    public SessionTracker(string appsDirectory, TimeProvider? time = null)
+    {
+        _appsDirectory = appsDirectory;
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>Records a report. A final one ("done", "failed", "cancelled") moves the session to the app's log.</summary>
+    public void Report(string app, string id, SessionReport report)
+    {
+        var now = _time.GetUtcNow();
+        var entry = _live.AddOrUpdate((app, id), _ => new SessionEntry { Id = id, App = app, Started = now, LastSeen = now, Report = report }, (_, old) => old with { LastSeen = now, Report = report });
+        if (report.IsFinal)
+        {
+            _live.TryRemove((app, id), out _);
+            var log = Log(app);
+            lock (log)
+            {
+                log.Insert(0, entry);
+                if (log.Count > Kept)
+                {
+                    log.RemoveRange(Kept, log.Count - Kept);
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(Path.Combine(_appsDirectory, app));
+                    File.AppendAllText(Path.Combine(_appsDirectory, app, "sessions.jsonl"), JsonSerializer.Serialize(entry, ServerJson.Default.SessionEntry).ReplaceLineEndings(string.Empty) + "\n");
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>The sessions of <paramref name="app"/> that reported recently and are not finished.</summary>
+    public IReadOnlyList<SessionEntry> Active(string app)
+    {
+        var cutoff = _time.GetUtcNow() - Stale;
+        return _live.Values.Where(s => s.App == app && s.LastSeen >= cutoff).OrderBy(s => s.Started).ToList();
+    }
+
+    /// <summary>The newest finished sessions of <paramref name="app"/>, newest first.</summary>
+    public IReadOnlyList<SessionEntry> Recent(string app, int count = 50)
+    {
+        var log = Log(app);
+        lock (log)
+        {
+            return log.Take(count).ToList();
+        }
+    }
+
+    public void AddServed(string app, long bytes) => _served.AddOrUpdate((app, Today), bytes, (_, v) => v + bytes);
+
+    public long ServedToday(string app) => _served.GetValueOrDefault((app, Today));
+
+    private DateOnly Today => DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
+
+    /// <summary>The app's log, loaded from sessions.jsonl the first time.</summary>
+    private List<SessionEntry> Log(string app) => _log.GetOrAdd(app, a =>
+    {
+        var list = new List<SessionEntry>();
+        string path = Path.Combine(_appsDirectory, a, "sessions.jsonl");
+        try
+        {
+            if (File.Exists(path))
+            {
+                foreach (var line in File.ReadLines(path).Reverse().Take(Kept))
+                {
+                    try
+                    {
+                        if (JsonSerializer.Deserialize(line, ServerJson.Default.SessionEntry) is { } e)
+                        {
+                            list.Add(e);
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                    }
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+
+        return list;
+    });
+}

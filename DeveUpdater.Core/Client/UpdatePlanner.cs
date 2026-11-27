@@ -1,0 +1,248 @@
+using DeveParTools.Core.IO;
+using DeveParTools.Core.Scanning;
+using DeveUpdater.Core.Index;
+
+namespace DeveUpdater.Core.Client;
+
+/// <summary>
+/// Works out what an update needs: looks at the player's files, finds every block of the new build that is already
+/// somewhere on their disk, and plans the rest as downloads.
+/// </summary>
+/// <remarks>
+/// <para><b>1. Unchanged files.</b> A file whose size and last write time are what they were right after the last
+/// install, and whose hash in the new build is the same, is skipped without reading it (see <see cref="InstallState"/>).
+/// With "check all files", every file is read instead.</para>
+/// <para><b>2. Moved or renamed files.</b> A new file with the same hash as a file the player already has is copied from
+/// that file.</para>
+/// <para><b>3. Changed files.</b> The rest are searched for: the old version of each changed file, the old files that
+/// the new build no longer has (content often moves between files), and whatever an interrupted update had already
+/// downloaded. <see cref="BlockScanner"/> slides a rolling checksum over every byte of them, so a block is found even
+/// when an insert has shifted it, or when it now lives in another file:</para>
+/// <code>
+/// old Game.pak   [A][B][C][D][E]
+/// new Game.pak   [A][B][x][C][D][E][F]       x inserted, F appended
+///                 =  =  ↓  ←  ←  ←  ↓        = in place, ← found at another offset, ↓ downloaded
+/// </code>
+/// <para>A changed file whose blocks are all found at their own places is not changed at all (it only looked changed,
+/// e.g. because there was no cache yet) and is left alone.</para>
+/// <para><b>4. The rest is downloaded</b>, each distinct block once: a block that is needed in several places is
+/// downloaded at the first and copied to the others.</para>
+/// </remarks>
+public static class UpdatePlanner
+{
+    /// <param name="extraSources">More files to search (what an interrupted update had downloaded).</param>
+    /// <param name="scanned">Progress: bytes searched so far and in total.</param>
+    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default)
+    {
+        threads = threads > 0 ? threads : Environment.ProcessorCount;
+        int blockSize = index.BlockSize;
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var cached = new Dictionary<string, InstalledFile>(StringComparer.Ordinal);
+        foreach (var file in state.Files)
+        {
+            cached.TryAdd(file.Path, file);
+        }
+
+        // 1. Unchanged files, and a hash → file table of the cached files that are still as installed.
+        var needs = new List<int>();
+        var validByHash = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in state.Files)
+        {
+            string full = BuildPaths.Combine(installDirectory, file.Path);
+            if (!checkAllFiles && StillAsInstalled(file, full))
+            {
+                validByHash.TryAdd(file.Hash, full);
+            }
+        }
+
+        for (int i = 0; i < index.Files.Count; i++)
+        {
+            var file = index.Files[i];
+            string full = BuildPaths.Combine(installDirectory, file.Path);
+            bool unchanged = !checkAllFiles && cached.TryGetValue(file.Path, out var c) && c.Hash == file.HashHex && c.Size == file.Size && StillAsInstalled(c, full);
+            if (!unchanged)
+            {
+                needs.Add(i);
+            }
+        }
+
+        var sources = new List<string>();
+        var sourceIndex = new Dictionary<string, int>(pathComparer);
+        int AddSource(string full)
+        {
+            if (!sourceIndex.TryGetValue(full, out int s))
+            {
+                sourceIndex[full] = s = sources.Count;
+                sources.Add(full);
+            }
+
+            return s;
+        }
+
+        // 2. Moved or renamed files: copy them whole from the file with the same hash.
+        var blocks = new Dictionary<int, BlockSource[]>();
+        var search = new List<int>();
+        foreach (int i in needs)
+        {
+            var file = index.Files[i];
+            if (file.Size > 0 && validByHash.TryGetValue(file.HashHex, out var from))
+            {
+                int s = AddSource(from);
+                blocks[i] = Enumerable.Range(0, file.Blocks.Count).Select(k => new BlockSource(BlockSourceKind.Local, s, (long)k * blockSize)).ToArray();
+            }
+            else
+            {
+                search.Add(i);
+            }
+        }
+
+        // 3. Files to search: old versions of changed files, old files that are going away, interrupted downloads.
+        var samePath = new Dictionary<int, int>(); // source → file of the new build at the same path
+        foreach (int i in search)
+        {
+            string full = BuildPaths.Combine(installDirectory, index.Files[i].Path);
+            if (File.Exists(full))
+            {
+                samePath[AddSource(full)] = i;
+            }
+        }
+
+        var deletes = new List<string>();
+        foreach (var file in state.Files)
+        {
+            string full = BuildPaths.Combine(installDirectory, file.Path);
+            if (index.Find(file.Path) == null && File.Exists(full))
+            {
+                deletes.Add(file.Path);
+                AddSource(full);
+            }
+        }
+
+        foreach (var extra in extraSources.Where(File.Exists))
+        {
+            AddSource(extra);
+        }
+
+        var matcher = new BlockMatcher(blockSize, search.SelectMany(i => index.Files[i].Blocks.Select((b, k) => (b, index.Files[i].BlockLength(k, blockSize)))));
+        var content = new Dictionary<int, int[]>();
+        foreach (int i in search)
+        {
+            var file = index.Files[i];
+            content[i] = file.Blocks.Select((b, k) => matcher.ContentId(b, file.BlockLength(k, blockSize))).ToArray();
+        }
+
+        var foundAt = new (int Source, long Offset)[matcher.ContentCount];
+        Array.Fill(foundAt, (-1, 0L));
+        var inPlace = search.ToDictionary(i => i, i => new bool[index.Files[i].Blocks.Count]);
+        var toScan = sources.Select((path, s) => (Path: path, Source: s, Size: SizeOf(path)))
+            .Where(x => x.Size > 0 && search.Count > 0)
+            .OrderByDescending(x => x.Size)
+            .ToList();
+        long total = toScan.Sum(x => x.Size), done = 0;
+        using (var handles = new FileHandleCache())
+        {
+            void Scan((string Path, int Source, long Size) item, int scanThreads)
+            {
+                token.ThrowIfCancellationRequested();
+                int target = samePath.GetValueOrDefault(item.Source, -1);
+                var withTail = target >= 0 ? matcher.WithTail(index.Files[target].BlockLength(index.Files[target].Blocks.Count - 1, blockSize)) : matcher;
+                List<FoundBlock> found;
+                try
+                {
+                    // Opened here, once: FileHandleCache.Get can open a file twice when threads ask at the same time,
+                    // and the extra handle stays open (keeping the file locked) until it is garbage collected.
+                    handles.Get(item.Path);
+                    found = BlockScanner.Scan(item.Path, withTail, handles, scanThreads, token, n => scanned?.Invoke(Interlocked.Add(ref done, n), total));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return; // gone or locked: its blocks are simply downloaded
+                }
+                finally
+                {
+                    handles.Close(item.Path);
+                }
+
+                lock (foundAt)
+                {
+                    foreach (var f in found)
+                    {
+                        if (foundAt[f.BlockIndex].Source < 0)
+                        {
+                            foundAt[f.BlockIndex] = (item.Source, f.Offset);
+                        }
+
+                        if (target >= 0 && f.Offset % blockSize == 0 && f.Offset / blockSize < content[target].Length && content[target][f.Offset / blockSize] == f.BlockIndex)
+                        {
+                            inPlace[target][f.Offset / blockSize] = true;
+                        }
+                    }
+                }
+            }
+
+            // Big files one at a time with all threads (the scanner splits them), small ones side by side.
+            const long Big = 64L << 20;
+            foreach (var item in toScan.Where(x => x.Size >= Big))
+            {
+                Scan(item, threads);
+            }
+
+            Parallel.ForEach(toScan.Where(x => x.Size < Big), new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = token }, item => Scan(item, 1));
+        }
+
+        // 4. Every block: in place (file unchanged), found locally, or downloaded once and copied where it repeats.
+        var plans = new List<FilePlan>();
+        var downloadedAt = new Dictionary<int, (int Plan, int Block)>();
+        foreach (int i in needs)
+        {
+            var file = index.Files[i];
+            if (blocks.TryGetValue(i, out var whole))
+            {
+                plans.Add(new FilePlan(file, whole));
+                continue;
+            }
+
+            string full = BuildPaths.Combine(installDirectory, file.Path);
+            if (inPlace[i].All(x => x) && File.Exists(full) && SizeOf(full) == file.Size)
+            {
+                continue; // already exactly the new file
+            }
+
+            var plan = new BlockSource[file.Blocks.Count];
+            for (int k = 0; k < plan.Length; k++)
+            {
+                int c = content[i][k];
+                if (foundAt[c].Source >= 0)
+                {
+                    plan[k] = new BlockSource(BlockSourceKind.Local, foundAt[c].Source, foundAt[c].Offset);
+                }
+                else if (downloadedAt.TryGetValue(c, out var first))
+                {
+                    plan[k] = new BlockSource(BlockSourceKind.Copy, first.Plan, first.Block);
+                }
+                else
+                {
+                    downloadedAt[c] = (plans.Count, k);
+                    plan[k] = new BlockSource(BlockSourceKind.Download, 0, 0);
+                }
+            }
+
+            plans.Add(new FilePlan(file, plan));
+        }
+
+        return new UpdatePlan(index, indexBytes, signature, state.Fingerprint, plans, deletes, sources);
+    }
+
+    /// <summary>Whether a file still has the size and time it had right after it was installed.</summary>
+    internal static bool StillAsInstalled(InstalledFile file, string fullPath)
+    {
+        var info = new FileInfo(fullPath);
+        return info.Exists && info.Length == file.Size && info.LastWriteTimeUtc.Ticks == file.Modified;
+    }
+
+    private static long SizeOf(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists ? info.Length : -1;
+    }
+}

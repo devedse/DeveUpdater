@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>DeveUpdater's engine: the build index (files and block hashes), signing, publishing a build folder, and the client side that finds what a player already has, downloads only the missing blocks and swaps the new files in.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\external\DeveParTools\DeveParTools.Core\DeveParTools.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeveUpdater.Core.Tests" />
+    <InternalsVisibleTo Include="DeveUpdater.Server.Tests" />
+  </ItemGroup>
+</Project>

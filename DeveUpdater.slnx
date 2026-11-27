@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/Library/">
+    <Project Path="DeveUpdater.Core/DeveUpdater.Core.csproj" />
+    <Project Path="external/DeveParTools/DeveParTools.Core/DeveParTools.Core.csproj" />
+  </Folder>
+  <Folder Name="/Apps/">
+    <Project Path="DeveUpdater.Server/DeveUpdater.Server.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="DeveUpdater.Core.Tests/DeveUpdater.Core.Tests.csproj" />
+  </Folder>
+</Solution>

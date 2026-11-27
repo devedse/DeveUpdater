@@ -1,0 +1,3 @@
+[submodule "external/DeveParTools"]
+	path = external/DeveParTools
+	url = https://github.com/devedse/DeveParTools.git

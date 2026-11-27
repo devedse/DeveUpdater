@@ -1,0 +1,374 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Serialization;
+using DeveUpdater.Core;
+using DeveUpdater.Core.Index;
+using DeveUpdater.Core.Publishing;
+using DeveUpdater.Server;
+
+var builder = WebApplication.CreateBuilder(args);
+var options = ServerOptions.FromConfiguration(builder.Configuration);
+var runWatcher = !string.Equals(builder.Configuration["RUN_WATCHER"], "false", StringComparison.OrdinalIgnoreCase);
+Directory.CreateDirectory(options.DataDirectory);
+var signer = BuildSigner.LoadOrCreate(builder.Configuration["SIGNING_KEY_FILE"] is { Length: > 0 } keyFile ? keyFile : Path.Combine(options.DataDirectory, "server", "signing-key.pem"));
+var catalog = new AppCatalog(options.DataDirectory, options.Settle, options.BlockSize, signer);
+
+builder.Services.AddSingleton(options);
+builder.Services.AddSingleton(signer);
+builder.Services.AddSingleton(catalog);
+builder.Services.AddSingleton(new SessionTracker(catalog.AppsDirectory));
+builder.Services.AddSingleton<DownloaderBuilder>();
+builder.Services.AddSingleton<PublishService>();
+if (runWatcher)
+{
+    builder.Services.AddHostedService(s => s.GetRequiredService<PublishService>());
+    builder.Services.AddHostedService<DownloaderPrebuilder>();
+}
+
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.TypeInfoResolverChain.Insert(0, DeveUpdaterJson.Default);
+    o.SerializerOptions.TypeInfoResolverChain.Insert(1, ServerJson.Default);
+});
+
+var app = builder.Build();
+string dashboardHtml = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.index.html"));
+
+// The dashboard is protected when ADMIN_PASSWORD is set; everything players need stays public.
+if (options.AdminPassword is { } password)
+{
+    app.Use(async (context, next) =>
+    {
+        var path = context.Request.Path;
+        if ((path == "/" || path.StartsWithSegments("/api/dashboard")) && !Dashboard.IsAuthorized(context, password))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
+            return;
+        }
+
+        await next();
+    });
+}
+
+var api = app.MapGroup("/api");
+api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
+api.MapGet("/apps", () => catalog.Apps.Select(Dashboard.Info).ToList());
+api.MapGet("/apps/{name}", (string name) => catalog.Find(name) is { } a ? Results.Json(Dashboard.Info(a), DeveUpdaterJson.Default.AppInfo) : Results.NotFound());
+
+// A build's index, signature and files. The URL names the build; once another build is live it answers 410 Gone, so
+// a downloader that is half-way starts over (and keeps what it downloaded). Being immutable, they can be cached forever.
+IResult? Build(string name, string fingerprint, HttpContext context, out PublishedBuild? build)
+{
+    build = null;
+    if (catalog.Find(name) is not { } found)
+    {
+        return Results.NotFound();
+    }
+
+    build = found.Store.Current;
+    if (build == null || build.Fingerprint != fingerprint)
+    {
+        return Results.Text("This build is no longer the current one.", statusCode: StatusCodes.Status410Gone);
+    }
+
+    context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+    return null;
+}
+
+api.MapGet("/apps/{name}/builds/{fingerprint}/index", (string name, string fingerprint, HttpContext context)
+    => Build(name, fingerprint, context, out var b) ?? Results.Bytes(b!.IndexBytes, "application/octet-stream"));
+api.MapGet("/apps/{name}/builds/{fingerprint}/index.sig", (string name, string fingerprint, HttpContext context)
+    => Build(name, fingerprint, context, out var b) ?? Results.Bytes(b!.Signature, "application/octet-stream"));
+api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, string fingerprint, string path, HttpContext context, SessionTracker sessions) =>
+{
+    if (Build(name, fingerprint, context, out var build) is { } problem)
+    {
+        return problem;
+    }
+
+    if (build!.Index.Find(path) == null)
+    {
+        return Results.NotFound();
+    }
+
+    context.Response.OnCompleted(() =>
+    {
+        sessions.AddServed(name, context.Response.ContentLength ?? 0);
+        return Task.CompletedTask;
+    });
+    return Results.File(BuildPaths.Combine(build.FilesDirectory, path), "application/octet-stream", enableRangeProcessing: true);
+});
+
+api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, SessionTracker sessions) =>
+{
+    if (catalog.Find(name) == null)
+    {
+        return Results.NotFound();
+    }
+
+    if (id.Length is 0 or > 64 || !id.All(char.IsAsciiLetterOrDigit))
+    {
+        return Results.BadRequest("The session id must be 1–64 letters and digits.");
+    }
+
+    sessions.Report(name, id, report);
+    return Results.NoContent();
+});
+
+// Downloaders: the info (for self-update) only answers when the downloader is built; the download waits for the build.
+api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
+{
+    if (catalog.Find(name) is not { } a || !downloaders.Available || !downloaders.Rids.Contains(rid))
+    {
+        return Results.NotFound();
+    }
+
+    var job = downloaders.GetAsync(a, rid, Dashboard.ServerUrl(context, options), CancellationToken.None);
+    await Task.WhenAny(job, Task.Delay(TimeSpan.FromSeconds(1)));
+    return job.IsCompletedSuccessfully
+        ? Results.Json(downloaders.Describe(name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
+        : Results.Text("The downloader is being built; ask again in a few minutes.", statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
+app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
+{
+    if (catalog.Find(name) is not { } a)
+    {
+        return Results.NotFound();
+    }
+
+    if (!downloaders.Available)
+    {
+        return Results.Text("This server cannot build downloaders (it has no DOWNLOADER_PROJECT).", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    try
+    {
+        var built = await downloaders.GetAsync(a, rid, Dashboard.ServerUrl(context, options), context.RequestAborted);
+        return Results.File(built.Path, "application/octet-stream", built.FileName);
+    }
+    catch (ArgumentException e)
+    {
+        return Results.NotFound(e.Message);
+    }
+    catch (InvalidOperationException e)
+    {
+        return Results.Text(e.Message, statusCode: StatusCodes.Status500InternalServerError);
+    }
+});
+
+app.MapGet("/get/{name}", (string name) => catalog.Find(name) is { } a ? Results.Content(Dashboard.GetPage(a, options), "text/html; charset=utf-8") : Results.NotFound());
+app.MapGet("/icon/{name}", (string name) =>
+{
+    if (catalog.Find(name) is not { } a)
+    {
+        return Results.NotFound();
+    }
+
+    var (ico, _) = Icons.For(a);
+    return Icons.LargestPng(ico) is { } png ? Results.Bytes(png, "image/png") : Results.Bytes(ico, "image/x-icon");
+});
+
+// The dashboard.
+app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8"));
+app.MapGet("/api/dashboard", (HttpContext context, SessionTracker sessions, DownloaderBuilder downloaders)
+    => Results.Json(Dashboard.Build(catalog, sessions, downloaders, options), ServerJson.Default.DashboardModel));
+app.MapGet("/api/dashboard/{name}/sessions.csv", (string name, SessionTracker sessions) => Results.Text(Dashboard.Csv(sessions.Recent(name, 500)), "text/csv"));
+
+app.Run();
+
+/// <summary>The server's entry point (public for the integration tests).</summary>
+public partial class Program;
+
+namespace DeveUpdater.Server
+{
+    /// <summary>The dashboard's view of the server: one row per app.</summary>
+    public sealed record DashboardModel(string Version, string DataDirectory, double SettleSeconds, bool DownloadersAvailable, IReadOnlyList<DashboardApp> Apps);
+
+    public sealed record DashboardApp(
+        string Name,
+        string DisplayName,
+        string Activity,
+        string? ActivityText,
+        string? Problem,
+        double? PublishProgress,
+        string? Fingerprint,
+        DateTimeOffset? PublishedAt,
+        long TotalSize,
+        int FileCount,
+        string? Launch,
+        string IconSource,
+        long ServedToday,
+        IReadOnlyList<SessionEntry> Live,
+        IReadOnlyList<SessionEntry> Recent,
+        IReadOnlyList<DashboardDownloader> Downloaders);
+
+    public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status);
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonSerializable(typeof(DashboardModel))]
+    [JsonSerializable(typeof(SessionEntry))]
+    [JsonSerializable(typeof(BuiltDownloader))]
+    public sealed partial class ServerJson : JsonSerializerContext;
+
+    /// <summary>Builds the dashboard data, the player download page and the CSV export.</summary>
+    public static class Dashboard
+    {
+        public static AppInfo Info(AppState a)
+        {
+            var current = a.Store.Current;
+            return new AppInfo
+            {
+                Name = a.Name,
+                DisplayName = a.DisplayName,
+                Status = current != null ? "ready" : "empty",
+                Fingerprint = current?.Fingerprint,
+                TotalSize = current?.Index.TotalSize ?? 0,
+                FileCount = current?.Index.Files.Count ?? 0,
+                PublishedAt = current?.Record.PublishedAt,
+                Activity = a.ActivityText,
+            };
+        }
+
+        /// <summary>The address players reach the server at: PUBLIC_BASE_URL, or the address of this request.</summary>
+        public static Uri ServerUrl(HttpContext context, ServerOptions options)
+            => options.PublicBaseUrl ?? new Uri($"{context.Request.Scheme}://{context.Request.Host}{context.Request.PathBase}/");
+
+        public static string RidLabel(string rid) => rid switch
+        {
+            "win-x64" => "Windows",
+            "win-arm64" => "Windows (ARM)",
+            "linux-x64" => "Linux",
+            "linux-arm64" => "Linux (ARM)",
+            "osx-arm64" => "macOS",
+            _ => rid,
+        };
+
+        public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, ServerOptions options) => new(
+            DownloaderBuilder.Version,
+            options.DataDirectory,
+            options.Settle.TotalSeconds,
+            downloaders.Available,
+            catalog.Apps.Select(a => new DashboardApp(
+                a.Name,
+                a.DisplayName,
+                a.Activity.ToString(),
+                a.ActivityText,
+                a.Problem,
+                a.Activity == AppActivity.Publishing && a.PublishTotal > 0 ? (double)a.PublishDone / a.PublishTotal : null,
+                a.Store.Current?.Fingerprint,
+                a.Store.Current?.Record.PublishedAt,
+                a.Store.Current?.Index.TotalSize ?? 0,
+                a.Store.Current?.Index.Files.Count ?? 0,
+                a.Store.Current?.Index.Launch,
+                Icons.For(a).Source,
+                sessions.ServedToday(a.Name),
+                sessions.Active(a.Name),
+                sessions.Recent(a.Name, 25),
+                downloaders.Rids.Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{a.Name}/{r}", downloaders.Status(a.Name, r))).ToList())).ToList());
+
+        public static string Csv(IEnumerable<SessionEntry> entries)
+        {
+            var csv = new StringBuilder("started,ended,state,from,to,build_bytes,bytes_to_download,bytes_downloaded,blocks_total,blocks_local,blocks_downloaded,files_changed,duration_s,client_version,message\n");
+            foreach (var e in entries)
+            {
+                var r = e.Report;
+                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\"\n");
+            }
+
+            return csv.ToString();
+        }
+
+        /// <summary>A small public page with the app's icon and its downloader per system: the link you give players.</summary>
+        public static string GetPage(AppState a, ServerOptions options)
+        {
+            string name = System.Net.WebUtility.HtmlEncode(a.DisplayName);
+            var buttons = string.Concat(options.DownloaderRids.Select(r =>
+                $"<a class=\"btn\" href=\"../download/{Uri.EscapeDataString(a.Name)}/{r}\" title=\"Download the {System.Net.WebUtility.HtmlEncode(name)} downloader for {RidLabel(r)}. Run it to install the game and keep it up to date.\">Download for {RidLabel(r)}</a>"));
+            return $$"""
+                <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>{{name}}</title><link rel="icon" href="../icon/{{Uri.EscapeDataString(a.Name)}}">
+                <style>
+                  :root { color-scheme: light dark; --accent: #087F8C; }
+                  body { font-family: "Segoe UI", system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+                  main { text-align: center; padding: 32px 16px; max-width: 520px; }
+                  img { width: 96px; height: 96px; }
+                  h1 { margin: 16px 0 8px; font-weight: 600; }
+                  p { opacity: .75; line-height: 1.5; }
+                  .btn { display: inline-block; margin: 8px; padding: 12px 22px; border-radius: 6px; background: var(--accent); color: white; text-decoration: none; font-weight: 600; }
+                </style></head><body><main>
+                <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
+                <h1>{{name}}</h1>
+                <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
+                {{buttons}}
+                </main></body></html>
+                """;
+        }
+
+        public static bool IsAuthorized(HttpContext context, string password)
+        {
+            string header = context.Request.Headers.Authorization.ToString();
+            if (!header.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(header[6..].Trim()));
+                string given = decoded[(decoded.IndexOf(':') + 1)..];
+                return CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(given)), SHA256.HashData(Encoding.UTF8.GetBytes(password)));
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish), so
+    /// the first player does not wait for the build. Without it the address is only known from a request, so
+    /// downloaders are built on first download.
+    /// </summary>
+    public sealed class DownloaderPrebuilder(AppCatalog catalog, DownloaderBuilder downloaders, ServerOptions options, PublishService publisher, ILogger<DownloaderPrebuilder> log) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            if (!downloaders.Available || options.PublicBaseUrl is not { } url)
+            {
+                return;
+            }
+
+            var pending = System.Threading.Channels.Channel.CreateUnbounded<AppState>();
+            publisher.Published += a => pending.Writer.TryWrite(a);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                foreach (var a in catalog.Apps.Where(a => a.Store.Current != null))
+                {
+                    pending.Writer.TryWrite(a);
+                }
+
+                await foreach (var a in pending.Reader.ReadAllAsync(stoppingToken))
+                {
+                    foreach (var rid in downloaders.Rids)
+                    {
+                        try
+                        {
+                            await downloaders.GetAsync(a, rid, url, stoppingToken);
+                        }
+                        catch (Exception e) when (e is InvalidOperationException or IOException)
+                        {
+                            log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, a.Name, e.Message);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+    }
+}

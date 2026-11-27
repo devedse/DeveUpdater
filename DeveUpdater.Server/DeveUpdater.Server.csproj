@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <Description>DeveUpdater server: watches incoming/{app}, publishes each finished build (copy, hash, sign), serves the files with Range requests, hands out branded downloaders, and shows a dashboard.</Description>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DeveUpdater.Core\DeveUpdater.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Dashboard\index.html" LogicalName="Dashboard.index.html" />
+    <EmbeddedResource Include="..\Assets\icon.ico" LogicalName="Default.icon.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeveUpdater.Server.Tests" />
+  </ItemGroup>
+</Project>
