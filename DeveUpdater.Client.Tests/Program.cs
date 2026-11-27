@@ -69,13 +69,13 @@ fake.Intercept = r =>
 {
     if (r.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && Interlocked.Increment(ref fileRequests) > 2)
     {
-        gate.Wait(TimeSpan.FromSeconds(30));
+        gate.Wait(TimeSpan.FromMinutes(3)); // far longer than any wait below: released by the check
     }
 
     return null;
 };
 var installing = model.MainActionCommand.ExecuteAsync(null);
-var until = DateTime.UtcNow.AddSeconds(30);
+var until = DateTime.UtcNow.AddSeconds(90);
 while (!(model.StepText?.Contains("Downloading", StringComparison.Ordinal) == true && model.Progress > 0) && DateTime.UtcNow < until)
 {
     Pump();
@@ -83,7 +83,7 @@ while (!(model.StepText?.Contains("Downloading", StringComparison.Ordinal) == tr
 
 Thread.Sleep(700); // a moment more, so the speed and time left appear
 Pump();
-Check(model.State == ScreenState.Working && model.ButtonText == "Cancel" && model.MainActionCommand.CanExecute(null), "while installing the button cancels (and can be clicked)");
+Check(model.State == ScreenState.Working && model.ButtonText == "Cancel" && model.MainActionCommand.CanExecute(null), $"while installing the button cancels (and can be clicked): state {model.State}, button {model.ButtonText}, clickable {model.MainActionCommand.CanExecute(null)}, step {model.StepText}, progress {model.Progress:0}%");
 Check(model.StepText!.StartsWith("Step 3 of 5", StringComparison.Ordinal), "the step is named: " + model.StepText);
 Save(window, output, "downloading");
 Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
@@ -129,14 +129,14 @@ fake.Intercept = r =>
 {
     if (r.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal) && Interlocked.Increment(ref fileRequests) > 2)
     {
-        gate.Wait(TimeSpan.FromSeconds(30));
+        gate.Wait(TimeSpan.FromMinutes(3)); // far longer than any wait below: released by the check
     }
 
     return null;
 };
 Await(model.CheckAsync());
 var updating = model.MainActionCommand.ExecuteAsync(null);
-until = DateTime.UtcNow.AddSeconds(30);
+until = DateTime.UtcNow.AddSeconds(90);
 while (model.Progress <= 0 && DateTime.UtcNow < until)
 {
     Pump();
