@@ -195,7 +195,7 @@ public sealed class AppBuildStore
         }
 
         System.IO.Directory.CreateDirectory(BuildsDirectory);
-        string temp = Path.Combine(BuildsDirectory, ".new-" + Guid.NewGuid().ToString("N"));
+        string temp = NewPreparationFolder();
         try
         {
             IReadOnlyList<IndexedFile> files;
@@ -213,48 +213,66 @@ public sealed class AppBuildStore
                 return PublishOutcome.SourceChanged;
             }
 
-            var settings = AppSettings.Load(SettingsPath, out _);
-            var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, settings.Launch, out _), settings.Arguments ?? string.Empty);
-            string fingerprint = index.Fingerprint;
-            var current = Current;
-            if (current?.Fingerprint == fingerprint)
-            {
-                WriteRecord(current.Record with { SourceHash = before.Hash });
-                lock (_lock)
-                {
-                    _current = new PublishedBuild(current.Record with { SourceHash = before.Hash }, current.BuildDirectory, current.IndexBytes, current.Signature);
-                }
-
-                return PublishOutcome.Unchanged;
-            }
-
-            byte[] bytes = index.ToBytes();
-            byte[] signature = signer.Sign(bytes);
-            File.WriteAllBytes(Path.Combine(temp, "index.bin"), bytes);
-            File.WriteAllBytes(Path.Combine(temp, "index.sig"), signature);
-            // A new folder name every time, so a build that is being served is never replaced in place.
-            string id = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{fingerprint[..8]}-{Guid.NewGuid().ToString("N")[..4]}";
-            string final = Path.Combine(BuildsDirectory, id);
-            System.IO.Directory.Move(temp, final);
-            var record = new CurrentBuildRecord { Fingerprint = fingerprint, BuildId = id, PublishedAt = DateTimeOffset.UtcNow, SourceHash = before.Hash };
-            WriteRecord(record);
-            lock (_lock)
-            {
-                _current = new PublishedBuild(record, final, bytes, signature);
-            }
-
-            if (current != null && current.BuildDirectory != final)
-            {
-                DeleteQuietly(current.BuildDirectory);
-            }
-
-            return PublishOutcome.Published;
+            return PublishPrepared(temp, files, blockSize, signer, before.Hash);
         }
         finally
         {
             DeleteQuietly(temp);
         }
     }
+
+    /// <summary>
+    /// Makes a build that is already complete in <paramref name="prepared"/> (its files in prepared/files) the current
+    /// one: adds the program to start (settings.json, or the guess), signs the index, moves the folder into builds/,
+    /// switches current.json and deletes the previous build. A build identical to the current one changes nothing.
+    /// </summary>
+    /// <param name="sourceHash">The incoming/ snapshot this build stands for (so the watcher does not publish that folder again).</param>
+    public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash)
+    {
+        var settings = AppSettings.Load(SettingsPath, out _);
+        var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, settings.Launch, out _), settings.Arguments ?? string.Empty);
+        string fingerprint = index.Fingerprint;
+        var current = Current;
+        if (current?.Fingerprint == fingerprint)
+        {
+            var same = current.Record with { SourceHash = sourceHash };
+            WriteRecord(same);
+            lock (_lock)
+            {
+                _current = new PublishedBuild(same, current.BuildDirectory, current.IndexBytes, current.Signature);
+            }
+
+            DeleteQuietly(prepared);
+            return PublishOutcome.Unchanged;
+        }
+
+        byte[] bytes = index.ToBytes();
+        byte[] signature = signer.Sign(bytes);
+        File.WriteAllBytes(Path.Combine(prepared, "index.bin"), bytes);
+        File.WriteAllBytes(Path.Combine(prepared, "index.sig"), signature);
+
+        // A new folder name every time, so a build that is being served is never replaced in place.
+        string id = $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{fingerprint[..8]}-{Guid.NewGuid().ToString("N")[..4]}";
+        string final = Path.Combine(BuildsDirectory, id);
+        System.IO.Directory.CreateDirectory(BuildsDirectory);
+        System.IO.Directory.Move(prepared, final);
+        var record = new CurrentBuildRecord { Fingerprint = fingerprint, BuildId = id, PublishedAt = DateTimeOffset.UtcNow, SourceHash = sourceHash };
+        WriteRecord(record);
+        lock (_lock)
+        {
+            _current = new PublishedBuild(record, final, bytes, signature);
+        }
+
+        if (current != null && current.BuildDirectory != final)
+        {
+            DeleteQuietly(current.BuildDirectory);
+        }
+
+        return PublishOutcome.Published;
+    }
+
+    /// <summary>The folder where a new build is prepared before it goes live (on the same disk as builds/, so it can be moved there).</summary>
+    public string NewPreparationFolder() => Path.Combine(BuildsDirectory, ".new-" + Guid.NewGuid().ToString("N"));
 
     /// <summary>
     /// Applies changed launch settings to the current build without hashing it again (the files stay; the index gets

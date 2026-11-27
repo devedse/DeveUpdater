@@ -78,6 +78,9 @@ public sealed record UpdateEngineOptions
 
     /// <summary>The HTTP handler (tests use the test server's); default: a normal one.</summary>
     public HttpMessageHandler? Handler { get; init; }
+
+    /// <summary>Let the server send files that shrink noticeably (an .exe, DLLs) compressed.</summary>
+    public bool Compression { get; init; } = true;
 }
 
 /// <summary>
@@ -301,25 +304,15 @@ public sealed class UpdateEngine : IDisposable
     private async Task BuildAsync(UpdatePlan plan, Action<UpdateProgress> progress, SessionReporter session, CancellationToken token)
     {
         int blockSize = plan.Index.BlockSize;
-        long needed = plan.Files.Sum(f => f.File.Size);
         Directory.CreateDirectory(StagingDirectory);
-        CheckFreeSpace(needed);
-        var staged = plan.Files.Select(f => BuildPaths.Combine(StagingDirectory, f.File.Path)).ToArray();
-        for (int i = 0; i < staged.Length; i++)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(staged[i])!);
-            using var handle = File.OpenHandle(staged[i], FileMode.Create, FileAccess.Write);
-            RandomAccess.SetLength(handle, plan.Files[i].File.Size);
-        }
-
-        using var handles = new StagedFiles(staged);
+        CheckFreeSpace(plan.Files.Sum(f => f.File.Size));
+        using var handles = StagedFiles.Create(plan, StagingDirectory);
 
         // 1. Download what nobody has.
         session.Set("downloading");
         long downloadTotal = plan.DownloadBytes, downloaded = 0;
         progress(new UpdateProgress(UpdateStage.Downloading, 0, downloadTotal, $"Downloading {Format.Bytes(downloadTotal)}"));
-        var wanted = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Download).Select(x => (x.i, x.k));
-        await DownloadAsync(plan, Ranges(plan, wanted), handles, n =>
+        await DownloadAsync(plan, BlockAssembly.Ranges(plan, BlockAssembly.BlocksOf(plan, BlockSourceKind.Download), _options.MaxRangeBytes), handles, n =>
         {
             session.AddDownloaded(n);
             progress(new UpdateProgress(UpdateStage.Downloading, Interlocked.Add(ref downloaded, n), downloadTotal, "Downloading the parts you do not have yet"));
@@ -328,60 +321,15 @@ public sealed class UpdateEngine : IDisposable
         // 2. Copy what the player already has; a block that no longer matches is downloaded after all.
         session.Set("building");
         long buildTotal = plan.LocalBytes, built = 0;
-        var failed = new ConcurrentBag<(int File, int Block)>();
-        var local = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Local).ToList();
-        using (var sources = new FileHandleCache())
-        {
-            // Each source is opened once before the threads start (see UpdatePlanner: a racing Get leaks a handle).
-            foreach (int source in local.Select(x => x.b.Index).Distinct())
-            {
-                try
-                {
-                    sources.Get(plan.LocalSources[source]);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    // Gone or locked: its blocks fail below and are downloaded instead.
-                }
-            }
-
-            Parallel.ForEach(local, new ParallelOptions { MaxDegreeOfParallelism = Threads, CancellationToken = token }, x =>
-            {
-                var file = plan.Files[x.i].File;
-                int length = file.BlockLength(x.k, blockSize);
-                byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(length);
-                try
-                {
-                    var data = buffer.AsSpan(0, length);
-                    int read = sources.ReadPadded(plan.LocalSources[x.b.Index], x.b.Offset, data);
-                    if (read != length || BlockHash.StrongOf(data) != file.Blocks[x.k].Strong)
-                    {
-                        failed.Add((x.i, x.k));
-                    }
-                    else
-                    {
-                        RandomAccess.Write(handles[x.i], data, (long)x.k * blockSize);
-                    }
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    failed.Add((x.i, x.k));
-                }
-                finally
-                {
-                    System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-                }
-
-                progress(new UpdateProgress(UpdateStage.Building, Interlocked.Add(ref built, length), buildTotal, "Building the new files from the ones you have"));
-            });
-        }
-
-        if (!failed.IsEmpty)
+        var failed = await Task.Run(
+            () => BlockAssembly.CopyLocalBlocks(plan, handles, Threads, n => progress(new UpdateProgress(UpdateStage.Building, Interlocked.Add(ref built, n), buildTotal, "Building the new files from the ones you have")), token),
+            token).ConfigureAwait(false);
+        if (failed.Count > 0)
         {
             long extra = failed.Sum(f => (long)plan.Files[f.File].File.BlockLength(f.Block, blockSize));
             long again = 0;
             session.Set("downloading");
-            await DownloadAsync(plan, Ranges(plan, failed.OrderBy(f => f.File).ThenBy(f => f.Block)), handles, n =>
+            await DownloadAsync(plan, BlockAssembly.Ranges(plan, failed, _options.MaxRangeBytes), handles, n =>
             {
                 session.AddDownloaded(n);
                 progress(new UpdateProgress(UpdateStage.Downloading, Interlocked.Add(ref again, n), extra, "Downloading parts that changed on your disk meanwhile"));
@@ -389,40 +337,7 @@ public sealed class UpdateEngine : IDisposable
         }
 
         // 3. Blocks that occur more than once: copy them from where they were downloaded.
-        foreach (var (file, f) in plan.Files.Select((p, i) => (p, i)))
-        {
-            for (int k = 0; k < file.Blocks.Length; k++)
-            {
-                if (file.Blocks[k].Kind == BlockSourceKind.Copy)
-                {
-                    var from = file.Blocks[k];
-                    int length = file.File.BlockLength(k, blockSize);
-                    var data = new byte[length];
-                    RandomAccess.Read(handles[from.Index], data, from.Offset * blockSize);
-                    RandomAccess.Write(handles[f], data, (long)k * blockSize);
-                }
-            }
-        }
-    }
-
-    /// <summary>Runs of consecutive blocks of one file, split at <see cref="UpdateEngineOptions.MaxRangeBytes"/>.</summary>
-    private List<(int File, int First, int Count)> Ranges(UpdatePlan plan, IEnumerable<(int File, int Block)> blocks)
-    {
-        int maxBlocks = Math.Max(1, _options.MaxRangeBytes / plan.Index.BlockSize);
-        var ranges = new List<(int File, int First, int Count)>();
-        foreach (var (file, block) in blocks)
-        {
-            if (ranges.Count > 0 && ranges[^1] is var last && last.File == file && last.First + last.Count == block && last.Count < maxBlocks)
-            {
-                ranges[^1] = (file, last.First, last.Count + 1);
-            }
-            else
-            {
-                ranges.Add((file, block, 1));
-            }
-        }
-
-        return ranges;
+        BlockAssembly.CopyRepeatedBlocks(plan, handles);
     }
 
     private async Task DownloadAsync(UpdatePlan plan, List<(int File, int First, int Count)> ranges, StagedFiles handles, Action<long> progress, CancellationToken token)
@@ -453,8 +368,13 @@ public sealed class UpdateEngine : IDisposable
             try
             {
                 long from = (long)next * blockSize, to = Math.Min(file.Size, (long)end * blockSize) - 1;
-                using var response = await _server.GetRangeAsync(plan.Fingerprint, file.Path, from, to, token).ConfigureAwait(false);
+                using var response = await _server.GetRangeAsync(plan.Fingerprint, file.Path, from, to, token, _options.Compression).ConfigureAwait(false);
                 var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                if (ServerClient.IsCompressed(response))
+                {
+                    stream = Uploading.BlockCompression.Decompress(stream);
+                }
+
                 await using var streamScope = stream.ConfigureAwait(false);
                 using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
                 while (next < end)
@@ -472,7 +392,7 @@ public sealed class UpdateEngine : IDisposable
                     attempt = 0;
                 }
             }
-            catch (Exception e) when (e is UpdateException and not BuildChangedException || ServerClient.IsNetworkProblem(e, token))
+            catch (Exception e) when (e is UpdateException and not BuildChangedException || e is InvalidDataException || ServerClient.IsNetworkProblem(e, token))
             {
                 if (attempt >= 5)
                 {
@@ -695,29 +615,4 @@ public sealed class UpdateEngine : IDisposable
     }
 
     public void Dispose() => _server.Dispose();
-
-    /// <summary>Write handles to the staging files (positional writes from several threads are fine).</summary>
-    private sealed class StagedFiles(string[] paths) : IDisposable
-    {
-        private readonly SafeFileHandle?[] _handles = new SafeFileHandle?[paths.Length];
-
-        public SafeFileHandle this[int file]
-        {
-            get
-            {
-                lock (_handles)
-                {
-                    return _handles[file] ??= File.OpenHandle(paths[file], FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
-                }
-            }
-        }
-
-        public void Dispose()
-        {
-            foreach (var handle in _handles)
-            {
-                handle?.Dispose();
-            }
-        }
-    }
 }

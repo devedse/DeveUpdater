@@ -1,0 +1,313 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using DeveUpdater.Core;
+using DeveUpdater.Core.Client;
+using DeveUpdater.Core.Index;
+using DeveUpdater.Core.Publishing;
+using DeveUpdater.Core.Uploading;
+using DeveUpdater.Tests;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DeveUpdater.Server.Tests;
+
+[TestClass]
+public sealed class UploadTests
+{
+    private const string Password = "s3cret";
+
+    /// <summary>Counts the bytes of request bodies that go out (what an upload really sends).</summary>
+    private sealed class Counting(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        private long _sent;
+
+        public long Sent => Interlocked.Read(ref _sent);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Put && request.Content != null)
+            {
+                Interlocked.Add(ref _sent, (await request.Content.ReadAsByteArrayAsync(cancellationToken)).Length);
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
+    }
+
+    private static BuildUploader Uploader(TestServerHost host, string app, string folder, HttpMessageHandler? handler = null, string password = Password, bool compress = true) => new(new UploadOptions
+    {
+        Server = host.Factory.Server.BaseAddress,
+        App = app,
+        Password = password,
+        Folder = folder,
+        Handler = handler ?? host.Factory.Server.CreateHandler(),
+        Compress = compress,
+    })
+    { PollInterval = TimeSpan.FromMilliseconds(20) };
+
+    /// <summary>Text-like data: compresses well, but no two blocks are the same (like a program's code).</summary>
+    private static byte[] Text(int size)
+    {
+        string[] words = ["Engine", "Renderer", "Shadow", "Quality", "=", "True", "False", "\n", "[/Script/", "]", "r.", "Default", "Feature", "0", "1", "2", "3", " "];
+        var random = new Random(size);
+        var text = new StringBuilder(size + 16);
+        while (text.Length < size)
+        {
+            text.Append(words[random.Next(words.Length)]);
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString(0, size));
+    }
+
+    [TestMethod]
+    public async Task Upload_SendsEverythingOnce_ThenOnlyWhatChanged()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        var pak = TestFolder.Random(1_000_000, 1);
+        build.Write("Game.exe", Text(300_000));
+        build.Write("Game/Content/Paks/pak0.pak", pak);
+        build.Write("Game/Content/Paks/pak1.pak", TestFolder.Random(200_000, 2));
+        build.Write("Game/old.txt", "goes away");
+
+        var counting = new Counting(host.Factory.Server.CreateHandler());
+        UploadStatus first;
+        using (var uploader = Uploader(host, "upgame", build.Path, counting))
+        {
+            var stages = new List<UploadStage>();
+            first = await uploader.UploadAsync(new Progress<UploadProgress>(p => stages.Add(p.Stage)));
+        }
+
+        Assert.AreEqual(UploadState.Published, first.State);
+        Assert.AreEqual(1_500_009, first.BuildBytes);
+        Assert.AreEqual(first.BuildBytes, first.NeededBytes, "a new app: everything is sent");
+        Assert.IsLessThan(1_300_000, counting.Sent, "the exe (text) is sent compressed");
+        var app = host.Catalog.Find("upgame")!;
+        Assert.AreEqual(first.Fingerprint, app.Store.Current!.Fingerprint);
+        Assert.AreEqual("Game.exe", app.Store.Current.Index.Launch);
+        CollectionAssert.AreEqual(pak, File.ReadAllBytes(BuildPaths.Combine(app.Store.Current.FilesDirectory, "Game/Content/Paks/pak0.pak")));
+
+        // A player installs it.
+        using var install = new TestFolder();
+        using (var engine = host.Engine("upgame", install.Path))
+        {
+            await engine.UpdateAsync();
+        }
+
+        // v2: 30 KB inserted into the middle of pak0, a file deleted, a file added; pak1 and the exe unchanged.
+        build.Write("Game/Content/Paks/pak0.pak", [.. pak[..500_000], .. TestFolder.Random(30_000, 3), .. pak[500_000..]]);
+        File.Delete(build["Game/old.txt"]);
+        build.Write("Game/new.ini", "[New]\n");
+        long before = counting.Sent;
+        UploadStatus second;
+        using (var uploader = Uploader(host, "upgame", build.Path, counting))
+        {
+            second = await uploader.UploadAsync();
+        }
+
+        Assert.AreEqual(UploadState.Published, second.State);
+        Assert.IsLessThan(30_000 + (3 * 64 * 1024), second.NeededBytes, $"only around the insert is needed ({second.NeededBytes} bytes)");
+        Assert.IsLessThanOrEqualTo(second.NeededBytes, counting.Sent - before);
+        Assert.AreEqual(second.BuildBytes - second.NeededBytes, second.ReusedBytes);
+        var current = app.Store.Current!;
+        Assert.AreEqual(second.Fingerprint, current.Fingerprint);
+        Assert.IsNull(current.Index.Find("Game/old.txt"), "deleted locally, so not in the new build");
+        Assert.IsFalse(File.Exists(BuildPaths.Combine(current.FilesDirectory, "Game/old.txt")));
+        CollectionAssert.AreEqual(File.ReadAllBytes(build["Game/Content/Paks/pak1.pak"]), File.ReadAllBytes(BuildPaths.Combine(current.FilesDirectory, "Game/Content/Paks/pak1.pak")), "unchanged: linked to the previous build, which is gone now");
+        Assert.AreEqual(1, Directory.GetDirectories(Path.Combine(app.Store.Directory, "builds")).Length, "the previous build was removed");
+        Assert.IsFalse(Directory.Exists(Path.Combine(app.Store.Directory, "uploads", second.Id)), "the upload folder is cleaned up");
+
+        // The player updates: the deleted file goes, the compressible exe would come compressed.
+        using (var engine = host.Engine("upgame", install.Path))
+        {
+            var plan = await engine.UpdateAsync();
+            Assert.AreEqual(2, plan.Files.Count, "pak0 and new.ini");
+        }
+
+        Assert.IsFalse(File.Exists(install["Game/old.txt"]));
+        Assert.AreEqual("[New]\n", File.ReadAllText(install["Game/new.ini"]));
+
+        // Uploading the same build again changes nothing.
+        using (var uploader = Uploader(host, "upgame", build.Path))
+        {
+            var same = await uploader.UploadAsync();
+            Assert.AreEqual(0, same.NeededBytes);
+            Assert.AreEqual(current.Fingerprint, same.Fingerprint);
+            StringAssert.Contains(same.Message, "identical");
+        }
+    }
+
+    [TestMethod]
+    public async Task CompressibleFiles_AreDownloadedCompressed()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("Game.exe", Text(2_000_000));
+        build.Write("data.pak", TestFolder.Random(500_000, 4));
+        using (var uploader = Uploader(host, "zipped", build.Path))
+        {
+            await uploader.UploadAsync();
+        }
+
+        using var install = new TestFolder();
+        using var engine = host.Engine("zipped", install.Path);
+        var plan = await engine.UpdateAsync();
+        Assert.AreEqual(2_500_000, plan.DownloadBytes);
+        CollectionAssert.AreEqual(Text(2_000_000), File.ReadAllBytes(install["Game.exe"]));
+        long served = host.Factory.Services.GetRequiredService<SessionTracker>().ServedToday("zipped");
+        Assert.IsLessThan(1_500_000, served, $"the exe came compressed, the random pak as is ({served} bytes on the wire for 2.5 MB)");
+        Assert.IsGreaterThanOrEqualTo(500_000, served);
+
+        // Without "?compress=br" (older downloaders): plain ranges.
+        var fingerprint = host.Catalog.Find("zipped")!.Store.Current!.Fingerprint;
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"api/apps/zipped/builds/{fingerprint}/files/Game.exe");
+        request.Headers.Range = new RangeHeaderValue(0, 99);
+        using var plain = await host.Client.SendAsync(request);
+        Assert.AreEqual(HttpStatusCode.PartialContent, plain.StatusCode);
+        Assert.AreEqual(100, (await plain.Content.ReadAsByteArrayAsync()).Length);
+    }
+
+    [TestMethod]
+    public async Task Uploads_NeedThePassword()
+    {
+        using var open = new TestServerHost();
+        using var build = new TestFolder();
+        build.Write("a.bin", [1, 2, 3]);
+        using (var uploader = Uploader(open, "g", build.Path))
+        {
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => uploader.UploadAsync())).Message, "switched off");
+        }
+
+        using var closed = new TestServerHost(password: Password);
+        using (var uploader = Uploader(closed, "g", build.Path, password: "wrong"))
+        {
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => uploader.UploadAsync())).Message, "password");
+        }
+
+        using (var uploader = Uploader(closed, "bad name", build.Path))
+        {
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => uploader.UploadAsync())).Message, "not a valid app name");
+        }
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await closed.Client.GetAsync("api/admin/info")).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task AnUploadInProgress_MakesDownloadersWait_AndIsResumed()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("big.pak", TestFolder.Random(2_000_000, 5));
+        var client = host.Factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + Password)));
+
+        // Start by hand: send the list and part of the blocks, then stop.
+        var info = (await client.GetFromJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo))!;
+        Assert.AreEqual(4096, info.BlockSize);
+        var index = new BuildIndex(info.BlockSize, BuildIndexer.HashFolder(build.Path, null, info.BlockSize));
+        var start = await client.PostAsync("api/admin/apps/resumed/uploads", new ByteArrayContent(index.ToBytes()));
+        var status = (await start.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadStatus))!;
+        Assert.AreEqual(UploadState.Receiving, status.State);
+        Assert.AreEqual(2_000_000, status.NeededBytes);
+        var range = status.Missing.Single();
+        int half = range.Count / 2;
+        byte[] data = BlockCompression.ReadBlocks(build.Path, index.Find(range.Path)!, info.BlockSize, range.First, half);
+        Assert.AreEqual(HttpStatusCode.NoContent, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/{range.File}/blocks/{range.First}", new ByteArrayContent(data))).StatusCode);
+
+        // Meanwhile: players are told a new build is coming, and the dashboard shows the upload.
+        var appInfo = (await host.Client.GetFromJsonAsync("api/apps/resumed", DeveUpdaterJson.Default.AppInfo))!;
+        Assert.IsTrue(appInfo.NewBuildComing);
+        Assert.IsGreaterThan(0.3, appInfo.NewBuildProgress!.Value);
+        StringAssert.Contains(appInfo.Activity, "Receiving a new build by upload");
+        var row = (await client.GetFromJsonAsync("api/dashboard", ServerJson.Default.DashboardModel))!.Apps.Single(a => a.Name == "resumed");
+        Assert.AreEqual("Uploading", row.Activity);
+        Assert.IsNotNull(row.PublishProgress);
+
+        // Wrong requests are refused without harm.
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/0/blocks/{half + 1}", new ByteArrayContent(new byte[4096]))).StatusCode, "a block that does not match its hash");
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/9/blocks/0", new ByteArrayContent([1]))).StatusCode, "no such file");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.PutAsync("api/admin/apps/resumed/uploads/nope/files/0/blocks/0", new ByteArrayContent([1]))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PostAsync("api/admin/apps/resumed/uploads", new ByteArrayContent([1, 2, 3]))).StatusCode, "not a file list");
+        var early = (await (await client.PostAsync($"api/admin/apps/resumed/uploads/{status.Id}/finish", null)).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadStatus))!;
+        Assert.AreEqual(UploadState.Receiving, early.State, "finishing with blocks missing only says what is missing");
+
+        // Running the uploader resumes: only the rest is sent.
+        var counting = new Counting(host.Factory.Server.CreateHandler());
+        using (var uploader = Uploader(host, "resumed", build.Path, counting, compress: false))
+        {
+            var done = await uploader.UploadAsync();
+            Assert.AreEqual(UploadState.Published, done.State);
+        }
+
+        Assert.IsLessThan(1_200_000, counting.Sent, $"only the missing half was sent ({counting.Sent} bytes)");
+        Assert.IsFalse((await host.Client.GetFromJsonAsync("api/apps/resumed", DeveUpdaterJson.Default.AppInfo))!.NewBuildComing);
+    }
+
+    [TestMethod]
+    public async Task AnUploadedBuild_IsNotReplacedByAnOlderCopyInIncoming()
+    {
+        using var host = new TestServerHost(password: Password);
+        host.Put("both", "Game.exe", [1, 2, 3]);
+        string fromIncoming = host.Publish("both");
+        using var build = new TestFolder();
+        build.Write("Game.exe", [4, 5, 6]);
+
+        // While an upload runs, incoming/ is left alone.
+        var receiver = host.Factory.Services.GetRequiredService<UploadReceiver>();
+        var session = receiver.Start("both", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
+        host.Put("both", "extra.txt", Encoding.UTF8.GetBytes("copied during the upload"));
+        Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(1)).Count);
+        receiver.Cancel(session);
+        File.Delete(host.Data["incoming/both/extra.txt"]);
+        Assert.IsFalse(Directory.Exists(session.Directory), "set aside");
+        Assert.IsTrue(Directory.Exists(Path.Combine(host.Catalog.Find("both")!.Store.Directory, "uploads", "interrupted", session.Id)));
+
+        using (var uploader = Uploader(host, "both", build.Path))
+        {
+            var done = await uploader.UploadAsync();
+            Assert.AreNotEqual(fromIncoming, done.Fingerprint);
+        }
+
+        Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(2)).Count, "incoming/ (the old build) is not published over the upload");
+        CollectionAssert.AreEqual(new byte[] { 4, 5, 6 }, File.ReadAllBytes(BuildPaths.Combine(host.Catalog.Find("both")!.Store.Current!.FilesDirectory, "Game.exe")));
+    }
+
+    [TestMethod]
+    public void IdleUploads_AreSetAside()
+    {
+        using var host = new TestServerHost(password: Password);
+        var receiver = new UploadReceiver(host.Catalog, host.Signer) { IdleTimeout = TimeSpan.FromMinutes(1) };
+        using var build = new TestFolder();
+        build.Write("a.bin", TestFolder.Random(10_000, 6));
+        var session = receiver.Start("idle", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
+        receiver.ExpireIdle(DateTimeOffset.UtcNow);
+        Assert.AreEqual(UploadState.Receiving, session.State);
+        receiver.ExpireIdle(DateTimeOffset.UtcNow.AddMinutes(5));
+        Assert.AreEqual(UploadState.Failed, session.State);
+        Assert.IsNull(host.Catalog.Find("idle")!.Upload);
+        StringAssert.Contains(host.Catalog.Find("idle")!.ActivityText, "did not finish");
+    }
+
+    [TestMethod]
+    public void Compression_IsUsedWhereItPays()
+    {
+        using var t = new TestFolder();
+        t.Write("text.ini", Text(200_000));
+        t.Write("random.pak", TestFolder.Random(200_000, 7));
+        t.Write("tiny", [1]);
+        Assert.IsTrue(BlockCompression.IsWorthCompressing(t["text.ini"], 4096, System.IO.Compression.CompressionLevel.Fastest));
+        Assert.IsFalse(BlockCompression.IsWorthCompressing(t["random.pak"], 4096, System.IO.Compression.CompressionLevel.Fastest));
+        Assert.IsFalse(BlockCompression.IsWorthCompressing(t["tiny"], 4096, System.IO.Compression.CompressionLevel.Fastest));
+        Assert.IsFalse(BlockCompression.IsWorthCompressing(t["missing"], 4096, System.IO.Compression.CompressionLevel.Fastest));
+        var data = Text(50_000);
+        using var back = BlockCompression.Decompress(new MemoryStream(BlockCompression.Compress(data, System.IO.Compression.CompressionLevel.Optimal)));
+        using var result = new MemoryStream();
+        back.CopyTo(result);
+        CollectionAssert.AreEqual(data, result.ToArray());
+
+        Assert.IsTrue(FileLinks.LinkOrCopy(t["text.ini"], t["linked/text.ini"]) || OperatingSystem.IsWindows());
+        File.Delete(t["text.ini"]);
+        CollectionAssert.AreEqual(Text(200_000), File.ReadAllBytes(t["linked/text.ini"]), "a link keeps the data when the original goes");
+    }
+}

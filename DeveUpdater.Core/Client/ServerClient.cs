@@ -93,11 +93,15 @@ public sealed class ServerClient : IDisposable
         return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
     }
 
-    /// <summary>Starts downloading bytes <paramref name="from"/> to <paramref name="to"/> (inclusive) of a file of the build.</summary>
-    /// <returns>The response with the requested bytes (status 206).</returns>
-    public async Task<HttpResponseMessage> GetRangeAsync(string fingerprint, string path, long from, long to, CancellationToken token)
+    /// <summary>
+    /// Starts downloading bytes <paramref name="from"/> to <paramref name="to"/> (inclusive) of a file of the build.
+    /// With <paramref name="compressed"/>, the server may send them Brotli-compressed (it does for files that shrink
+    /// noticeably); <see cref="IsCompressed"/> tells.
+    /// </summary>
+    /// <returns>The response with the requested bytes (206, or 200 when compressed).</returns>
+    public async Task<HttpResponseMessage> GetRangeAsync(string fingerprint, string path, long from, long to, CancellationToken token, bool compressed = false)
     {
-        string url = $"{AppPath}/builds/{fingerprint}/files/{string.Join('/', path.Split('/').Select(Uri.EscapeDataString))}";
+        string url = $"{AppPath}/builds/{fingerprint}/files/{string.Join('/', path.Split('/').Select(Uri.EscapeDataString))}" + (compressed ? "?compress=br" : string.Empty);
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseAddress, url));
         request.Headers.Range = new RangeHeaderValue(from, to);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -115,6 +119,16 @@ public sealed class ServerClient : IDisposable
         try
         {
             await EnsureSuccessAsync(response, $"downloading {path}").ConfigureAwait(false);
+            if (IsCompressed(response))
+            {
+                if (!response.Headers.TryGetValues("X-DeveUpdater-Range", out var ranges) || !ranges.First().StartsWith($"bytes {from}-{to}/", StringComparison.Ordinal))
+                {
+                    throw new UpdateException($"The server sent another part of {path} than was asked for.");
+                }
+
+                return response;
+            }
+
             if (response.StatusCode != HttpStatusCode.PartialContent && !(from == 0 && response.Content.Headers.ContentLength == to + 1))
             {
                 throw new UpdateException($"The server sent all of {path} instead of the requested part (it does not support HTTP Range requests).");
@@ -128,6 +142,10 @@ public sealed class ServerClient : IDisposable
             throw;
         }
     }
+
+    /// <summary>Whether the server sent a range Brotli-compressed (see <see cref="GetRangeAsync"/>).</summary>
+    public static bool IsCompressed(HttpResponseMessage response)
+        => response.Headers.TryGetValues("X-DeveUpdater-Compressed", out var values) && values.Contains(Uploading.BlockCompression.Brotli);
 
     /// <summary>Sends a session report; problems are ignored (reports are only for the dashboard).</summary>
     public async Task ReportAsync(string sessionId, SessionReport report, CancellationToken token)

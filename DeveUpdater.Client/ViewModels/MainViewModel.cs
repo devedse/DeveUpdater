@@ -32,6 +32,9 @@ public enum ScreenState
 
     /// <summary>Something went wrong (see <see cref="MainViewModel.Error"/>).</summary>
     Failed,
+
+    /// <summary>A new build is being uploaded to the server: wait for it instead of downloading the old one.</summary>
+    WaitingForBuild,
 }
 
 /// <summary>Opens dialogs and closes the app; the window provides it (keeps the view model testable).</summary>
@@ -107,7 +110,16 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private string? _buildText;
 
-    public bool IsWorking => State is ScreenState.Working or ScreenState.Checking;
+    /// <summary>Whether a build of the game is installed in the folder (it can be played).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ButtonText), nameof(ButtonTip))]
+    [NotifyCanExecuteChangedFor(nameof(MainActionCommand))]
+    private bool _installed;
+
+    /// <summary>How often to ask the server again while waiting for a new build.</summary>
+    public TimeSpan WaitInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    public bool IsWorking => State is ScreenState.Working or ScreenState.Checking or ScreenState.WaitingForBuild;
 
     public bool CanChangeFolder => !IsWorking;
 
@@ -121,6 +133,7 @@ public sealed partial class MainViewModel : ObservableObject
         ScreenState.UpToDate => "Play",
         ScreenState.Working => "Cancel",
         ScreenState.Checking => "Checking…",
+        ScreenState.WaitingForBuild => Installed ? "Play" : "Waiting…",
         _ => "Try again",
     };
 
@@ -132,6 +145,7 @@ public sealed partial class MainViewModel : ObservableObject
         ScreenState.UpToDate => $"Starts {DisplayName} and closes this window.",
         ScreenState.Working => "Stops now. What was downloaded so far is kept and used next time.",
         ScreenState.Checking => "Asking the server for the newest build.",
+        ScreenState.WaitingForBuild => Installed ? $"Starts the version of {DisplayName} you have now. The new build is downloaded when it is ready (next time you open this, or right away if you leave this window open)." : "The new build is being uploaded to the server; the download starts by itself when it is ready.",
         _ => "Asks the server again.",
     };
 
@@ -145,24 +159,45 @@ public sealed partial class MainViewModel : ObservableObject
         Handler = Handler,
     });
 
-    /// <summary>When the window opens: update the downloader itself if needed, then compare with the server (and update right away when an update is available).</summary>
+    /// <summary>
+    /// When the window opens: update the downloader itself if needed, then compare with the server; wait while a new
+    /// build is being uploaded; update right away when an update is available.
+    /// </summary>
     public async Task StartAsync()
     {
-        if (await CheckAsync(selfUpdate: true) && State == ScreenState.UpdateAvailable)
+        if (!await CheckAsync(selfUpdate: true))
+        {
+            return;
+        }
+
+        while (State == ScreenState.WaitingForBuild)
+        {
+            await Task.Delay(WaitInterval);
+            if (!await CheckAsync(quiet: true))
+            {
+                return;
+            }
+        }
+
+        if (State == ScreenState.UpdateAvailable)
         {
             await UpdateAsync(checkAll: false);
         }
     }
 
     /// <summary>Asks the server and shows the result; returns false when it failed.</summary>
-    public async Task<bool> CheckAsync(bool selfUpdate = false)
+    /// <param name="quiet">Do not show "Connecting…" first (asking again while waiting).</param>
+    public async Task<bool> CheckAsync(bool selfUpdate = false, bool quiet = false)
     {
-        State = ScreenState.Checking;
-        Status = "Connecting to the server…";
-        Error = null;
-        Detail = null;
-        StepText = null;
-        IsIndeterminate = true;
+        if (!quiet)
+        {
+            State = ScreenState.Checking;
+            Status = "Connecting to the server…";
+            Error = null;
+            Detail = null;
+            StepText = null;
+            IsIndeterminate = true;
+        }
         try
         {
             using var engine = NewEngine(await _context.PublicKeyAsync(CancellationToken.None));
@@ -184,7 +219,17 @@ public sealed partial class MainViewModel : ObservableObject
                 InstallStatus.UpToDate => (ScreenState.UpToDate, "Up to date. Ready to play."),
                 _ => (ScreenState.NoBuild, check.App.Activity ?? "The server has no build of this game yet."),
             };
-            if (check.App.Activity is { } activity && check.Status != InstallStatus.NoBuild)
+            Installed = check.InstalledFingerprint != null;
+            Detail = null;
+            if (check.App.NewBuildComing)
+            {
+                State = ScreenState.WaitingForBuild;
+                Status = "A new build is being uploaded to the server" + (check.App.NewBuildProgress is { } p ? $" ({p * 100:0}% there)" : string.Empty)
+                    + ". It is downloaded as soon as it is ready" + (Installed ? "; you can play the version you have meanwhile." : ".");
+                IsIndeterminate = check.App.NewBuildProgress == null;
+                Progress = (check.App.NewBuildProgress ?? 0) * 100;
+            }
+            else if (check.App.Activity is { } activity && check.Status != InstallStatus.NoBuild)
             {
                 Detail = "On the server: " + activity;
             }
@@ -204,7 +249,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private bool CanRunMainAction => State != ScreenState.Checking;
+    private bool CanRunMainAction => State != ScreenState.Checking && !(State == ScreenState.WaitingForBuild && !Installed);
 
     /// <summary>The big button. It stays clickable while it runs, because then it is the Cancel button.</summary>
     [RelayCommand(CanExecute = nameof(CanRunMainAction), AllowConcurrentExecutions = true)]
@@ -215,7 +260,7 @@ public sealed partial class MainViewModel : ObservableObject
             case ScreenState.Working:
                 _cancel?.Cancel();
                 break;
-            case ScreenState.UpToDate:
+            case ScreenState.UpToDate or ScreenState.WaitingForBuild:
                 Play();
                 break;
             case ScreenState.NotInstalled or ScreenState.UpdateAvailable or ScreenState.NeedsRepair:

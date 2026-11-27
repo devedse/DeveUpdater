@@ -46,7 +46,7 @@ var fake = new FakeServer(catalog);
 using var install = new TestFolder();
 var context = new ClientContext { App = "game1", DisplayName = "Unreal Game 1", Server = FakeServer.Address, PublicKey = signer.PublicKey, InstallDirectoryOverride = Path.Combine(install.Path, "Unreal Game 1"), SettingsPath = Path.Combine(install.Path, "settings.json") };
 var window = new MainWindow();
-var model = new MainViewModel(context) { View = window, Handler = fake };
+var model = new MainViewModel(context) { View = window, Handler = fake, WaitInterval = TimeSpan.FromMilliseconds(100) };
 window.Content = model;
 window.Title = model.WindowTitle;
 window.Show();
@@ -107,6 +107,39 @@ Check(model.State == ScreenState.UpToDate, "the update ran by itself");
 Check(fake.BytesServed - served == 4096, $"one block downloaded ({fake.BytesServed - served} bytes)");
 Check(model.Detail!.Contains("came from files you already had", StringComparison.Ordinal), "the result says what was reused: " + model.Detail);
 Save(window, output, "updated");
+
+// 3b. A new build is being uploaded: the downloader waits for it (Play still works), then updates by itself.
+var receiver = new DeveUpdater.Core.Uploading.UploadReceiver(catalog, signer);
+using (var next = new TestFolder())
+{
+    foreach (var f in Directory.EnumerateFiles(server["incoming/game1"], "*", SearchOption.AllDirectories))
+    {
+        next.Write(DeveUpdater.Core.Index.BuildPaths.Relative(server["incoming/game1"], f), File.ReadAllBytes(f));
+    }
+
+    next.Write("Game/Config/DefaultGame.ini", "[/Script/Engine]\nNew=1\n");
+    var upload = receiver.Start("game1", new BuildIndex(4096, BuildIndexer.HashFolder(next.Path, null, 4096)).ToBytes());
+    var waiting = model.StartAsync();
+    until = DateTime.UtcNow.AddSeconds(30);
+    while (model.State != ScreenState.WaitingForBuild && DateTime.UtcNow < until)
+    {
+        Pump();
+    }
+
+    Check(model.State == ScreenState.WaitingForBuild && model.ButtonText == "Play" && model.MainActionCommand.CanExecute(null), $"while a build is uploaded the downloader waits, and Play still works: {model.State}, {model.ButtonText}");
+    Check(model.Status.Contains("being uploaded", StringComparison.Ordinal), "it says why it waits: " + model.Status);
+    Save(window, output, "waiting-for-upload");
+    foreach (var range in upload.Missing())
+    {
+        using var blocks = new MemoryStream(DeveUpdater.Core.Uploading.BlockCompression.ReadBlocks(next.Path, upload.Index.Find(range.Path)!, 4096, range.First, range.Count));
+        receiver.ReceiveAsync(upload, range.File, range.First, blocks).GetAwaiter().GetResult();
+    }
+
+    receiver.Finish(upload);
+    Await(waiting);
+    Check(model.State == ScreenState.UpToDate && File.ReadAllText(Path.Combine(install.Path, "Unreal Game 1", "Game", "Config", "DefaultGame.ini")).Contains("New=1", StringComparison.Ordinal), "after the upload it updated by itself");
+    pak = File.ReadAllBytes(Path.Combine(install.Path, "Unreal Game 1", "Game", "Content", "Paks", "pakchunk0-Windows.pak"));
+}
 
 // 4. Damaged files: "Check all files" repairs them.
 var installedPak = Path.Combine(install.Path, "Unreal Game 1", "Game", "Content", "Paks", "pakchunk0-Windows.pak");

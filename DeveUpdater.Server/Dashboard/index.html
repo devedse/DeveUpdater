@@ -26,7 +26,7 @@
   .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .title h2 { margin: 0; font-size: 17px; font-weight: 600; }
   .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-  .badge.Receiving { background: #fff3d6; color: var(--warn); }
+  .badge.Receiving, .badge.Uploading { background: #fff3d6; color: var(--warn); }
   .badge.Failed { background: #fbe1de; color: var(--bad); }
   .badge.Idle.none { background: var(--bar); color: var(--muted); }
   @media (prefers-color-scheme: dark) { .badge.Receiving { background: #3b2f12; } .badge.Failed { background: #3d1f1b; } }
@@ -43,6 +43,11 @@
   .btn { display: inline-block; padding: 6px 12px; border-radius: 5px; border: 1px solid var(--line); color: var(--text); text-decoration: none; font-size: 13px; background: transparent; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
   .btn small { opacity: .75; margin-left: 4px; }
+  .btn.ready { border-color: var(--good); color: var(--good); background: color-mix(in srgb, var(--good) 10%, transparent); }
+  .btn.busy { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .btn.failed { border-color: var(--bad); color: var(--bad); }
+  .spinner { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   details { border-top: 1px solid var(--line); }
   summary { cursor: pointer; padding: 10px 16px; color: var(--muted); user-select: none; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -69,7 +74,7 @@ const bytes = (b) => b < 1e3 ? `${b} bytes` : b < 1e6 ? `${(b / 1e3).toFixed(1)}
 const ago = (t) => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
 const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; };
 const short = (f) => f ? f.slice(0, 8) : '—';
-const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed' };
+const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed', Uploading: 'Upload in progress' };
 
 function sessionRow(e, live) {
   const r = e.report;
@@ -92,9 +97,18 @@ function sessionRow(e, live) {
 function appCard(a, model) {
   const none = !a.fingerprint;
   const badge = a.activity === 'Idle' && none ? 'No build yet' : stateText[a.activity] ?? a.activity;
-  const progress = a.publishProgress != null ? `<div class="bar" title="Copying and hashing the new build: ${Math.round(a.publishProgress * 100)}%"><div style="width:${(a.publishProgress * 100).toFixed(1)}%"></div></div>` : '';
-  const downloads = model.downloadersAvailable ? a.downloaders.map(d =>
-    `<a class="btn" href="${esc(d.url)}" title="Download the ${esc(a.displayName)} downloader for ${esc(d.label)} (${esc(d.status)}). The first download after a change builds it, which takes a minute or two.">${esc(d.label)} downloader<small>${esc(d.status)}</small></a>`).join('') : '';
+  const progress = a.publishProgress != null ? `<div class="bar" title="${a.activity === 'Uploading' ? 'The upload' : 'Copying and hashing the new build'}: ${Math.round(a.publishProgress * 100)}%"><div style="width:${(a.publishProgress * 100).toFixed(1)}%"></div></div>` : '';
+  // Ready: green. Being built (or waiting for another build): orange with a spinner. Failed: red.
+  // The spinner keeps its phase across the refreshes (the page is redrawn every 2 seconds).
+  const phase = `animation-delay: -${(Date.now() % 800) / 1000}s`;
+  const downloads = model.downloadersAvailable ? a.downloaders.map(d => {
+    const kind = d.status === 'ready' ? 'ready' : d.status === 'building' || d.status.startsWith('waiting') ? 'busy' : d.status.startsWith('failed') ? 'failed' : '';
+    const tip = kind === 'ready' ? `Download the ${a.displayName} downloader for ${d.label}. It is built and ready.`
+      : kind === 'busy' ? `The ${d.label} downloader is being built (about half a minute). Clicking waits for it.`
+      : kind === 'failed' ? `Building the ${d.label} downloader failed: ${d.status}. Clicking tries again.`
+      : `Download the ${a.displayName} downloader for ${d.label}. It is built on the first click (about half a minute).`;
+    return `<a class="btn ${kind}" href="${esc(d.url)}" title="${esc(tip)}">${kind === 'busy' ? `<span class="spinner" style="${phase}"></span>` : ''}${esc(d.label)} downloader<small>${esc(d.status)}</small></a>`;
+  }).join('') : '';
   const sessions = a.live.map(e => sessionRow(e, true)).join('') + a.recent.map(e => sessionRow(e, false)).join('');
   return `<section class="app">
     <div class="row">

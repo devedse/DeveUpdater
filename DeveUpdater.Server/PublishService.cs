@@ -7,7 +7,7 @@ namespace DeveUpdater.Server;
 /// Looks at incoming/ every few seconds (<see cref="AppCatalog.Tick"/>) and publishes the apps whose copy has finished,
 /// one at a time, in the background. Players keep getting the current build while a new one is published.
 /// </summary>
-public sealed class PublishService(AppCatalog catalog, ServerOptions options, ILogger<PublishService> log) : BackgroundService
+public sealed class PublishService(AppCatalog catalog, ServerOptions options, DeveUpdater.Core.Uploading.UploadReceiver uploads, ILogger<PublishService> log) : BackgroundService
 {
     private readonly Channel<AppState> _queue = Channel.CreateUnbounded<AppState>();
     private readonly HashSet<string> _queued = [];
@@ -22,6 +22,7 @@ public sealed class PublishService(AppCatalog catalog, ServerOptions options, IL
         {
             try
             {
+                uploads.ExpireIdle(DateTimeOffset.UtcNow);
                 foreach (var app in await Task.Run(() => catalog.Tick(DateTimeOffset.UtcNow), stoppingToken))
                 {
                     lock (_queued)

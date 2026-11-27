@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- For the hard-link calls (LibraryImport). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>DeveUpdater's engine: the build index (files and block hashes), signing, publishing a build folder, and the client side that finds what a player already has, downloads only the missing blocks and swaps the new files in.</Description>
   </PropertyGroup>
   <ItemGroup>

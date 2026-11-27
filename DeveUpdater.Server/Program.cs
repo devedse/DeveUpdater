@@ -5,7 +5,9 @@ using Microsoft.AspNetCore.HttpOverrides;
 using DeveUpdater.Core;
 using DeveUpdater.Core.Index;
 using DeveUpdater.Core.Publishing;
+using DeveUpdater.Core.Uploading;
 using DeveUpdater.Server;
+using System.IO.Compression;
 
 var builder = WebApplication.CreateBuilder(args);
 var options = ServerOptions.FromConfiguration(builder.Configuration);
@@ -18,6 +20,9 @@ builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(signer);
 builder.Services.AddSingleton(catalog);
 builder.Services.AddSingleton(new SessionTracker(catalog.AppsDirectory));
+var uploads = new UploadReceiver(catalog, signer);
+builder.Services.AddSingleton(uploads);
+var compressionJudge = new BlockCompression.Judge(options.BlockSize, CompressionLevel.Fastest);
 builder.Services.AddSingleton<DownloaderBuilder>();
 builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
@@ -48,22 +53,28 @@ forwarded.KnownProxies.Clear();
 app.UseForwardedHeaders(forwarded);
 string dashboardHtml = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.index.html"));
 
-// The dashboard is protected when ADMIN_PASSWORD is set; everything players need stays public.
-if (options.AdminPassword is { } password)
+// The dashboard is protected when ADMIN_PASSWORD is set; uploads need it (without it they are switched off);
+// everything players need stays public.
+app.Use(async (context, next) =>
 {
-    app.Use(async (context, next) =>
+    var path = context.Request.Path;
+    bool admin = path.StartsWithSegments("/api/admin");
+    if (admin && options.AdminPassword == null)
     {
-        var path = context.Request.Path;
-        if ((path == "/" || path.StartsWithSegments("/api/dashboard")) && !Dashboard.IsAuthorized(context, password))
-        {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
-            return;
-        }
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsync("Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.");
+        return;
+    }
 
-        await next();
-    });
-}
+    if ((admin || path == "/" || path.StartsWithSegments("/api/dashboard")) && options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password))
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
+        return;
+    }
+
+    await next();
+});
 
 var api = app.MapGroup("/api");
 api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
@@ -94,14 +105,14 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/index", (string name, string finge
     => Build(name, fingerprint, context, out var b) ?? Results.Bytes(b!.IndexBytes, "application/octet-stream"));
 api.MapGet("/apps/{name}/builds/{fingerprint}/index.sig", (string name, string fingerprint, HttpContext context)
     => Build(name, fingerprint, context, out var b) ?? Results.Bytes(b!.Signature, "application/octet-stream"));
-api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, string fingerprint, string path, HttpContext context, SessionTracker sessions) =>
+api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, string fingerprint, string path, string? compress, HttpContext context, SessionTracker sessions) =>
 {
     if (Build(name, fingerprint, context, out var build) is { } problem)
     {
         return problem;
     }
 
-    if (build!.Index.Find(path) == null)
+    if (build!.Index.Find(path) is not { } file)
     {
         return Results.NotFound();
     }
@@ -111,7 +122,34 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, str
         sessions.AddServed(name, context.Response.ContentLength ?? 0);
         return Task.CompletedTask;
     });
-    return Results.File(BuildPaths.Combine(build.FilesDirectory, path), "application/octet-stream", enableRangeProcessing: true);
+    string full = BuildPaths.Combine(build.FilesDirectory, path);
+
+    // "?compress=br": a file that shrinks noticeably (an .exe, DLLs; not Unreal's already compressed paks) is sent
+    // Brotli-compressed, as a plain 200 with the range in a header, so that no proxy or cache mixes it up with the
+    // raw bytes. Anything else gets the normal Range answer.
+    if (compress == BlockCompression.Brotli && context.Request.GetTypedHeaders().Range is { Ranges.Count: 1 } range
+        && range.Ranges.First() is { From: { } from } r && from < file.Size && compressionJudge.IsWorthIt(full))
+    {
+        long to = Math.Min(r.To ?? file.Size - 1, file.Size - 1);
+        if (to - from < 64L << 20)
+        {
+            var raw = new byte[to - from + 1];
+            using (var handle = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                RandomAccess.Read(handle, raw, from);
+            }
+
+            byte[] packed = BlockCompression.Compress(raw, CompressionLevel.Fastest);
+            if (packed.Length < raw.Length)
+            {
+                context.Response.Headers["X-DeveUpdater-Compressed"] = BlockCompression.Brotli;
+                context.Response.Headers["X-DeveUpdater-Range"] = $"bytes {from}-{to}/{file.Size}";
+                return Results.Bytes(packed, "application/octet-stream");
+            }
+        }
+    }
+
+    return Results.File(full, "application/octet-stream", enableRangeProcessing: true);
 });
 
 api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, HttpContext context, SessionTracker sessions) =>
@@ -184,6 +222,80 @@ app.MapGet("/icon/{name}", (string name) =>
     return Icons.LargestPng(ico) is { } png ? Results.Bytes(png, "image/png") : Results.Bytes(ico, "image/x-icon");
 });
 
+// Uploads (password required; see UploadReceiver).
+var admin = app.MapGroup("/api/admin");
+admin.MapGet("/info", () => Results.Json(new ServerInfo { Version = DownloaderBuilder.Version, BlockSize = options.BlockSize }, DeveUpdaterJson.Default.ServerInfo));
+admin.MapPost("/apps/{name}/uploads", async (string name, HttpContext context) =>
+{
+    if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+    {
+        limit.MaxRequestBodySize = 1L << 30; // the file list of a very large build is tens of MB
+    }
+
+    using var body = new MemoryStream();
+    await context.Request.Body.CopyToAsync(body, context.RequestAborted);
+    try
+    {
+        var session = await Task.Run(() => uploads.Start(name, body.ToArray()));
+        return Results.Json(session.Status(), DeveUpdaterJson.Default.UploadStatus);
+    }
+    catch (Exception e) when (e is InvalidDataException or ArgumentException)
+    {
+        return Results.BadRequest(e.Message);
+    }
+    catch (InvalidOperationException e)
+    {
+        return Results.Conflict(e.Message);
+    }
+});
+admin.MapGet("/apps/{name}/uploads/{id}", (string name, string id)
+    => uploads.Find(name, id) is { } s ? Results.Json(s.Status(), DeveUpdaterJson.Default.UploadStatus) : Results.NotFound());
+admin.MapPut("/apps/{name}/uploads/{id}/files/{file:int}/blocks/{first:int}", async (string name, string id, int file, int first, HttpContext context) =>
+{
+    if (uploads.Find(name, id) is not { } session)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        var body = context.Request.Headers.ContentEncoding.ToString() == BlockCompression.Brotli ? BlockCompression.Decompress(context.Request.Body) : context.Request.Body;
+        await using (body)
+        {
+            await uploads.ReceiveAsync(session, file, first, body, context.RequestAborted);
+        }
+
+        return Results.NoContent();
+    }
+    catch (InvalidDataException e)
+    {
+        return Results.BadRequest(e.Message);
+    }
+    catch (InvalidOperationException e)
+    {
+        return Results.Conflict(e.Message);
+    }
+});
+admin.MapPost("/apps/{name}/uploads/{id}/finish", (string name, string id)
+    => uploads.Find(name, id) is { } s ? Results.Json(uploads.Finish(s), DeveUpdaterJson.Default.UploadStatus) : Results.NotFound());
+admin.MapDelete("/apps/{name}/uploads/{id}", (string name, string id) =>
+{
+    if (uploads.Find(name, id) is not { } s)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        uploads.Cancel(s);
+        return Results.NoContent();
+    }
+    catch (InvalidOperationException e)
+    {
+        return Results.Conflict(e.Message);
+    }
+});
+
 // The dashboard.
 app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8"));
 app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
@@ -244,6 +356,8 @@ namespace DeveUpdater.Server
                 FileCount = current?.Index.Files.Count ?? 0,
                 PublishedAt = current?.Record.PublishedAt,
                 Activity = a.ActivityText,
+                NewBuildComing = a.Upload is { State: UploadState.Receiving or UploadState.Finishing },
+                NewBuildProgress = a.Upload is { State: UploadState.Receiving or UploadState.Finishing } && a.PublishTotal > 0 ? Math.Clamp((double)a.PublishDone / a.PublishTotal, 0, 1) : null,
             };
         }
 
@@ -272,7 +386,7 @@ namespace DeveUpdater.Server
                 a.Activity.ToString(),
                 a.ActivityText,
                 a.Problem,
-                a.Activity == AppActivity.Publishing && a.PublishTotal > 0 ? (double)a.PublishDone / a.PublishTotal : null,
+                a.Activity is AppActivity.Publishing or AppActivity.Uploading && a.PublishTotal > 0 ? Math.Clamp((double)a.PublishDone / a.PublishTotal, 0, 1) : null,
                 a.Store.Current?.Fingerprint,
                 a.Store.Current?.Record.PublishedAt,
                 a.Store.Current?.Index.TotalSize ?? 0,
@@ -344,11 +458,11 @@ namespace DeveUpdater.Server
     }
 
     /// <summary>
-    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish), so
+    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish or upload), so
     /// the first player does not wait for the build. Without it the address is only known from a request, so
     /// downloaders are built on first download.
     /// </summary>
-    public sealed class DownloaderPrebuilder(AppCatalog catalog, DownloaderBuilder downloaders, ServerOptions options, PublishService publisher, ILogger<DownloaderPrebuilder> log) : BackgroundService
+    public sealed class DownloaderPrebuilder(AppCatalog catalog, DownloaderBuilder downloaders, ServerOptions options, PublishService publisher, UploadReceiver uploads, ILogger<DownloaderPrebuilder> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -359,6 +473,7 @@ namespace DeveUpdater.Server
 
             var pending = System.Threading.Channels.Channel.CreateUnbounded<AppState>();
             publisher.Published += a => pending.Writer.TryWrite(a);
+            uploads.Published += a => pending.Writer.TryWrite(a);
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);

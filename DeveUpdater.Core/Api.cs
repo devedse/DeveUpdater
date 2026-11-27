@@ -25,6 +25,15 @@ public sealed record AppInfo
 
     /// <summary>What the server is doing with the app right now, in words ("Receiving files …", "Preparing the new build …").</summary>
     public string? Activity { get; init; }
+
+    /// <summary>
+    /// A new build is being uploaded right now. Downloaders that have not started yet wait for it instead of fetching
+    /// the build that is about to be replaced.
+    /// </summary>
+    public bool NewBuildComing { get; init; }
+
+    /// <summary>How far that upload is, 0–1.</summary>
+    public double? NewBuildProgress { get; init; }
 }
 
 /// <summary>
@@ -102,7 +111,7 @@ public sealed record Branding
 }
 
 /// <summary>JSON for everything above, generated at compile time (works in trimmed programs).</summary>
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(AppInfo))]
 [JsonSerializable(typeof(List<AppInfo>))]
 [JsonSerializable(typeof(SessionReport))]
@@ -113,4 +122,6 @@ public sealed record Branding
 [JsonSerializable(typeof(Client.InstallState))]
 [JsonSerializable(typeof(Client.SwapJournal))]
 [JsonSerializable(typeof(Client.ClientSettings))]
+[JsonSerializable(typeof(Uploading.ServerInfo))]
+[JsonSerializable(typeof(Uploading.UploadStatus))]
 public sealed partial class DeveUpdaterJson : JsonSerializerContext;

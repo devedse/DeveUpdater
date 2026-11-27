@@ -17,6 +17,9 @@ public enum AppActivity
 
     /// <summary>The last publish failed (see <see cref="AppState.ActivityText"/>); tried again when the folder changes.</summary>
     Failed,
+
+    /// <summary>A new build is being uploaded (see <see cref="AppState.Upload"/>); incoming/ waits until it is done.</summary>
+    Uploading,
 }
 
 /// <summary>One app as the server sees it: its folders, its current build and what is happening to it.</summary>
@@ -62,6 +65,9 @@ public sealed class AppState
     internal string? FailedHash { get; set; }
 
     internal DateTime SettingsWriteTime { get; set; }
+
+    /// <summary>The upload in progress, or null.</summary>
+    public Uploading.UploadSession? Upload { get; internal set; }
 
     internal void AddPublishProgress(long bytes) => Interlocked.Add(ref _publishDone, bytes);
 
@@ -146,7 +152,7 @@ public sealed partial class AppCatalog
         var due = new List<AppState>();
         foreach (var app in Discover())
         {
-            if (app.Activity == AppActivity.Publishing)
+            if (app.Activity is AppActivity.Publishing or AppActivity.Uploading)
             {
                 continue;
             }
@@ -181,6 +187,23 @@ public sealed partial class AppCatalog
         }
 
         return due;
+    }
+
+    /// <summary>
+    /// The app called <paramref name="name"/>, created (an apps/{name} folder) when it does not exist yet: an upload can
+    /// create a new app without an incoming folder.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is not a valid app name.</exception>
+    public AppState GetOrAdd(string name)
+    {
+        if (!IsValidName(name))
+        {
+            throw new ArgumentException($"'{name}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64).", nameof(name));
+        }
+
+        Directory.CreateDirectory(Path.Combine(AppsDirectory, name));
+        Discover();
+        return Find(name)!;
     }
 
     /// <summary>Publishes the app's incoming folder as it was last seen (see <see cref="AppBuildStore.Publish"/>).</summary>

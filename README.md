@@ -45,7 +45,27 @@ docker compose up -d
 3. A minute after the copy has finished, the build is live. See it at `http://server:8080/`.
 4. Send players to `http://server:8080/get/mygame` to download the downloader.
 
-A new build: copy it into the same folder again. Players get only what changed the next time they open the downloader.
+A new build: copy it into the same folder again (or upload it, below). Players get only what changed the next time
+they open the downloader.
+
+## Upload a build (instead of copying)
+
+From your build machine, with `deveupdater` from the [latest release](https://github.com/devedse/DeveUpdater/releases/latest):
+
+```bash
+deveupdater upload --server https://updates.example.com --app mygame --dir path/to/build --password <ADMIN_PASSWORD>
+```
+
+- **Only what the server doesn't have is sent.** The server looks for every block of your build in the build it
+  already has, even in files that moved or got content inserted. Files that compress well (the `.exe`, DLLs) are sent
+  compressed.
+- **The new build is exactly your folder**: files you deleted are gone from it.
+- **While it uploads, downloaders wait** for the new build instead of fetching the old one. Downloads that are already
+  running carry on, and players can keep playing.
+- **Stopped half-way?** Run it again: what already arrived is kept.
+
+It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
+request bodies of 16 MB (nginx: `client_max_body_size`).
 
 ## Options
 
@@ -81,6 +101,6 @@ dotnet test --project DeveUpdater.Server.Tests
 dotnet run --project DeveUpdater.Client.Tests -- artifacts/ui-tests     # headless downloader checks + screenshots
 ```
 
-Projects: `DeveUpdater.Core` (file list, signing, publishing, update engine), `DeveUpdater.Server` (ASP.NET Core),
-`DeveUpdater.Client` (the downloader, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play`). Hashing and the
+Projects: `DeveUpdater.Core` (file list, signing, publishing, uploads, update engine), `DeveUpdater.Server`
+(ASP.NET Core), `DeveUpdater.Client` (the downloader, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing and the
 block search come from [DeveParTools](https://github.com/devedse/DeveParTools) (submodule).

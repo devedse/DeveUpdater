@@ -68,6 +68,43 @@ jobs:
         done
         ls -la artifacts/downloader-*
 
+  # The deveupdater command line tool (check, update, play, and upload for the admin): one self-contained file.
+  publish_cli:
+    needs: generate_version_number
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - rid: win-x64
+          os: windows-latest
+        - rid: linux-x64
+          os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: dotnet publish
+      run: dotnet publish DeveUpdater.Cli/DeveUpdater.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:Version=1.0.${{needs.generate_version_number.outputs.build_number}} -o publish/cli
+    - name: Package
+      shell: bash
+      run: |
+        mkdir -p dist
+        cp LICENSE publish/cli/
+        if [ "${{ runner.os }}" = "Windows" ]; then
+          (cd publish/cli && 7z a -tzip "../../dist/deveupdater-${{ matrix.rid }}.zip" .)
+        else
+          tar -C publish/cli -czf "dist/deveupdater-${{ matrix.rid }}.tar.gz" .
+        fi
+    - uses: actions/upload-artifact@v7
+      with:
+        name: deveupdater-${{ matrix.rid }}
+        path: dist/*
+
   build_linux_with_codecov:
     needs: generate_version_number
     runs-on: ubuntu-latest
@@ -161,10 +198,16 @@ jobs:
   release_github:
     permissions:
       contents: write
-    needs: [generate_version_number, build_and_test, build_linux_with_codecov, build_docker]
+    needs: [generate_version_number, build_and_test, build_linux_with_codecov, build_docker, publish_cli]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/master'
     steps:
+    - name: Download the command line tool
+      uses: actions/download-artifact@v8
+      with:
+        path: dist
+        pattern: deveupdater-*
+        merge-multiple: true
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v3
       with:
@@ -174,6 +217,7 @@ jobs:
           ${{ github.event.head_commit.message }}
 
           Server image: `ghcr.io/devedse/deveupdater:1.0.${{needs.generate_version_number.outputs.build_number}}`
+        files: dist/*
         make_latest: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

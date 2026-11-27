@@ -54,6 +54,8 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
                     Fingerprint = current?.Fingerprint,
                     TotalSize = current?.Index.TotalSize ?? 0,
                     FileCount = current?.Index.Files.Count ?? 0,
+                    NewBuildComing = app.Upload is { State: Uploading.UploadState.Receiving or Uploading.UploadState.Finishing },
+                    NewBuildProgress = app.Upload is { State: Uploading.UploadState.Receiving } ? 0.4 : null,
                 });
             case ["sessions", _] when request.Method == HttpMethod.Post:
                 Reports.Enqueue((await request.Content!.ReadFromJsonAsync(DeveUpdaterJson.Default.SessionReport, cancellationToken))!);

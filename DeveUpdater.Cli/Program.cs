@@ -23,10 +23,14 @@ public static class Program
                 deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64]
                 deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files]
                 deveupdater play    --dir FOLDER
+                deveupdater upload  --server URL --app NAME --dir BUILD [--password PASSWORD] [--no-compression]
 
                 check    says whether FOLDER has the server's current build (exit code 3 when not)
                 update   installs or updates FOLDER, downloading only the parts it does not have yet
+                         (waits while a new build is being uploaded)
                 play     starts the installed program
+                upload   makes BUILD the server's new build of NAME, sending only what the server does not have
+                         yet; the password is the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD)
                 """);
             return args.Length == 0 ? 2 : 0;
         }
@@ -60,6 +64,11 @@ public static class Program
             }
 
             var serverUri = new Uri(server.EndsWith('/') ? server : server + "/");
+            if (args[0] == "upload")
+            {
+                return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"));
+            }
+
             byte[] key;
             if (Arg("--key") is { } given)
             {
@@ -86,6 +95,12 @@ public static class Program
                             e.Cancel = true;
                             cancel.Cancel();
                         };
+                        for (var now = await engine.CheckAsync(cancel.Token); now.App.NewBuildComing; now = await engine.CheckAsync(cancel.Token))
+                        {
+                            Console.WriteLine($"A new build is being uploaded to the server ({now.App.NewBuildProgress * 100 ?? 0:0}%); waiting for it.");
+                            await Task.Delay(TimeSpan.FromSeconds(5), cancel.Token);
+                        }
+
                         var plan = await engine.UpdateAsync(args.Contains("--check-all-files"), new ConsoleProgress(), cancel.Token);
                         Console.WriteLine();
                         Console.WriteLine(plan.NothingToDo
@@ -108,6 +123,66 @@ public static class Program
         {
             Console.Error.WriteLine(e.Message);
             return 1;
+        }
+    }
+
+    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress)
+    {
+        if (string.IsNullOrEmpty(password))
+        {
+            Console.Error.WriteLine("The server's ADMIN_PASSWORD is needed: --password, or the DEVEUPDATER_PASSWORD environment variable.");
+            return 2;
+        }
+
+        if (!Directory.Exists(folder))
+        {
+            Console.Error.WriteLine($"{folder} does not exist.");
+            return 2;
+        }
+
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cancel.Cancel();
+        };
+        using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Password = password, Folder = folder, Compress = compress });
+        var status = await uploader.UploadAsync(new UploadConsoleProgress(), cancel.Token);
+        Console.WriteLine();
+        string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
+        Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
+        return 0;
+    }
+
+    /// <summary>Like <see cref="ConsoleProgress"/>, for uploads.</summary>
+    private sealed class UploadConsoleProgress : IProgress<Core.Uploading.UploadProgress>
+    {
+        private Core.Uploading.UploadStage? _stage;
+        private int _percent = -1;
+
+        public void Report(Core.Uploading.UploadProgress p)
+        {
+            lock (this)
+            {
+                if (p.Stage != _stage)
+                {
+                    if (_stage != null)
+                    {
+                        Console.WriteLine();
+                    }
+
+                    _stage = p.Stage;
+                    _percent = -1;
+                    Console.Write(p.Text);
+                }
+
+                int percent = (int)(p.Fraction * 100);
+                if (p.Total > 0 && percent != _percent && !Console.IsOutputRedirected)
+                {
+                    _percent = percent;
+                    Console.Write($"\r{p.Text}: {percent}% ({Format.Bytes(p.Done)} of {Format.Bytes(p.Total)})   ");
+                }
+            }
         }
     }
 
