@@ -142,7 +142,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             {
                 "publish", options.DownloaderProject!, "-c", "Release", "-r", rid, "--self-contained", "--nologo",
                 "-p:PublishSingleFile=true", "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true", "-p:EnableCompressionInSingleFile=true",
-                "-p:DebugType=none", $"-p:Version={Version}", $"-p:BrandingFile={brandingPath}", $"-p:BrandingIcon={iconPath}", "-o", output,
+                "-p:DebugType=none", "-p:NuGetAudit=false", "-p:TreatWarningsAsErrors=false", $"-p:Version={Version}", $"-p:BrandingFile={brandingPath}", $"-p:BrandingIcon={iconPath}", "-o", output,
             })
             {
                 start.ArgumentList.Add(arg);
@@ -229,6 +229,12 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         }
     }
 
-    /// <summary>The dotnet that runs this server (it has the SDK in the container), or "dotnet" from PATH.</summary>
-    private static string DotnetExecutable => Environment.ProcessPath is { } p && Path.GetFileNameWithoutExtension(p) == "dotnet" ? p : "dotnet";
+    /// <summary>
+    /// The dotnet that runs this server (it has the SDK in the container), the one that started it (DOTNET_HOST_PATH, set
+    /// by "dotnet test" and "dotnet run"), or "dotnet" from PATH.
+    /// </summary>
+    private static string DotnetExecutable
+        => Environment.ProcessPath is { } p && Path.GetFileNameWithoutExtension(p) == "dotnet" ? p
+            : Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host && File.Exists(host) ? host
+            : "dotnet";
 }

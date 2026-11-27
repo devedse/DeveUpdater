@@ -1,0 +1,179 @@
+# Purpose: build and test DeveUpdater on Linux and Windows (engine, server and headless downloader checks), measure
+# coverage, build the multi-architecture server image for GHCR, and create a release from master.
+name: GitHubActionsBuilds
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  generate_version_number:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      build_number: ${{ steps.buildnumber.outputs.build_number }}
+    steps:
+    - name: Generate build number
+      id: buildnumber
+      uses: onyxmueller/build-tag-number@v1
+      with:
+        token: ${{secrets.github_token}}
+
+  build_and_test:
+    needs: generate_version_number
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: dotnet restore
+      run: dotnet restore DeveUpdater.slnx
+    - name: dotnet build
+      run: dotnet build DeveUpdater.slnx -c Release --no-restore /p:Version=1.0.${{needs.generate_version_number.outputs.build_number}}
+    - name: dotnet test
+      shell: bash
+      run: |
+        dotnet test --project DeveUpdater.Core.Tests/DeveUpdater.Core.Tests.csproj -c Release --no-build --verbosity normal
+        dotnet test --project DeveUpdater.Server.Tests/DeveUpdater.Server.Tests.csproj -c Release --no-build --verbosity normal
+    # The downloader's window, headless: install, a paused download, cancel, update, offline, with screenshots.
+    - name: Downloader UI checks (headless, with screenshots)
+      shell: bash
+      run: dotnet DeveUpdater.Client.Tests/bin/Release/net10.0/DeveUpdater.Client.Tests.dll artifacts/ui-tests
+    - name: Upload UI screenshots
+      uses: actions/upload-artifact@v7
+      with:
+        name: ui-screenshots-${{ runner.os }}
+        path: artifacts/ui-tests
+    # What the server does in the container: build a branded, trimmed, single-file downloader for each system.
+    - name: Publish the downloader as the server does (trimmed, single file, ReadyToRun)
+      shell: bash
+      run: |
+        for rid in win-x64 linux-x64; do
+          dotnet publish DeveUpdater.Client/DeveUpdater.Client.csproj -c Release -r $rid --self-contained \
+            -p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=1.0.${{needs.generate_version_number.outputs.build_number}} -o artifacts/downloader-$rid
+        done
+        ls -la artifacts/downloader-*
+
+  build_linux_with_codecov:
+    needs: generate_version_number
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: Install tools
+      run: dotnet tool install --global dotnet-coverage
+    - name: dotnet build
+      run: dotnet build DeveUpdater.slnx -c Release /p:Version=1.0.${{needs.generate_version_number.outputs.build_number}}
+    - name: Tests with coverage
+      run: |
+        mkdir -p TestResults
+        for p in DeveUpdater.Core.Tests DeveUpdater.Server.Tests; do
+          (cd $p/bin/Release/net10.0 && dotnet-coverage collect --settings "$GITHUB_WORKSPACE/coverage.runsettings.xml" -f cobertura \
+            -o "$GITHUB_WORKSPACE/TestResults/coverage.$p.cobertura.xml" "dotnet exec $p.dll")
+        done
+        ls -la TestResults
+    - name: Run CodeCov
+      uses: codecov/codecov-action@v7
+      with:
+        directory: ./TestResults
+        fail_ci_if_error: false
+        use_oidc: true
+        verbose: true
+
+  build_docker:
+    needs: generate_version_number
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+    - name: Login to GitHub Container Registry
+      uses: docker/login-action@v4.5.2
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Set up QEMU
+      id: qemu
+      uses: docker/setup-qemu-action@v4
+      with:
+        image: tonistiigi/binfmt:latest
+        platforms: all
+    - name: Set up Docker Buildx
+      id: buildx
+      uses: docker/setup-buildx-action@v4
+    - name: Extract Docker metadata
+      id: meta
+      uses: docker/metadata-action@v6
+      with:
+        images: ghcr.io/devedse/deveupdater
+        tags: |
+          type=raw,value=1.0.${{needs.generate_version_number.outputs.build_number}},enable=${{ github.ref == 'refs/heads/master' }}
+          type=raw,value=1.0.${{needs.generate_version_number.outputs.build_number}}-beta,enable=${{ github.ref != 'refs/heads/master' }}
+          type=raw,value=beta_nightly,enable=${{ github.actor != 'dependabot[bot]' }}
+          type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
+          type=raw,value=beta_${{ github.ref_name }},enable=${{ github.ref != 'refs/heads/master' }}
+        labels: |
+          maintainer=${{ github.actor }}
+          org.opencontainers.image.description=DeveUpdater - self-hosted game updater that downloads only the blocks a player is missing
+      env:
+        DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        annotations: ${{ steps.meta.outputs.annotations }}
+        build-args: |
+          BUILD_VERSION=1.0.${{needs.generate_version_number.outputs.build_number}}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        provenance: false
+        sbom: false
+
+  release_github:
+    permissions:
+      contents: write
+    needs: [generate_version_number, build_and_test, build_linux_with_codecov, build_docker]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/master'
+    steps:
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: 1.0.${{needs.generate_version_number.outputs.build_number}}
+        name: 1.0.${{needs.generate_version_number.outputs.build_number}}
+        body: |
+          ${{ github.event.head_commit.message }}
+
+          Server image: `ghcr.io/devedse/deveupdater:1.0.${{needs.generate_version_number.outputs.build_number}}`
+        make_latest: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -24,13 +24,13 @@ COPY DeveUpdater.Core/ DeveUpdater.Core/
 COPY DeveUpdater.Client/ DeveUpdater.Client/
 COPY external/DeveParTools/Directory.Build.props external/DeveParTools/global.json external/DeveParTools/
 COPY external/DeveParTools/DeveParTools.Core/ external/DeveParTools/DeveParTools.Core/
-# Restore (and build once) for every system the server makes downloaders for, so building one later needs no internet
-# and takes about half a minute. The builds are thrown away; the restored packages stay.
+# Restore the packages for every system the server makes downloaders for (runtime, ReadyToRun compiler, trimmer,
+# Avalonia), so that building one later needs no internet. Only a restore: compiling here would take very long under
+# emulation in the arm64 build. The NuGet download cache is not needed afterwards.
 RUN for rid in win-x64 linux-x64; do \
-      dotnet publish DeveUpdater.Client/DeveUpdater.Client.csproj -c Release -r $rid --self-contained \
-        -p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true \
-        -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=${BUILD_VERSION} -o /tmp/warmup/$rid || exit 1; \
-    done && rm -rf /tmp/warmup
+      dotnet restore DeveUpdater.Client/DeveUpdater.Client.csproj -r $rid \
+        -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true || exit 1; \
+    done && dotnet nuget locals http-cache --clear && rm -rf /tmp/NuGetScratch*
 COPY --from=build /app /app
 VOLUME /data
 EXPOSE 8080
