@@ -127,15 +127,8 @@ public sealed class BuildUploader : IDisposable
             throw new UpdateException($"'{_options.App}' is not a valid app name: use letters, digits, '.', '-' and '_'.");
         }
 
-        var info = await GetJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo, token).ConfigureAwait(false);
-
         // 1. Hash the build.
-        long total = BuildIndexer.ListFiles(_options.Folder, IsSelf).Sum(f => f.Size), hashed = 0;
-        progress?.Report(new UploadProgress(UploadStage.Hashing, 0, total, "Reading the build"));
-        var files = await Task.Run(
-            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build")), token, IsSelf),
-            token).ConfigureAwait(false);
-        var index = new BuildIndex(info.BlockSize, files);
+        var (info, index) = await HashAsync(progress, token).ConfigureAwait(false);
 
         // 2. The server compares it with what it has.
         progress?.Report(new UploadProgress(UploadStage.Comparing, 0, 0, "The server compares the build with what it already has"));
@@ -180,6 +173,38 @@ public sealed class BuildUploader : IDisposable
                     continue; // still receiving: the server needs more blocks (its copy of some changed)
             }
         }
+    }
+
+    /// <summary>
+    /// What uploading the folder would do, without doing it: hashes the build and asks the server to compare it with
+    /// what it has. Nothing is sent but the file list, and nothing changes on the server.
+    /// </summary>
+    public async Task<UploadPreview> PreviewAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
+    {
+        if (!AppCatalog.IsValidName(_options.App))
+        {
+            throw new UpdateException($"'{_options.App}' is not a valid app name: use letters, digits, '.', '-' and '_'.");
+        }
+
+        var (_, index) = await HashAsync(progress, token).ConfigureAwait(false);
+        progress?.Report(new UploadProgress(UploadStage.Comparing, 0, 0, "The server compares the build with what it already has"));
+        using var content = new ByteArrayContent(index.ToBytes());
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Post, $"{AppPath}/preview") { Content = content }, token).ConfigureAwait(false);
+        await EnsureSuccessAsync(response).ConfigureAwait(false);
+        return await ReadJsonAsync(response, DeveUpdaterJson.Default.UploadPreview, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks the server for its block size, then hashes the folder with it (leaving out the uploader itself).</summary>
+    private async Task<(ServerInfo Info, BuildIndex Index)> HashAsync(IProgress<UploadProgress>? progress, CancellationToken token)
+    {
+        var info = await GetJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo, token).ConfigureAwait(false);
+        long total = BuildIndexer.ListFiles(_options.Folder, IsSelf).Sum(f => f.Size), hashed = 0;
+        progress?.Report(new UploadProgress(UploadStage.Hashing, 0, total, "Reading the build"));
+        var files = await Task.Run(
+            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build")), token, IsSelf),
+            token).ConfigureAwait(false);
+        return (info, new BuildIndex(info.BlockSize, files));
     }
 
     private async Task SendBlocksAsync(string id, UploadRange range, byte[] data, bool compress, CancellationToken token)

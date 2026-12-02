@@ -61,3 +61,35 @@ public sealed record UploadStatus
     /// <summary>What is happening or what went wrong, in words.</summary>
     public string? Message { get; init; }
 }
+
+/// <summary>
+/// What an upload would do, without doing it (<c>deveupdater upload --dry-run</c>): every file of the new build with
+/// what changes and how much would be sent. Nothing is changed on the server.
+/// </summary>
+public sealed record UploadPreview
+{
+    public required string App { get; init; }
+
+    /// <summary>Whether the app has a build already (otherwise the upload would create it).</summary>
+    public bool AppExists { get; init; }
+
+    public string? CurrentFingerprint { get; init; }
+
+    /// <summary>The upload would change nothing: the build is identical to the current one.</summary>
+    public bool Identical { get; init; }
+
+    public long BuildBytes { get; init; }
+
+    /// <summary>Bytes that would be sent (before compression).</summary>
+    public long NeededBytes { get; init; }
+
+    /// <summary>Bytes the server would take from what it already has.</summary>
+    public long ReusedBytes { get; init; }
+
+    /// <summary>The program the downloaders would start, or null when it cannot tell (see <see cref="LaunchProblem"/>).</summary>
+    public string? Launch { get; init; }
+
+    public string? LaunchProblem { get; init; }
+
+    public List<FileDifference> Files { get; init; } = [];
+}

@@ -248,6 +248,24 @@ admin.MapPost("/apps/{name}/uploads", async (string name, HttpContext context) =
         return Results.Conflict(e.Message);
     }
 });
+admin.MapPost("/apps/{name}/uploads/preview", async (string name, HttpContext context) =>
+{
+    if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+    {
+        limit.MaxRequestBodySize = 1L << 30;
+    }
+
+    using var body = new MemoryStream();
+    await context.Request.Body.CopyToAsync(body, context.RequestAborted);
+    try
+    {
+        return Results.Json(await Task.Run(() => uploads.Preview(name, body.ToArray())), DeveUpdaterJson.Default.UploadPreview);
+    }
+    catch (Exception e) when (e is InvalidDataException or ArgumentException)
+    {
+        return Results.BadRequest(e.Message);
+    }
+});
 admin.MapGet("/apps/{name}/uploads/{id}", (string name, string id)
     => uploads.Find(name, id) is { } s ? Results.Json(s.Status(), DeveUpdaterJson.Default.UploadStatus) : Results.NotFound());
 admin.MapPut("/apps/{name}/uploads/{id}/files/{file:int}/blocks/{first:int}", async (string name, string id, int file, int first, HttpContext context) =>

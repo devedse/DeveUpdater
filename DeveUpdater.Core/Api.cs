@@ -124,4 +124,5 @@ public sealed record Branding
 [JsonSerializable(typeof(Client.ClientSettings))]
 [JsonSerializable(typeof(Uploading.ServerInfo))]
 [JsonSerializable(typeof(Uploading.UploadStatus))]
+[JsonSerializable(typeof(Uploading.UploadPreview))]
 public sealed partial class DeveUpdaterJson : JsonSerializerContext;

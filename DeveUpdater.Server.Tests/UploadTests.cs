@@ -194,6 +194,74 @@ public sealed class UploadTests
     }
 
     [TestMethod]
+    public async Task ADryRun_SaysPerFileWhatWouldChange_AndChangesNothing()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        var pak = TestFolder.Random(600_000, 11);
+        build.Write("Game.exe", Text(100_000));
+        build.Write("Game/Content/Paks/pak0.pak", pak);
+        build.Write("Game/Content/Paks/pak1.pak", TestFolder.Random(100_000, 12));
+        build.Write("Game/old.txt", "goes away");
+
+        // A dry run for an app that does not exist yet: everything is new, and the app is not created.
+        using (var uploader = Uploader(host, "drygame", build.Path))
+        {
+            var first = await uploader.PreviewAsync();
+            Assert.IsFalse(first.AppExists);
+            Assert.IsTrue(first.Files.All(f => f.Change == FileChange.New && f.TransferBytes == f.Size));
+            Assert.AreEqual(first.BuildBytes, first.NeededBytes);
+            Assert.AreEqual("Game.exe", first.Launch);
+            Assert.IsNull(host.Catalog.Find("drygame"), "a dry run creates nothing");
+            Assert.IsFalse(Directory.Exists(Path.Combine(host.Catalog.AppsDirectory, "drygame")));
+            await uploader.UploadAsync();
+        }
+
+        var app = host.Catalog.Find("drygame")!;
+        string fingerprint = app.Store.Current!.Fingerprint;
+
+        // v2: 20 KB inserted into pak0, a file added, a file deleted, pak1 and the exe unchanged.
+        build.Write("Game/Content/Paks/pak0.pak", [.. pak[..300_000], .. TestFolder.Random(20_000, 13), .. pak[300_000..]]);
+        build.Write("Game/new.ini", "[New]\n");
+        File.Delete(build["Game/old.txt"]);
+        UploadPreview preview;
+        using (var uploader = Uploader(host, "drygame", build.Path))
+        {
+            preview = await uploader.PreviewAsync();
+        }
+
+        var byPath = preview.Files.ToDictionary(f => f.Path);
+        Assert.AreEqual(FileChange.Changed, byPath["Game/Content/Paks/pak0.pak"].Change);
+        Assert.IsGreaterThanOrEqualTo(20_000, byPath["Game/Content/Paks/pak0.pak"].TransferBytes);
+        Assert.IsLessThan(20_000 + (3 * 4096), byPath["Game/Content/Paks/pak0.pak"].TransferBytes, "only around the insert");
+        Assert.AreEqual(620_000 - byPath["Game/Content/Paks/pak0.pak"].TransferBytes, byPath["Game/Content/Paks/pak0.pak"].ReusedBytes);
+        Assert.AreEqual(new FileDifference("Game/new.ini", FileChange.New, 6, 6, 0), byPath["Game/new.ini"]);
+        Assert.AreEqual(FileChange.Deleted, byPath["Game/old.txt"].Change);
+        Assert.AreEqual(9, byPath["Game/old.txt"].Size, "the old size");
+        Assert.AreEqual(FileChange.Unchanged, byPath["Game/Content/Paks/pak1.pak"].Change);
+        Assert.AreEqual(FileChange.Unchanged, byPath["Game.exe"].Change);
+        Assert.AreEqual(preview.Files.Sum(f => f.TransferBytes), preview.NeededBytes);
+        Assert.AreEqual("Game/Content/Paks/pak0.pak", preview.Files[0].Path, "the largest transfer first");
+        Assert.IsFalse(preview.Identical);
+        Assert.AreEqual(fingerprint, preview.CurrentFingerprint);
+
+        // Nothing changed on the server: same build, no upload, nobody told to wait.
+        Assert.AreEqual(fingerprint, app.Store.Current!.Fingerprint);
+        Assert.IsNull(app.Upload);
+        Assert.IsFalse((await host.Client.GetFromJsonAsync("api/apps/drygame", DeveUpdaterJson.Default.AppInfo))!.NewBuildComing);
+
+        // The real upload sends what the dry run said, and a dry run of the same build says "identical".
+        using (var uploader = Uploader(host, "drygame", build.Path))
+        {
+            var done = await uploader.UploadAsync();
+            Assert.AreEqual(preview.NeededBytes, done.NeededBytes);
+            var again = await uploader.PreviewAsync();
+            Assert.IsTrue(again.Identical);
+            Assert.AreEqual(0, again.NeededBytes);
+        }
+    }
+
+    [TestMethod]
     public async Task Uploads_NeedThePassword()
     {
         using var open = new TestServerHost();

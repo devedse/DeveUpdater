@@ -31,6 +31,9 @@ public sealed record InstallState
 
     public string? Arguments { get; init; }
 
+    /// <summary>The installed build's block size (the file hashes depend on it); 0 in states written before it was kept.</summary>
+    public int BlockSize { get; init; }
+
     /// <summary>The state in <paramref name="path"/>; an empty state when it is missing or unreadable.</summary>
     public static InstallState Load(string path)
     {

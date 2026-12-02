@@ -183,6 +183,92 @@ public sealed class EngineTests
     }
 
     [TestMethod]
+    public async Task ADryRun_SaysWhatAnUpdateWouldDo_AndTouchesNothing()
+    {
+        using var w = new World();
+        var pak = TestFolder.Random(400_000, 40);
+        w.Put("Game.exe", TestFolder.Random(30_000, 41));
+        w.Put("Game/a.pak", pak);
+        w.Put("Game/old.txt", "goes away");
+        w.Publish();
+        using var engine = w.Engine();
+        await engine.UpdateAsync();
+
+        w.Put("Game/a.pak", [.. pak[..200_000], .. TestFolder.Random(10_000, 42), .. pak[200_000..]]);
+        w.Put("Game/new.ini", "[x]");
+        w.Remove("Game/old.txt");
+        w.Publish();
+
+        static string Snapshot(string root) => string.Join("\n", Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).Order()
+            .Select(p => File.Exists(p) ? $"{p} {new FileInfo(p).Length} {File.GetLastWriteTimeUtc(p).Ticks}" : p));
+        string before = Snapshot(w.Install);
+        long served = w.Server.BytesServed;
+        var plan = await engine.PrepareAsync(dryRun: true);
+        var report = engine.Differences(plan).ToDictionary(d => d.Path);
+        Assert.AreEqual(FileChange.Changed, report["Game/a.pak"].Change);
+        Assert.IsLessThan(10_000 + (3 * World.Block), report["Game/a.pak"].TransferBytes);
+        Assert.AreEqual(FileChange.New, report["Game/new.ini"].Change);
+        Assert.AreEqual(3, report["Game/new.ini"].TransferBytes);
+        Assert.AreEqual(new FileDifference("Game/old.txt", FileChange.Deleted, 9, 0, 0), report["Game/old.txt"]);
+        Assert.AreEqual(FileChange.Unchanged, report["Game.exe"].Change);
+        Assert.AreEqual(plan.DownloadBytes, report.Values.Sum(d => d.TransferBytes));
+        Assert.AreEqual(before, Snapshot(w.Install), "a dry run changes nothing in the install folder");
+        Assert.AreEqual(served, w.Server.BytesServed, "and downloads no file");
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => engine.ApplyAsync(plan));
+
+        var real = await engine.UpdateAsync();
+        Assert.AreEqual(plan.DownloadBytes, real.DownloadBytes, "the real update does what the dry run said");
+        w.AssertInstalled();
+    }
+
+    [TestMethod]
+    public async Task Verify_FindsDamagedMissingAndStrayFiles_WithoutTheServer()
+    {
+        using var w = new World();
+        w.Put("Game.exe", TestFolder.Random(30_000, 43));
+        w.Put("Game/Content/Paks/a.pak", TestFolder.Random(100_000, 44));
+        w.Put("Game/b.bin", TestFolder.Random(10_000, 45));
+        w.Put("Game/c.bin", TestFolder.Random(10_000, 46));
+        w.Publish();
+        using (var engine = w.Engine())
+        {
+            await engine.UpdateAsync();
+            Assert.AreEqual(World.Block, engine.State.BlockSize, "the block size is kept, the hashes depend on it");
+        }
+
+        using var offline = new UpdateEngine(new UpdateEngineOptions { Server = new Uri("http://nowhere.invalid/"), App = "game", PublicKey = [], InstallDirectory = w.Install });
+        var good = await offline.VerifyAsync();
+        Assert.IsTrue(good.AllGood);
+        Assert.AreEqual(4, good.FilesChecked);
+        Assert.AreEqual(150_000, good.BytesChecked);
+
+        var pak = File.ReadAllBytes(w.T["install/Game/Content/Paks/a.pak"]);
+        var time = File.GetLastWriteTimeUtc(w.T["install/Game/Content/Paks/a.pak"]);
+        pak[50_000] ^= 1;
+        File.WriteAllBytes(w.T["install/Game/Content/Paks/a.pak"], pak);
+        File.SetLastWriteTimeUtc(w.T["install/Game/Content/Paks/a.pak"], time);
+        File.Delete(w.T["install/Game/b.bin"]);
+        File.WriteAllBytes(w.T["install/Game/c.bin"], new byte[5]);
+        w.T.Write("install/Game/Content/Paks/old-patch_P.pak", [1, 2, 3]);
+        w.T.Write("install/Game/Saved/save.sav", "mine");
+
+        var bad = await offline.VerifyAsync();
+        Assert.IsFalse(bad.AllGood);
+        CollectionAssert.AreEqual(
+            new[] { ("Game/Content/Paks/a.pak", VerifyProblemKind.Damaged), ("Game/b.bin", VerifyProblemKind.Missing), ("Game/c.bin", VerifyProblemKind.WrongSize) },
+            bad.Problems.Select(p => (p.Path, p.Kind)).ToArray());
+        Assert.AreEqual(5, bad.Problems.Single(p => p.Kind == VerifyProblemKind.WrongSize).ActualSize);
+        CollectionAssert.AreEqual(new[] { "Game/Content/Paks/old-patch_P.pak" }, bad.ExtraContainers.ToArray(), "a stray pak is pointed out");
+        CollectionAssert.Contains(bad.Extra.ToList(), "Game/Saved/save.sav");
+        CollectionAssert.AreEqual(pak, File.ReadAllBytes(w.T["install/Game/Content/Paks/a.pak"]), "verify repairs nothing");
+
+        using var empty = new UpdateEngine(new UpdateEngineOptions { Server = new Uri("http://nowhere.invalid/"), App = "game", PublicKey = [], InstallDirectory = w.T["nothing"] });
+        var none = await empty.VerifyAsync();
+        Assert.IsNull(none.Fingerprint);
+        Assert.IsFalse(none.AllGood);
+    }
+
+    [TestMethod]
     public async Task UpToDate_UsesTheCache_AndRepairsChangedFiles()
     {
         using var w = new World();

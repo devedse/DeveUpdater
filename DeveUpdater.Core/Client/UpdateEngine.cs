@@ -46,6 +46,31 @@ public readonly record struct UpdateProgress(UpdateStage Stage, long Done, long 
     public double Fraction => Total > 0 ? Math.Clamp((double)Done / Total, 0, 1) : 0;
 }
 
+/// <summary>What is wrong with an installed file.</summary>
+public enum VerifyProblemKind
+{
+    Missing,
+    WrongSize,
+
+    /// <summary>The right size, other content.</summary>
+    Damaged,
+}
+
+/// <param name="Size">The size it should have.</param>
+/// <param name="ActualSize">The size it has (0 when missing).</param>
+public sealed record VerifyProblem(string Path, VerifyProblemKind Kind, long Size, long ActualSize);
+
+/// <summary>The result of <see cref="UpdateEngine.VerifyAsync"/>.</summary>
+/// <param name="Fingerprint">The installed build, or null when nothing is installed.</param>
+/// <param name="Extra">Files in the folder the downloader did not install (saves, logs, mods, or leftovers); never deleted.</param>
+public sealed record VerifyResult(string? Fingerprint, int FilesChecked, long BytesChecked, IReadOnlyList<VerifyProblem> Problems, IReadOnlyList<string> Extra)
+{
+    public bool AllGood => Fingerprint != null && Problems.Count == 0;
+
+    /// <summary>Extra files that Unreal would load as content (.pak, .ucas, .utoc): an old one brings old content back.</summary>
+    public IEnumerable<string> ExtraContainers => Extra.Where(p => p.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".ucas", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".utoc", StringComparison.OrdinalIgnoreCase));
+}
+
 /// <summary>A file the update has to replace or delete is open in another program (usually the game itself).</summary>
 public sealed class FileInUseException(string path, Exception inner)
     : UpdateException($"{path} is in use, probably because the game is still running. Close it and try again; everything downloaded so far is kept.", inner)
@@ -173,9 +198,17 @@ public sealed class UpdateEngine : IDisposable
     /// </summary>
     /// <param name="checkAllFiles">Read every file instead of trusting files whose size and time are unchanged.</param>
     /// <exception cref="UpdateException">The server could not be asked, or its file list is not signed by its key.</exception>
-    public async Task<UpdatePlan> PrepareAsync(bool checkAllFiles = false, IProgress<UpdateProgress>? progress = null, CancellationToken token = default)
+    /// <param name="dryRun">
+    /// Only work out what an update would do: nothing in the install folder is touched (an interrupted install is not
+    /// finished, nothing is moved), and the plan cannot be applied. See <see cref="Differences(UpdatePlan)"/>.
+    /// </param>
+    public async Task<UpdatePlan> PrepareAsync(bool checkAllFiles = false, IProgress<UpdateProgress>? progress = null, CancellationToken token = default, bool dryRun = false)
     {
-        FinishInterruptedInstall();
+        if (!dryRun)
+        {
+            FinishInterruptedInstall();
+        }
+
         progress?.Report(new UpdateProgress(UpdateStage.Checking, 0, 0, "Asking the server for the newest build"));
         var app = await _server.GetAppAsync(token).ConfigureAwait(false);
         if (app.Fingerprint == null)
@@ -205,27 +238,129 @@ public sealed class UpdateEngine : IDisposable
         }
 
         // What an earlier, interrupted run had built is searched for blocks like the player's other files.
-        Directory.CreateDirectory(StateDirectory);
-        if (OperatingSystem.IsWindows())
+        if (!dryRun)
         {
-            File.SetAttributes(StateDirectory, File.GetAttributes(StateDirectory) | FileAttributes.Hidden);
+            Directory.CreateDirectory(StateDirectory);
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(StateDirectory, File.GetAttributes(StateDirectory) | FileAttributes.Hidden);
+            }
+
+            if (Directory.Exists(StagingDirectory))
+            {
+                Directory.CreateDirectory(InterruptedDirectory);
+                Directory.Move(StagingDirectory, Path.Combine(InterruptedDirectory, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+
+            _built = null;
         }
 
-        if (Directory.Exists(StagingDirectory))
-        {
-            Directory.CreateDirectory(InterruptedDirectory);
-            Directory.Move(StagingDirectory, Path.Combine(InterruptedDirectory, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        }
-
-        _built = null;
-        var extra = Directory.Exists(InterruptedDirectory)
-            ? Directory.EnumerateFiles(InterruptedDirectory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList()
-            : [];
+        var extra = new[] { InterruptedDirectory, dryRun ? StagingDirectory : null }
+            .Where(d => d != null && Directory.Exists(d))
+            .SelectMany(d => Directory.EnumerateFiles(d!, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+            .ToList();
         var state = State;
         var scanProgress = Throttle(progress);
-        return await Task.Run(
+        var plan = await Task.Run(
             () => UpdatePlanner.Plan(index, bytes, signature, InstallDirectory, state, extra, checkAllFiles, Threads, (done, total) => scanProgress(new UpdateProgress(UpdateStage.Scanning, done, total, "Looking at the files you already have")), token),
             token).ConfigureAwait(false);
+        plan.IsDryRun = dryRun;
+        return plan;
+    }
+
+    /// <summary>The plan as a per-file report: what is new, changed, unchanged or deleted, and how much each needs to download.</summary>
+    public List<FileDifference> Differences(UpdatePlan plan)
+        => Core.Differences.Of(
+            plan,
+            path => File.Exists(BuildPaths.Combine(InstallDirectory, path)),
+            plan.Deletes.Select(path => (path, new FileInfo(BuildPaths.Combine(InstallDirectory, path)) is { Exists: true } f ? f.Length : 0L)));
+
+    /// <summary>
+    /// Reads every installed file and compares it with the installed build, without changing anything and without
+    /// the server (the hashes are in the install state). Also lists the files in the folder that the downloader did
+    /// not install, pointing out Unreal containers among them (Unreal loads every .pak it finds, so a stray one brings
+    /// old content back).
+    /// </summary>
+    public async Task<VerifyResult> VerifyAsync(IProgress<UpdateProgress>? progress = null, CancellationToken token = default)
+    {
+        var state = State;
+        int blockSize = state.BlockSize > 0 ? state.BlockSize : BuildIndex.DefaultBlockSize;
+        long total = state.Files.Sum(f => f.Size), done = 0;
+        var report = Throttle(progress);
+        var problems = new System.Collections.Concurrent.ConcurrentBag<VerifyProblem>();
+        await Task.Run(
+            () => Parallel.ForEach(state.Files.OrderByDescending(f => f.Size), new ParallelOptions { MaxDegreeOfParallelism = Threads, CancellationToken = token }, file =>
+            {
+                string full = BuildPaths.Combine(InstallDirectory, file.Path);
+                var info = new FileInfo(full);
+                if (!info.Exists)
+                {
+                    problems.Add(new VerifyProblem(file.Path, VerifyProblemKind.Missing, file.Size, 0));
+                }
+                else if (info.Length != file.Size)
+                {
+                    problems.Add(new VerifyProblem(file.Path, VerifyProblemKind.WrongSize, file.Size, info.Length));
+                }
+                else if (HashOfFile(full, file.Size, blockSize, n => report(new UpdateProgress(UpdateStage.Scanning, Interlocked.Add(ref done, n), total, "Checking every installed file")), token) != file.Hash)
+                {
+                    problems.Add(new VerifyProblem(file.Path, VerifyProblemKind.Damaged, file.Size, info.Length));
+                }
+                else
+                {
+                    return;
+                }
+
+                // A missing file or one of the wrong size is not read; a damaged one was counted while it was read.
+                if (!info.Exists || info.Length != file.Size)
+                {
+                    Interlocked.Add(ref done, file.Size);
+                }
+            }),
+            token).ConfigureAwait(false);
+
+        var installed = state.Files.Select(f => f.Path).ToHashSet(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var extra = Directory.Exists(InstallDirectory)
+            ? Directory.EnumerateFiles(InstallDirectory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+                .Select(f => BuildPaths.Relative(InstallDirectory, f))
+                .Where(p => !BuildPaths.IsStateFolder(p) && !installed.Contains(p))
+                .OrderBy(p => p, BuildPaths.Comparer)
+                .ToList()
+            : [];
+        return new VerifyResult(state.Fingerprint, state.Files.Count, total, problems.OrderBy(p => p.Path, BuildPaths.Comparer).ToList(), extra);
+    }
+
+    /// <summary>A file's hash as the build index defines it (BLAKE3 of its size and the strong hash of every block).</summary>
+    private static string HashOfFile(string path, long size, int blockSize, Action<long> progress, CancellationToken token)
+    {
+        int chunk = Math.Max(1, (4 << 20) / blockSize) * blockSize;
+        var blocks = new List<BlockHash>((int)((size + blockSize - 1) / blockSize));
+        var buffer = new byte[chunk];
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        for (long offset = 0; offset < size; offset += chunk)
+        {
+            token.ThrowIfCancellationRequested();
+            int length = (int)Math.Min(chunk, size - offset);
+            int read = 0;
+            while (read < length)
+            {
+                int n = RandomAccess.Read(handle, buffer.AsSpan(read, length - read), offset + read);
+                if (n <= 0)
+                {
+                    return string.Empty; // shorter than it said: damaged
+                }
+
+                read += n;
+            }
+
+            for (int b = 0; b * blockSize < length; b++)
+            {
+                blocks.Add(new BlockHash(0, BlockHash.StrongOf(buffer.AsSpan(b * blockSize, Math.Min(blockSize, length - (b * blockSize))))));
+            }
+
+            progress(length);
+        }
+
+        return Convert.ToHexStringLower(IndexedFile.HashOf(size, blocks));
     }
 
     /// <summary>
@@ -236,6 +371,11 @@ public sealed class UpdateEngine : IDisposable
     /// <exception cref="FileInUseException">A file to replace is in use (the game is running).</exception>
     public async Task ApplyAsync(UpdatePlan plan, IProgress<UpdateProgress>? progress = null, CancellationToken token = default)
     {
+        if (plan.IsDryRun)
+        {
+            throw new InvalidOperationException("A dry-run plan only shows what would happen; prepare again without dryRun to update.");
+        }
+
         var session = new SessionReporter(_server, plan, _options.ClientVersion);
         try
         {
@@ -546,7 +686,7 @@ public sealed class UpdateEngine : IDisposable
             }
         }
 
-        new InstallState { Fingerprint = journal.Fingerprint, Files = files, Launch = index.Launch, Arguments = index.Arguments }.Save(InstalledPath);
+        new InstallState { Fingerprint = journal.Fingerprint, Files = files, Launch = index.Launch, Arguments = index.Arguments, BlockSize = index.BlockSize }.Save(InstalledPath);
         File.Delete(JournalPath);
         File.Delete(TargetIndexPath);
         DeleteQuietly(StagingDirectory);

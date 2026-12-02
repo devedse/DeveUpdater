@@ -230,16 +230,10 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
                 SetAside(existing);
             }
 
-            string uploads = Path.Combine(app.Store.Directory, "uploads");
-            string interrupted = Path.Combine(uploads, "interrupted");
-            var extra = System.IO.Directory.Exists(interrupted)
-                ? System.IO.Directory.EnumerateFiles(interrupted, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList()
-                : [];
             var baseBuild = app.Store.Current;
-            string have = baseBuild?.FilesDirectory ?? System.IO.Directory.CreateDirectory(Path.Combine(uploads, ".nothing")).FullName;
-            var plan = UpdatePlanner.Plan(index, indexBytes, [], have, StateOf(baseBuild), extra, false, Threads);
+            var plan = PlanAgainst(app, baseBuild, index, indexBytes);
             string id = Guid.NewGuid().ToString("N")[..12];
-            string directory = Path.Combine(uploads, id);
+            string directory = Path.Combine(app.Store.Directory, "uploads", id);
             System.IO.Directory.CreateDirectory(Path.Combine(directory, "files")); // also when nothing changed
             var staged = StagedFiles.Create(plan, Path.Combine(directory, "files"));
             var session = new UploadSession(id, app, index, plan, directory, staged, baseBuild);
@@ -251,6 +245,57 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
             Describe(session);
             return session;
         }
+    }
+
+    /// <summary>
+    /// What uploading this file list would do, without starting an upload: nothing is created or changed (not even a
+    /// new app), and downloaders do not start waiting.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The file list is not valid.</exception>
+    /// <exception cref="ArgumentException">The app name is not valid.</exception>
+    public UploadPreview Preview(string appName, byte[] indexBytes)
+    {
+        if (!AppCatalog.IsValidName(appName))
+        {
+            throw new ArgumentException($"'{appName}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64).", nameof(appName));
+        }
+
+        var index = BuildIndex.Parse(indexBytes);
+        var app = catalog.Find(appName);
+        var baseBuild = app?.Store.Current;
+        var plan = PlanAgainst(app, baseBuild, index, indexBytes);
+        var before = baseBuild?.Index;
+        var deleted = before == null ? [] : before.Files.Where(f => index.Find(f.Path) == null).Select(f => (f.Path, f.Size)).ToList();
+        var settings = app == null ? new AppSettings() : AppSettings.Load(app.Store.SettingsPath, out _);
+        string? launch = LaunchDetector.Choose(index.Files, settings.Launch, out var problem);
+        var final = index.WithLaunch(launch, settings.Arguments ?? string.Empty);
+        return new UploadPreview
+        {
+            App = appName,
+            AppExists = baseBuild != null,
+            CurrentFingerprint = baseBuild?.Fingerprint,
+            Identical = baseBuild?.Fingerprint == final.Fingerprint,
+            BuildBytes = index.TotalSize,
+            NeededBytes = plan.DownloadBytes,
+            ReusedBytes = index.TotalSize - plan.DownloadBytes,
+            Launch = launch,
+            LaunchProblem = problem,
+            Files = Differences.Of(plan, p => before?.Find(p) != null, deleted),
+        };
+    }
+
+    /// <summary>
+    /// Plans a new build against the app's current build (and what interrupted uploads left): which blocks the server
+    /// has and which it needs. Only reads.
+    /// </summary>
+    private UpdatePlan PlanAgainst(AppState? app, PublishedBuild? baseBuild, BuildIndex index, byte[] indexBytes)
+    {
+        string interrupted = app == null ? string.Empty : Path.Combine(app.Store.Directory, "uploads", "interrupted");
+        var extra = app != null && System.IO.Directory.Exists(interrupted)
+            ? System.IO.Directory.EnumerateFiles(interrupted, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList()
+            : [];
+        string have = baseBuild?.FilesDirectory ?? Path.Combine(Path.GetTempPath(), "deveupdater-no-build-" + Guid.NewGuid().ToString("N")); // does not exist: nothing to reuse
+        return UpdatePlanner.Plan(index, indexBytes, [], have, StateOf(baseBuild), extra, false, Threads);
     }
 
     /// <summary>The upload <paramref name="id"/> of <paramref name="appName"/> (also a finished one, for a while), or null.</summary>

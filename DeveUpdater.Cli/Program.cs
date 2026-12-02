@@ -24,11 +24,18 @@ public static class Program
                 deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files]
                 deveupdater play    --dir FOLDER
                 deveupdater upload  --server URL --app NAME [--dir BUILD] [--password PASSWORD] [--no-compression]
+                deveupdater verify  --dir FOLDER
+
+                --dry-run (update, upload)   only say what would happen, per file; change nothing
+                                             (exit code 3 when something would change)
+                --all                        with --dry-run: also list the unchanged files
 
                 check    says whether FOLDER has the server's current build (exit code 3 when not)
                 update   installs or updates FOLDER, downloading only the parts it does not have yet
                          (waits while a new build is being uploaded)
                 play     starts the installed program
+                verify   reads every installed file and reports damaged and missing ones (and files the
+                         downloader did not install); repairs nothing, needs no server (exit code 3 on problems)
                 upload   makes BUILD (default: the current folder) the server's new build of NAME, sending only
                          what the server does not have yet; the password is the server's ADMIN_PASSWORD (or set
                          DEVEUPDATER_PASSWORD). deveupdater itself and .deveupdater folders are left out.
@@ -46,6 +53,13 @@ public static class Program
 
         try
         {
+            bool dryRun = args.Contains("--dry-run"), all = args.Contains("--all");
+            if (args[0] == "verify")
+            {
+                using var local = new UpdateEngine(new UpdateEngineOptions { Server = new Uri("http://localhost/"), App = "-", PublicKey = [], InstallDirectory = dir });
+                return await VerifyAsync(local);
+            }
+
             if (args[0] == "play")
             {
                 using var local = new UpdateEngine(new UpdateEngineOptions { Server = new Uri("http://localhost/"), App = "-", PublicKey = [], InstallDirectory = dir });
@@ -67,7 +81,7 @@ public static class Program
             var serverUri = new Uri(server.EndsWith('/') ? server : server + "/");
             if (args[0] == "upload")
             {
-                return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"));
+                return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"), dryRun, all);
             }
 
             byte[] key;
@@ -96,6 +110,19 @@ public static class Program
                             e.Cancel = true;
                             cancel.Cancel();
                         };
+                        if (dryRun)
+                        {
+                            var preview = await engine.PrepareAsync(args.Contains("--check-all-files"), new ConsoleProgress(), cancel.Token, dryRun: true);
+                            Console.WriteLine();
+                            Console.WriteLine($"Comparing {Path.GetFullPath(dir)} with the server's current build ({preview.Fingerprint[..8]}):");
+                            PrintDifferences(engine.Differences(preview), all, "download");
+                            Console.WriteLine(preview.NothingToDo
+                                ? "Nothing would change: the folder already is the current build."
+                                : $"An update would download {Format.Bytes(preview.DownloadBytes)} and take {Format.Bytes(preview.LocalBytes)} from the files already there.");
+                            Console.WriteLine("Nothing was changed (dry run).");
+                            return preview.NothingToDo ? 0 : 3;
+                        }
+
                         for (var now = await engine.CheckAsync(cancel.Token); now.App.NewBuildComing; now = await engine.CheckAsync(cancel.Token))
                         {
                             Console.WriteLine($"A new build is being uploaded to the server ({now.App.NewBuildProgress * 100 ?? 0:0}%); waiting for it.");
@@ -111,7 +138,7 @@ public static class Program
                     }
 
                 default:
-                    Console.Error.WriteLine($"Unknown command '{args[0]}'. Use check, update or play.");
+                    Console.Error.WriteLine($"Unknown command '{args[0]}'. Use check, update, play, verify or upload.");
                     return 2;
             }
         }
@@ -127,7 +154,74 @@ public static class Program
         }
     }
 
-    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress)
+    /// <summary>
+    /// One line per file that changes (and with <paramref name="all"/> per unchanged file), largest transfer first:
+    /// <code>
+    ///   changed     9.44 GB   download 412.3 MB   reuse 9.03 GB   Lowbeam/Content/Paks/Lowbeam-Windows.ucas
+    ///   new          120 MB   download   120 MB                   Lowbeam/Content/Paks/pakchunk1.pak
+    ///   deleted      1.2 KB                                       Lowbeam/old.txt
+    ///   unchanged: 78 files, 1.2 GB (--all lists them)
+    /// </code>
+    /// </summary>
+    internal static void PrintDifferences(IReadOnlyList<FileDifference> files, bool all, string transferWord)
+    {
+        foreach (var f in files.Where(f => all || f.Change != FileChange.Unchanged))
+        {
+            string kind = f.Change.ToString().ToLowerInvariant();
+            string transfer = f.Change is FileChange.New or FileChange.Changed ? $"{transferWord} {Format.Bytes(f.TransferBytes),10}" : string.Empty;
+            string reuse = f.Change == FileChange.Changed && f.ReusedBytes > 0 ? $"reuse {Format.Bytes(f.ReusedBytes),10}" : string.Empty;
+            Console.WriteLine($"  {kind,-9} {Format.Bytes(f.Size),11}   {transfer,-20} {reuse,-17} {f.Path}");
+        }
+
+        var unchanged = files.Where(f => f.Change == FileChange.Unchanged).ToList();
+        if (!all && unchanged.Count > 0)
+        {
+            Console.WriteLine($"  unchanged: {unchanged.Count:N0} files, {Format.Bytes(unchanged.Sum(f => f.Size))} (--all lists them)");
+        }
+
+        int changed = files.Count(f => f.Change == FileChange.Changed), added = files.Count(f => f.Change == FileChange.New), deleted = files.Count(f => f.Change == FileChange.Deleted);
+        Console.WriteLine($"  {changed:N0} changed, {added:N0} new, {deleted:N0} deleted, {unchanged.Count:N0} unchanged.");
+    }
+
+    private static async Task<int> VerifyAsync(UpdateEngine engine)
+    {
+        var result = await engine.VerifyAsync(new ConsoleProgress());
+        Console.WriteLine();
+        if (result.Fingerprint == null)
+        {
+            Console.Error.WriteLine($"Nothing is installed in {engine.InstallDirectory} (no .deveupdater/installed.json).");
+            return 1;
+        }
+
+        foreach (var p in result.Problems)
+        {
+            string what = p.Kind switch
+            {
+                VerifyProblemKind.Missing => "missing",
+                VerifyProblemKind.WrongSize => $"wrong size ({Format.Bytes(p.ActualSize)} instead of {Format.Bytes(p.Size)})",
+                _ => "damaged (same size, other content)",
+            };
+            Console.WriteLine($"  {what,-40} {p.Path}");
+        }
+
+        var containers = result.ExtraContainers.ToList();
+        foreach (var path in containers)
+        {
+            Console.WriteLine($"  not from the build, but Unreal loads it: {path}");
+        }
+
+        if (result.Extra.Count > containers.Count)
+        {
+            Console.WriteLine($"  {result.Extra.Count - containers.Count:N0} other files are not from the build (saves, logs, mods; left alone).");
+        }
+
+        Console.WriteLine(result.Problems.Count == 0
+            ? $"All {result.FilesChecked:N0} files ({Format.Bytes(result.BytesChecked)}) are exactly as installed (build {result.Fingerprint[..8]})."
+            : $"{result.Problems.Count:N0} of {result.FilesChecked:N0} files are not as installed. Run 'deveupdater update --check-all-files' (or 'Check all files' in the downloader) to repair them.");
+        return result.Problems.Count == 0 && containers.Count == 0 ? 0 : 3;
+    }
+
+    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all)
     {
         if (string.IsNullOrEmpty(password))
         {
@@ -148,10 +242,24 @@ public static class Program
             cancel.Cancel();
         };
         using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Password = password, Folder = folder, Compress = compress });
-        Console.WriteLine($"Uploading {Path.GetFullPath(folder)} as {app}.");
+        Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {app}.");
         foreach (var path in uploader.LeftOut)
         {
             Console.WriteLine($"  left out: {path}");
+        }
+
+        if (dryRun)
+        {
+            var preview = await uploader.PreviewAsync(new UploadConsoleProgress(), cancel.Token);
+            Console.WriteLine();
+            Console.WriteLine(preview.AppExists ? $"Compared with the server's current build of {app} ({preview.CurrentFingerprint?[..8]}):" : $"{app} has no build on the server yet; the upload would create it:");
+            PrintDifferences(preview.Files, all, "send");
+            Console.WriteLine($"  Downloaders would start: {preview.Launch ?? "(unknown) " + preview.LaunchProblem}");
+            Console.WriteLine(preview.Identical
+                ? "Nothing would change: this is exactly the current build."
+                : $"The upload would send {Format.Bytes(preview.NeededBytes)} (before compression); {Format.Bytes(preview.ReusedBytes)} of the {Format.Bytes(preview.BuildBytes)} build is already on the server.");
+            Console.WriteLine("Nothing was uploaded (dry run).");
+            return preview.Identical ? 0 : 3;
         }
 
         var status = await uploader.UploadAsync(new UploadConsoleProgress(), cancel.Token);

@@ -90,6 +90,9 @@ public sealed class UpdatePlan
 
     public int LocalBlocks { get; }
 
+    /// <summary>Made by a dry run: it shows what would happen and cannot be applied.</summary>
+    public bool IsDryRun { get; internal set; }
+
     /// <summary>Nothing to download, build or delete: the install folder already is the build.</summary>
     public bool NothingToDo => Files.Count == 0 && Deletes.Count == 0;
 

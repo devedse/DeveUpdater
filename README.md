@@ -70,6 +70,24 @@ can live in the build folder.
 It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).
 
+## Dry runs and checks
+
+```bash
+deveupdater upload --dry-run --server … --app mygame --dir build   # what an upload would send, per file; uploads nothing
+deveupdater update --dry-run --server … --app mygame --dir game    # what an update would download, per file; changes nothing
+deveupdater verify --dir game                                      # checks every installed file; repairs nothing, no server needed
+```
+
+```
+  changed       40.8 MB   send   917.5 KB      reuse    39.9 MB  Lowbeam/Content/Paks/Lowbeam-Windows.ucas
+  new            250 KB   send     250 KB                        Lowbeam/Content/Paks/pakchunk1-Windows.pak
+  deleted       4 bytes                                          Lowbeam/old.txt
+  unchanged: 3 files, 3.6 MB (--all lists them)
+```
+
+`verify` also points out files the downloader did not install, and warns about stray `.pak`/`.ucas`/`.utoc` files
+(Unreal loads every one it finds). All three exit with code 3 when something would change or is wrong, 0 otherwise.
+
 ## Options
 
 Environment variables (all optional):
