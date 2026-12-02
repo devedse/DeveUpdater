@@ -54,6 +54,7 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
                     Fingerprint = current?.Fingerprint,
                     TotalSize = current?.Index.TotalSize ?? 0,
                     FileCount = current?.Index.Files.Count ?? 0,
+                    Ignore = app.Store.Ignore is { Count: > 0 } ignore ? ignore.Text : null,
                     NewBuildComing = app.Upload is { State: Uploading.UploadState.Receiving or Uploading.UploadState.Finishing },
                     NewBuildProgress = app.Upload is { State: Uploading.UploadState.Receiving } ? 0.4 : null,
                 });

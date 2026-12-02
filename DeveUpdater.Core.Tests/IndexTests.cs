@@ -134,6 +134,41 @@ public sealed class IndexTests
     }
 
     [TestMethod]
+    public void IgnoreList_WorksLikeAGitignore()
+    {
+        var list = IgnoreList.Parse("""
+            # Written by the game:
+            Saved/
+            *.log
+            /Top/Only/
+            **/Crashes/
+            Engine/**/*.pdb
+            !Saved/keep.ini
+            \Back\Slashes\
+            """);
+        Assert.AreEqual(7, list.Count);
+        Assert.IsTrue(list.IsIgnored("Lowbeam/Saved/Logs/Lowbeam.log"), "a folder anywhere, and everything in it");
+        Assert.IsTrue(list.IsIgnored("Saved/Config/Windows/GameUserSettings.ini"));
+        Assert.IsTrue(list.IsIgnored("lowbeam/saved/x.txt"), "upper and lower case do not matter");
+        Assert.IsFalse(list.IsIgnored("Lowbeam/SavedGames/x.txt"), "a whole folder name only");
+        Assert.IsFalse(list.IsIgnored("Lowbeam/Saved"), "Saved/ means a folder: a file called Saved stays");
+        Assert.IsTrue(list.IsIgnored("anything.log"));
+        Assert.IsTrue(list.IsIgnored("a/b/c.log"), "* within a folder name, at any depth");
+        Assert.IsTrue(list.IsIgnored("Top/Only/x.bin"));
+        Assert.IsFalse(list.IsIgnored("Deeper/Top/Only/x.bin"), "a leading / counts from the top");
+        Assert.IsTrue(list.IsIgnored("Engine/Binaries/Win64/Crashes/dump.dmp"));
+        Assert.IsTrue(list.IsIgnored("Engine/Binaries/Win64/x.pdb"), "** spans folders");
+        Assert.IsFalse(list.IsIgnored("Game/x.pdb"));
+        Assert.IsFalse(list.IsIgnored("Saved/keep.ini"), "! makes an exception");
+        Assert.IsTrue(list.IsIgnored("Back/Slashes/x"), "backslashes work too");
+        Assert.IsFalse(list.IsIgnored("Lowbeam/Content/Paks/Lowbeam-Windows.pak"));
+        Assert.IsFalse(IgnoreList.Empty.IsIgnored("Saved/x"));
+        Assert.AreEqual(0, IgnoreList.Parse("  \n# only a comment\n").Count);
+        Assert.AreEqual(0, IgnoreList.Parse("/\n!\n").Count, "nothing left after the slashes: no rule");
+        Assert.AreEqual(0, IgnoreList.Load("/nonexistent/.dupignore").Count);
+    }
+
+    [TestMethod]
     public void ExecutableDetector_KnowsProgramsAndScripts()
     {
         Assert.IsTrue(ExecutableDetector.LooksExecutable([0x7F, (byte)'E', (byte)'L', (byte)'F', 2]));

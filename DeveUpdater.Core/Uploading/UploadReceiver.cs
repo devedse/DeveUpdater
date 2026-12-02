@@ -206,6 +206,7 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     {
         var index = BuildIndex.Parse(indexBytes);
         var app = catalog.GetOrAdd(appName);
+        (index, indexBytes, _) = WithoutIgnored(app, index, indexBytes);
         lock (app)
         {
             if (app.Activity == AppActivity.Publishing)
@@ -262,6 +263,8 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
 
         var index = BuildIndex.Parse(indexBytes);
         var app = catalog.Find(appName);
+        List<IndexedFile> ignored;
+        (index, indexBytes, ignored) = WithoutIgnored(app, index, indexBytes);
         var baseBuild = app?.Store.Current;
         var plan = PlanAgainst(app, baseBuild, index, indexBytes);
         var before = baseBuild?.Index;
@@ -280,8 +283,25 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
             ReusedBytes = index.TotalSize - plan.DownloadBytes,
             Launch = launch,
             LaunchProblem = problem,
-            Files = Differences.Of(plan, p => before?.Find(p) != null, deleted),
+            Files = [.. Differences.Of(plan, p => before?.Find(p) != null, deleted), .. ignored.Select(f => new FileDifference(f.Path, FileChange.Ignored, f.Size, 0, 0))],
         };
+    }
+
+    /// <summary>
+    /// The file list without the files the app's .dupignore ignores (an uploader normally leaves them out itself; an
+    /// older one may not).
+    /// </summary>
+    private static (BuildIndex Index, byte[] Bytes, List<IndexedFile> Ignored) WithoutIgnored(AppState? app, BuildIndex index, byte[] bytes)
+    {
+        var ignore = app?.Store.Ignore ?? IgnoreList.Empty;
+        var ignored = index.Files.Where(f => ignore.IsIgnored(f.Path)).ToList();
+        if (ignored.Count == 0)
+        {
+            return (index, bytes, ignored);
+        }
+
+        var kept = new BuildIndex(index.BlockSize, index.Files.Where(f => !ignore.IsIgnored(f.Path)), index.Launch, index.Arguments);
+        return (kept, kept.ToBytes(), ignored);
     }
 
     /// <summary>
@@ -433,8 +453,9 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
             }
 
             // incoming/ as it is now stands for this build, so the watcher does not publish an older copy over it.
-            var incoming = SourceSnapshot.Take(app.IncomingDirectory);
-            var outcome = app.Store.PublishPrepared(prepared, session.Index.Files, session.Index.BlockSize, signer, incoming.IsEmpty ? null : incoming.Hash);
+            var ignore = app.Store.Ignore;
+            var incoming = SourceSnapshot.Take(app.IncomingDirectory, ignore.IsIgnored);
+            var outcome = app.Store.PublishPrepared(prepared, session.Index.Files, session.Index.BlockSize, signer, incoming.IsEmpty ? null : incoming.Hash, ignore.Text);
             session.Fingerprint = app.Store.Current?.Fingerprint;
             session.Message = outcome == PublishOutcome.Unchanged ? "The upload is identical to the current build; nothing changed." : "The new build is live.";
             session.State = UploadState.Published;

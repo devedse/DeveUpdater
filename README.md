@@ -70,6 +70,26 @@ can live in the build folder.
 It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).
 
+## Ignoring files (.dupignore)
+
+Files the game writes when you run it from the package folder (logs, settings, crash reports in `Saved/`) don't
+belong in the build. List them per game with **Ignore list…** in the dashboard, or in `data/apps/<game>/.dupignore`:
+
+```gitignore
+# Written by the game when it runs from the package folder:
+Saved/
+*.log
+```
+
+Written like a `.gitignore`: `*` matches within a folder, `**` across folders, a trailing `/` means a folder, a leading
+`/` counts from the top of the build, `!` makes an exception; upper and lower case don't matter.
+
+- Ignored files are left out of every build, uploaded or copied into `incoming/` (a log the game writes there does
+  not trigger a publish).
+- Saving the list applies it to the current build right away.
+- On players' PCs ignored files are never deleted or repaired: they belong to the game. A file that an older build
+  still contained (say `GameUserSettings.ini`) stays as the player has it.
+
 ## Dry runs and checks
 
 ```bash

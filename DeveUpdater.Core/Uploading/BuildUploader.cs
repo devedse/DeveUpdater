@@ -192,17 +192,36 @@ public sealed class BuildUploader : IDisposable
         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Post, $"{AppPath}/preview") { Content = content }, token).ConfigureAwait(false);
         await EnsureSuccessAsync(response).ConfigureAwait(false);
-        return await ReadJsonAsync(response, DeveUpdaterJson.Default.UploadPreview, token).ConfigureAwait(false);
+        var preview = await ReadJsonAsync(response, DeveUpdaterJson.Default.UploadPreview, token).ConfigureAwait(false);
+        var known = preview.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        return preview with { Files = [.. preview.Files, .. Ignored.Where(i => !known.Contains(i.Path)).Select(i => new FileDifference(i.Path, FileChange.Ignored, i.Size, 0, 0))] };
     }
 
-    /// <summary>Asks the server for its block size, then hashes the folder with it (leaving out the uploader itself).</summary>
+    /// <summary>The files the app's ignore list (.dupignore on the server) leaves out, with their sizes; known after hashing.</summary>
+    public IReadOnlyList<(string Path, long Size)> Ignored { get; private set; } = [];
+
+    /// <summary>
+    /// Asks the server for its block size and the app's ignore list, then hashes the folder (leaving out the uploader
+    /// itself and the ignored files, which are not even read).
+    /// </summary>
     private async Task<(ServerInfo Info, BuildIndex Index)> HashAsync(IProgress<UploadProgress>? progress, CancellationToken token)
     {
         var info = await GetJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo, token).ConfigureAwait(false);
-        long total = BuildIndexer.ListFiles(_options.Folder, IsSelf).Sum(f => f.Size), hashed = 0;
+        var ignore = IgnoreList.Empty;
+        using (var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/ignore"), token).ConfigureAwait(false))
+        {
+            if (response.IsSuccessStatusCode)
+            {
+                ignore = IgnoreList.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)); // older servers have none
+            }
+        }
+
+        bool LeaveOut(string path) => IsSelf(path) || ignore.IsIgnored(path);
+        Ignored = BuildIndexer.ListFiles(_options.Folder, IsSelf).Where(f => ignore.IsIgnored(f.Path)).Select(f => (f.Path, f.Size)).ToList();
+        long total = BuildIndexer.ListFiles(_options.Folder, LeaveOut).Sum(f => f.Size), hashed = 0;
         progress?.Report(new UploadProgress(UploadStage.Hashing, 0, total, "Reading the build"));
         var files = await Task.Run(
-            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build")), token, IsSelf),
+            () => BuildIndexer.HashFolder(_options.Folder, null, info.BlockSize, _options.Threads, n => progress?.Report(new UploadProgress(UploadStage.Hashing, Interlocked.Add(ref hashed, n), total, "Reading the build")), token, LeaveOut),
             token).ConfigureAwait(false);
         return (info, new BuildIndex(info.BlockSize, files));
     }

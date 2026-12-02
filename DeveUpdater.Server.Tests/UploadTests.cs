@@ -262,6 +262,70 @@ public sealed class UploadTests
     }
 
     [TestMethod]
+    public async Task TheIgnoreList_LeavesFilesOutOfBuilds_AndIsEditedInTheDashboard()
+    {
+        using var host = new TestServerHost(password: Password);
+        var auth = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + Password)));
+        var client = host.Factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = auth;
+
+        // A build copied into incoming/ that contains what the game wrote when it ran from the package folder.
+        host.Put("ig", "Game.exe", [1, 2, 3]);
+        host.Put("ig", "Game/Content/Paks/a.pak", TestFolder.Random(20_000, 21));
+        host.Put("ig", "Game/Saved/Logs/Game.log", Encoding.UTF8.GetBytes("log"));
+        host.Put("ig", "Game/Saved/Config/Windows/GameUserSettings.ini", Encoding.UTF8.GetBytes("[x]"));
+        string first = host.Publish("ig");
+        var app = host.Catalog.Find("ig")!;
+        Assert.AreEqual(4, app.Store.Current!.Index.Files.Count);
+
+        // Saving the list in the dashboard applies it to the current build right away.
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.PutAsync("api/dashboard/ig/ignore", new StringContent("Saved/"))).StatusCode, "the dashboard's password");
+        var save = await client.PutAsync("api/dashboard/ig/ignore", new StringContent("# the game's own files\r\nSaved/\r\n"));
+        Assert.AreEqual(HttpStatusCode.OK, save.StatusCode);
+        StringAssert.Contains(await save.Content.ReadAsStringAsync(), "2 files");
+        Assert.AreEqual("# the game's own files\nSaved/\n", File.ReadAllText(app.Store.IgnorePath), "kept in .dupignore");
+        Assert.AreEqual("# the game's own files\nSaved/\n", await client.GetStringAsync("api/dashboard/ig/ignore"));
+        CollectionAssert.AreEqual(new[] { "Game.exe", "Game/Content/Paks/a.pak" }, app.Store.Current!.Index.Files.Select(f => f.Path).ToArray());
+        Assert.AreNotEqual(first, app.Store.Current.Fingerprint);
+        Assert.AreEqual("# the game's own files\nSaved/\n", (await host.Client.GetFromJsonAsync("api/apps/ig", DeveUpdaterJson.Default.AppInfo))!.Ignore, "downloaders learn which files to leave alone");
+        var row = (await client.GetFromJsonAsync("api/dashboard", ServerJson.Default.DashboardModel))!.Apps.Single(a => a.Name == "ig");
+        Assert.AreEqual(1, row.IgnoreRules);
+
+        // incoming/ is not published again because of the new list, and logs written there are no change.
+        Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(1)).Count);
+        host.Put("ig", "Game/Saved/Logs/Game-2.log", Encoding.UTF8.GetBytes("another log"));
+        Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(2)).Count);
+        Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(3)).Count);
+
+        // Uploads leave them out too: the uploader does not even read them, and a dry run lists them.
+        using var build = new TestFolder();
+        build.Write("Game.exe", [1, 2, 3]);
+        build.Write("Game/Content/Paks/a.pak", TestFolder.Random(20_000, 22));
+        build.Write("Game/Saved/Logs/Game.log", "log");
+        using (var uploader = Uploader(host, "ig", build.Path))
+        {
+            var preview = await uploader.PreviewAsync();
+            Assert.AreEqual(FileChange.Ignored, preview.Files.Single(f => f.Path == "Game/Saved/Logs/Game.log").Change);
+            Assert.AreEqual(1, uploader.Ignored.Count);
+            await uploader.UploadAsync();
+        }
+
+        Assert.IsNull(app.Store.Current!.Index.Find("Game/Saved/Logs/Game.log"));
+
+        // An older uploader that sends them anyway: the server leaves them out itself.
+        var index = new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096));
+        var raw = (await (await client.PostAsync("api/admin/apps/ig/uploads/preview", new ByteArrayContent(index.ToBytes()))).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadPreview))!;
+        Assert.AreEqual(FileChange.Ignored, raw.Files.Single(f => f.Path == "Game/Saved/Logs/Game.log").Change);
+        Assert.IsTrue(raw.Identical, "without the ignored file it is the current build");
+
+        // An empty list removes the file.
+        await client.PutAsync("api/dashboard/ig/ignore", new StringContent("  "));
+        Assert.IsFalse(File.Exists(app.Store.IgnorePath));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("api/dashboard/nope/ignore")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.PutAsync("api/dashboard/nope/ignore", new StringContent("x"))).StatusCode);
+    }
+
+    [TestMethod]
     public async Task Uploads_NeedThePassword()
     {
         using var open = new TestServerHost();

@@ -248,6 +248,7 @@ admin.MapPost("/apps/{name}/uploads", async (string name, HttpContext context) =
         return Results.Conflict(e.Message);
     }
 });
+admin.MapGet("/apps/{name}/ignore", (string name) => Results.Text(catalog.Find(name)?.Store.Ignore.Text ?? string.Empty, "text/plain; charset=utf-8"));
 admin.MapPost("/apps/{name}/uploads/preview", async (string name, HttpContext context) =>
 {
     if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
@@ -319,6 +320,30 @@ app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8")
 app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
 app.MapGet("/api/dashboard", (HttpContext context, SessionTracker sessions, DownloaderBuilder downloaders)
     => Results.Json(Dashboard.Build(catalog, sessions, downloaders, options), ServerJson.Default.DashboardModel));
+// The ignore list (.dupignore), edited in the dashboard; saving applies it to the current build right away.
+app.MapGet("/api/dashboard/{name}/ignore", (string name)
+    => catalog.Find(name) is { } a ? Results.Text(a.Store.Ignore.Text, "text/plain; charset=utf-8") : Results.NotFound());
+app.MapPut("/api/dashboard/{name}/ignore", async (string name, HttpContext context) =>
+{
+    if (catalog.Find(name) is not { } a)
+    {
+        return Results.NotFound();
+    }
+
+    using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
+    string text = await reader.ReadToEndAsync(context.RequestAborted);
+    if (text.Length > 64 * 1024)
+    {
+        return Results.BadRequest("The ignore list is longer than 64 KB.");
+    }
+
+    a.Store.SaveIgnore(text);
+    int leftOut = await Task.Run(() => catalog.ApplySettingsNow(a));
+    string message = leftOut > 0
+        ? $"Saved. {leftOut:N0} files of the current build are ignored now and left out of it (players keep their copies)."
+        : "Saved. It applies to the next build; nothing in the current build matches it.";
+    return Results.Text(message, "text/plain; charset=utf-8");
+});
 app.MapGet("/api/dashboard/{name}/sessions.csv", (string name, SessionTracker sessions) => Results.Text(Dashboard.Csv(sessions.Recent(name, 500)), "text/csv"));
 
 app.Run();
@@ -345,6 +370,7 @@ namespace DeveUpdater.Server
         string? Launch,
         string IconSource,
         long ServedToday,
+        int IgnoreRules,
         IReadOnlyList<SessionEntry> Live,
         IReadOnlyList<SessionEntry> Recent,
         IReadOnlyList<DashboardDownloader> Downloaders);
@@ -374,6 +400,7 @@ namespace DeveUpdater.Server
                 FileCount = current?.Index.Files.Count ?? 0,
                 PublishedAt = current?.Record.PublishedAt,
                 Activity = a.ActivityText,
+                Ignore = a.Store.Ignore is { Count: > 0 } ignore ? ignore.Text : null,
                 NewBuildComing = a.Upload is { State: UploadState.Receiving or UploadState.Finishing },
                 NewBuildProgress = a.Upload is { State: UploadState.Receiving or UploadState.Finishing } && a.PublishTotal > 0 ? Math.Clamp((double)a.PublishDone / a.PublishTotal, 0, 1) : null,
             };
@@ -412,6 +439,7 @@ namespace DeveUpdater.Server
                 a.Store.Current?.Index.Launch,
                 Icons.For(a).Source,
                 sessions.ServedToday(a.Name),
+                a.Store.Ignore.Count,
                 sessions.Active(a.Name),
                 sessions.Recent(a.Name, 25),
                 downloaders.Rids.Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{a.Name}/{r}", downloaders.Status(a.Name, r))).ToList())).ToList());

@@ -183,6 +183,36 @@ public sealed class EngineTests
     }
 
     [TestMethod]
+    public async Task AFileThatBecomesIgnored_StaysWithThePlayer()
+    {
+        using var w = new World();
+        w.Put("Game.exe", TestFolder.Random(20_000, 47));
+        w.Put("Game/Saved/Config/GameUserSettings.ini", "[Defaults]\nQuality=1\n");
+        w.Put("Game/Saved/Logs/Game.log", "a log that slipped into the build");
+        w.Publish();
+        using var engine = w.Engine();
+        await engine.UpdateAsync();
+
+        // The player changes their settings; then the server's ignore list takes Saved/ out of the build.
+        w.T.Write("install/Game/Saved/Config/GameUserSettings.ini", "[Defaults]\nQuality=3\n");
+        File.SetLastWriteTimeUtc(w.T["install/Game/Saved/Config/GameUserSettings.ini"], DateTime.UtcNow.AddMinutes(5)); // written later, as a game does
+        Assert.AreEqual(InstallStatus.NeedsRepair, (await engine.CheckAsync()).Status, "before: the changed settings look like damage");
+        var app = w.Catalog.Find("game")!;
+        app.Store.SaveIgnore("Saved/\n");
+        Assert.AreEqual(2, w.Catalog.ApplySettingsNow(app));
+        Assert.AreEqual(1, w.Current.Index.Files.Count);
+
+        Assert.AreEqual(InstallStatus.UpdateAvailable, (await engine.CheckAsync()).Status);
+        var plan = await engine.UpdateAsync();
+        Assert.AreEqual(0, plan.Deletes.Count, "ignored files are not deleted");
+        Assert.AreEqual(0, plan.DownloadBytes);
+        Assert.AreEqual("[Defaults]\nQuality=3\n", File.ReadAllText(w.T["install/Game/Saved/Config/GameUserSettings.ini"]), "the player's settings stay");
+        Assert.IsTrue(File.Exists(w.T["install/Game/Saved/Logs/Game.log"]));
+        Assert.AreEqual(1, engine.State.Files.Count, "they are the player's files now, not the downloader's");
+        Assert.AreEqual(InstallStatus.UpToDate, (await engine.CheckAsync()).Status);
+    }
+
+    [TestMethod]
     public async Task ADryRun_SaysWhatAnUpdateWouldDo_AndTouchesNothing()
     {
         using var w = new World();

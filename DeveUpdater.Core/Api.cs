@@ -34,6 +34,12 @@ public sealed record AppInfo
 
     /// <summary>How far that upload is, 0–1.</summary>
     public double? NewBuildProgress { get; init; }
+
+    /// <summary>
+    /// The app's ignore list (.dupignore), or null. Downloaders never delete or repair files that match it: the game
+    /// writes them (saves, logs, settings), also when an older build still contained them.
+    /// </summary>
+    public string? Ignore { get; init; }
 }
 
 /// <summary>

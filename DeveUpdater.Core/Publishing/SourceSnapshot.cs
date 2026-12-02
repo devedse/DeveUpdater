@@ -41,7 +41,8 @@ public sealed class SourceSnapshot
     public long TotalSize => Entries.Sum(e => e.Size);
 
     /// <summary>Lists <paramref name="root"/> (empty when it does not exist). Files that vanish while listing are skipped.</summary>
-    public static SourceSnapshot Take(string root)
+    /// <param name="leaveOut">Files that do not count (the app's ignore list): a log the game writes there is no change.</param>
+    public static SourceSnapshot Take(string root, Func<string, bool>? leaveOut = null)
     {
         if (!Directory.Exists(root))
         {
@@ -55,7 +56,7 @@ public sealed class SourceSnapshot
             try
             {
                 string path = BuildPaths.Relative(root, file.FullName);
-                if (BuildPaths.IsStateFolder(path))
+                if (BuildPaths.IsStateFolder(path) || leaveOut?.Invoke(path) == true)
                 {
                     continue;
                 }

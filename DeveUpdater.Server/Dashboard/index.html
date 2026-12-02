@@ -57,6 +57,15 @@
   .ok { color: var(--good); } .fail { color: var(--bad); }
   .live td { background: var(--accent-soft); }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); padding: 0; width: min(680px, calc(100vw - 32px)); }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  dialog .body { padding: 18px 20px; display: grid; gap: 10px; }
+  dialog h3 { margin: 0; font-size: 16px; }
+  dialog p { margin: 0; color: var(--muted); }
+  dialog textarea { width: 100%; min-height: 220px; resize: vertical; font: 13px/1.45 ui-monospace, Consolas, monospace; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+  dialog .buttons .note { margin-right: auto; color: var(--muted); }
+  button.btn { cursor: pointer; font: inherit; font-size: 13px; }
   @media (max-width: 720px) { .row { grid-template-columns: 48px 1fr; } .row img { width: 48px; height: 48px; } .numbers { grid-column: 1 / -1; text-align: left; } .actions { padding-left: 16px; } }
 </style>
 </head>
@@ -67,6 +76,20 @@
   <div class="meta" id="meta" title="The server's version and where it keeps its files.">Loading…</div>
 </header>
 <main id="apps"><div class="empty">Loading…</div></main>
+<dialog id="ignore">
+  <div class="body">
+    <h3 id="ignore-title">Ignore list</h3>
+    <p>Files that are not part of the build: left out of uploads and of copies in incoming/, and left alone on players' PCs (never deleted or repaired, because the game writes them). Written like a .gitignore. Saved as <code id="ignore-file">.dupignore</code>; saving applies it to the current build right away.</p>
+    <textarea id="ignore-text" spellcheck="false" title="One rule per line. * matches within a folder, ** across folders, a trailing / means a folder, a leading / counts from the top of the build, ! makes an exception, # starts a comment."
+      placeholder="# Written by the game when it runs from the package folder:&#10;Saved/&#10;&#10;# Examples:&#10;# *.log            files ending in .log, anywhere&#10;# /Lowbeam/Saved/  only this folder at the top&#10;# **/Crashes/      a Crashes folder at any depth&#10;# !Saved/keep.ini  an exception"></textarea>
+    <div class="buttons">
+      <span class="note" id="ignore-note"></span>
+      <button class="btn" id="ignore-unreal" title="Adds the line Saved/: the folder an Unreal game writes its logs, settings and crash reports into when it runs from the package folder.">Add Unreal defaults</button>
+      <button class="btn" id="ignore-cancel" title="Closes this without saving.">Close</button>
+      <button class="btn primary" id="ignore-save" title="Saves the list and applies it to the current build: matching files are left out of it right away.">Save</button>
+    </div>
+  </div>
+</dialog>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -135,6 +158,7 @@ function appCard(a, model) {
       <a class="btn primary" href="get/${encodeURIComponent(a.name)}" title="The page to give players: the icon and a download button per system.">Player download page</a>
       ${downloads}
       <a class="btn" href="api/dashboard/${encodeURIComponent(a.name)}/sessions.csv" title="Every logged update session of this app as a spreadsheet (CSV).">Export log (CSV)</a>
+      <button class="btn" data-ignore="${esc(a.name)}" title="Which files are not part of the build (logs, settings and saves the game writes). ${a.ignoreRules ? a.ignoreRules + ' rules now.' : 'None yet.'}">Ignore list…${a.ignoreRules ? `<small>${a.ignoreRules} rules</small>` : ''}</button>
     </div>
     <details ${a.live.length ? 'open' : ''}>
       <summary title="Each update a player ran: from which build to which, how much was downloaded and how much came from their own files.">Update sessions (${a.live.length} running, ${a.recent.length} recent)</summary>
@@ -158,6 +182,37 @@ async function refresh() {
     $('#meta').textContent = `Cannot reach the server (${e.message}); trying again…`;
   }
 }
+// The ignore list editor (a dialog, so the refresh every 2 seconds leaves it alone).
+const dialog = $('#ignore'), text = $('#ignore-text'), note = $('#ignore-note');
+let editing = null;
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-ignore]');
+  if (!button) return;
+  editing = button.dataset.ignore;
+  $('#ignore-title').textContent = `Ignore list of ${editing}`;
+  $('#ignore-file').textContent = `apps/${editing}/.dupignore`;
+  note.textContent = 'Loading…';
+  text.value = '';
+  dialog.showModal();
+  try {
+    const r = await fetch(`api/dashboard/${encodeURIComponent(editing)}/ignore`, { cache: 'no-store' });
+    text.value = r.ok ? await r.text() : '';
+    note.textContent = '';
+  } catch (err) { note.textContent = `Could not load it (${err.message}).`; }
+});
+$('#ignore-unreal').addEventListener('click', () => {
+  if (!/^\s*\/?Saved\/\s*$/m.test(text.value)) text.value = (text.value.trim() ? text.value.trimEnd() + '\n' : '') + '# Written by the game when it runs from the package folder:\nSaved/\n';
+});
+$('#ignore-cancel').addEventListener('click', () => dialog.close());
+$('#ignore-save').addEventListener('click', async () => {
+  note.textContent = 'Saving…';
+  try {
+    const r = await fetch(`api/dashboard/${encodeURIComponent(editing)}/ignore`, { method: 'PUT', body: text.value, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    note.textContent = await r.text();
+    refresh();
+  } catch (err) { note.textContent = `Could not save it (${err.message}).`; }
+});
+
 refresh();
 setInterval(refresh, 2000);
 </script>

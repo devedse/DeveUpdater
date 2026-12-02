@@ -158,7 +158,7 @@ public sealed partial class AppCatalog
             }
 
             RefreshSettings(app);
-            var snapshot = SourceSnapshot.Take(app.IncomingDirectory);
+            var snapshot = SourceSnapshot.Take(app.IncomingDirectory, app.Store.Ignore.IsIgnored);
             if (snapshot.Hash != app.Seen?.Hash)
             {
                 app.Seen = snapshot;
@@ -209,7 +209,7 @@ public sealed partial class AppCatalog
     /// <summary>Publishes the app's incoming folder as it was last seen (see <see cref="AppBuildStore.Publish"/>).</summary>
     public PublishOutcome Publish(AppState app, CancellationToken token = default)
     {
-        var snapshot = app.Seen ?? SourceSnapshot.Take(app.IncomingDirectory);
+        var snapshot = app.Seen ?? SourceSnapshot.Take(app.IncomingDirectory, app.Store.Ignore.IsIgnored);
         app.Activity = AppActivity.Publishing;
         app.ActivityText = $"Preparing the new build: copying and hashing {snapshot.Entries.Count:N0} files ({Format.Bytes(snapshot.TotalSize)}). Players get the current build meanwhile.";
         app.ResetPublishProgress(snapshot.TotalSize);
@@ -271,20 +271,39 @@ public sealed partial class AppCatalog
     }
 
     /// <summary>Re-reads settings.json when it changed, and applies a new program or arguments to the current build.</summary>
-    private void RefreshSettings(AppState app, bool force = false)
+    /// <summary>
+    /// Applies the app's settings and ignore list to its current build now (after they were edited in the
+    /// dashboard). Returns the number of files of the current build that are now left out, or -1 when nothing changed.
+    /// </summary>
+    public int ApplySettingsNow(AppState app) => RefreshSettings(app, force: true);
+
+    private int RefreshSettings(AppState app, bool force = false)
     {
-        var time = File.Exists(app.Store.SettingsPath) ? File.GetLastWriteTimeUtc(app.Store.SettingsPath) : DateTime.MinValue;
+        static DateTime TimeOf(string path) => File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+        var time = new DateTime(Math.Max(TimeOf(app.Store.SettingsPath).Ticks, TimeOf(app.Store.IgnorePath).Ticks), DateTimeKind.Utc);
         if (!force && time == app.SettingsWriteTime)
         {
-            return;
+            return -1;
         }
 
         app.SettingsWriteTime = time;
         var settings = AppSettings.Load(app.Store.SettingsPath, out var problem);
         app.DisplayName = string.IsNullOrWhiteSpace(settings.DisplayName) ? app.Name : settings.DisplayName.Trim();
-        if (app.Activity != AppActivity.Publishing)
+        int leftOut = -1;
+        if (app.Activity is not (AppActivity.Publishing or AppActivity.Uploading))
         {
-            app.Store.ApplySettings(_signer);
+            // A changed ignore list changes what incoming/ looks like, not what is in it. When incoming/ is still
+            // what the current build stands for (under the old list), that stays so under the new one: otherwise an
+            // older copy there would be published over, say, an uploaded build.
+            var ignore = app.Store.Ignore;
+            if (app.Store.Current is { Record: var record } && (record.IgnoreText ?? string.Empty) != ignore.Text)
+            {
+                var before = IgnoreList.Parse(record.IgnoreText);
+                bool stillTheSame = record.SourceHash != null && SourceSnapshot.Take(app.IncomingDirectory, before.IsIgnored).Hash == record.SourceHash;
+                app.Store.UpdateSource(stillTheSame ? SourceSnapshot.Take(app.IncomingDirectory, ignore.IsIgnored).Hash : record.SourceHash, ignore.Text);
+            }
+
+            leftOut = app.Store.ApplySettings(_signer);
         }
 
         if (app.Store.Current is { } current)
@@ -294,6 +313,7 @@ public sealed partial class AppCatalog
         }
 
         app.Problem = problem;
+        return leftOut;
     }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]*$")]

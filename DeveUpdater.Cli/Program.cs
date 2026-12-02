@@ -165,7 +165,7 @@ public static class Program
     /// </summary>
     internal static void PrintDifferences(IReadOnlyList<FileDifference> files, bool all, string transferWord)
     {
-        foreach (var f in files.Where(f => all || f.Change != FileChange.Unchanged))
+        foreach (var f in files.Where(f => all || f.Change is not (FileChange.Unchanged or FileChange.Ignored)))
         {
             string kind = f.Change.ToString().ToLowerInvariant();
             string transfer = f.Change is FileChange.New or FileChange.Changed ? $"{transferWord} {Format.Bytes(f.TransferBytes),10}" : string.Empty;
@@ -177,6 +177,12 @@ public static class Program
         if (!all && unchanged.Count > 0)
         {
             Console.WriteLine($"  unchanged: {unchanged.Count:N0} files, {Format.Bytes(unchanged.Sum(f => f.Size))} (--all lists them)");
+        }
+
+        var ignored = files.Where(f => f.Change == FileChange.Ignored).ToList();
+        if (!all && ignored.Count > 0)
+        {
+            Console.WriteLine($"  ignored by the app's .dupignore: {ignored.Count:N0} files, {Format.Bytes(ignored.Sum(f => f.Size))} (--all lists them)");
         }
 
         int changed = files.Count(f => f.Change == FileChange.Changed), added = files.Count(f => f.Change == FileChange.New), deleted = files.Count(f => f.Change == FileChange.Deleted);
@@ -264,6 +270,11 @@ public static class Program
 
         var status = await uploader.UploadAsync(new UploadConsoleProgress(), cancel.Token);
         Console.WriteLine();
+        if (uploader.Ignored.Count > 0)
+        {
+            Console.WriteLine($"Left out by the app's .dupignore: {uploader.Ignored.Count:N0} files, {Format.Bytes(uploader.Ignored.Sum(i => i.Size))}.");
+        }
+
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
         Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
         return 0;

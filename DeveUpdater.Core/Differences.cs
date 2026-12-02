@@ -16,6 +16,9 @@ public enum FileChange
 
     /// <summary>There before, not in the new build: removed.</summary>
     Deleted,
+
+    /// <summary>In the folder, but left out by the app's ignore list (.dupignore): not part of the build.</summary>
+    Ignored,
 }
 
 /// <summary>One file of a dry run: what changes, how big it is, how much of it has to be sent and how much is reused.</summary>
@@ -60,7 +63,7 @@ public static class Differences
 
         list.AddRange(deleted.Select(d => new FileDifference(d.Path, FileChange.Deleted, d.Size, 0, 0)));
         return list
-            .OrderBy(d => d.Change switch { FileChange.Changed or FileChange.New => 0, FileChange.Deleted => 1, _ => 2 })
+            .OrderBy(d => d.Change switch { FileChange.Changed or FileChange.New => 0, FileChange.Deleted => 1, FileChange.Ignored => 3, _ => 2 })
             .ThenByDescending(d => d.TransferBytes)
             .ThenBy(d => d.Path, Index.BuildPaths.Comparer)
             .ToList();

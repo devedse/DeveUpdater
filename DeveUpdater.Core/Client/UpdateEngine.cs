@@ -189,7 +189,8 @@ public sealed class UpdateEngine : IDisposable
             return new UpdateCheck(InstallStatus.UpdateAvailable, app, state.Fingerprint);
         }
 
-        bool intact = state.Files.All(f => UpdatePlanner.StillAsInstalled(f, BuildPaths.Combine(InstallDirectory, f.Path)));
+        var keep = IgnoreList.Parse(app.Ignore);
+        bool intact = state.Files.Where(f => !keep.IsIgnored(f.Path)).All(f => UpdatePlanner.StillAsInstalled(f, BuildPaths.Combine(InstallDirectory, f.Path)));
         return new UpdateCheck(intact ? InstallStatus.UpToDate : InstallStatus.NeedsRepair, app, state.Fingerprint);
     }
 
@@ -261,8 +262,9 @@ public sealed class UpdateEngine : IDisposable
             .ToList();
         var state = State;
         var scanProgress = Throttle(progress);
+        var keep = IgnoreList.Parse(app.Ignore);
         var plan = await Task.Run(
-            () => UpdatePlanner.Plan(index, bytes, signature, InstallDirectory, state, extra, checkAllFiles, Threads, (done, total) => scanProgress(new UpdateProgress(UpdateStage.Scanning, done, total, "Looking at the files you already have")), token),
+            () => UpdatePlanner.Plan(index, bytes, signature, InstallDirectory, state, extra, checkAllFiles, Threads, (done, total) => scanProgress(new UpdateProgress(UpdateStage.Scanning, done, total, "Looking at the files you already have")), token, keep.IsIgnored),
             token).ConfigureAwait(false);
         plan.IsDryRun = dryRun;
         return plan;

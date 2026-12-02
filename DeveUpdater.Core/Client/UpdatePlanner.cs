@@ -32,7 +32,8 @@ public static class UpdatePlanner
 {
     /// <param name="extraSources">More files to search (what an interrupted update had downloaded).</param>
     /// <param name="scanned">Progress: bytes searched so far and in total.</param>
-    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default)
+    /// <param name="keep">Files of the old build that stay even though the new build does not have them (the app's ignore list: the game's own files).</param>
+    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default, Func<string, bool>? keep = null)
     {
         threads = threads > 0 ? threads : Environment.ProcessorCount;
         int blockSize = index.BlockSize;
@@ -111,7 +112,7 @@ public static class UpdatePlanner
         foreach (var file in state.Files)
         {
             string full = BuildPaths.Combine(installDirectory, file.Path);
-            if (index.Find(file.Path) == null && File.Exists(full))
+            if (index.Find(file.Path) == null && File.Exists(full) && keep?.Invoke(file.Path) != true)
             {
                 deletes.Add(file.Path);
                 AddSource(full);

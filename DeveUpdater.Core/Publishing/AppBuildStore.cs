@@ -51,6 +51,9 @@ public sealed record CurrentBuildRecord
 
     /// <summary>The <see cref="SourceSnapshot.Hash"/> of incoming/{app} that this build was made from.</summary>
     public string? SourceHash { get; init; }
+
+    /// <summary>The ignore list <see cref="SourceHash"/> was taken with (so a changed list is not mistaken for a changed folder).</summary>
+    public string? IgnoreText { get; init; }
 }
 
 /// <summary>A published build, as served to downloaders.</summary>
@@ -136,6 +139,25 @@ public sealed class AppBuildStore
 
     public string IconPath => Path.Combine(Directory, "icon.ico");
 
+    /// <summary>apps/{app}/.dupignore: the files that are not part of the build (see <see cref="IgnoreList"/>).</summary>
+    public string IgnorePath => Path.Combine(Directory, ".dupignore");
+
+    /// <summary>The app's ignore list (empty without a .dupignore).</summary>
+    public IgnoreList Ignore => IgnoreList.Load(IgnorePath);
+
+    /// <summary>Saves the ignore list (an empty text removes the file).</summary>
+    public void SaveIgnore(string text)
+    {
+        System.IO.Directory.CreateDirectory(Directory);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            File.Delete(IgnorePath);
+            return;
+        }
+
+        WriteAtomically(IgnorePath, System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\n")));
+    }
+
     private string BuildsDirectory => Path.Combine(Directory, "builds");
 
     private string CurrentPath => Path.Combine(Directory, "current.json");
@@ -199,21 +221,22 @@ public sealed class AppBuildStore
         try
         {
             IReadOnlyList<IndexedFile> files;
+            var ignore = Ignore;
             try
             {
-                files = BuildIndexer.HashFolder(source, Path.Combine(temp, "files"), blockSize, 0, progress, token);
+                files = BuildIndexer.HashFolder(source, Path.Combine(temp, "files"), blockSize, 0, progress, token, ignore.IsIgnored);
             }
             catch (SourceChangedException)
             {
                 return PublishOutcome.SourceChanged;
             }
 
-            if (SourceSnapshot.Take(source).Hash != before.Hash)
+            if (SourceSnapshot.Take(source, ignore.IsIgnored).Hash != before.Hash)
             {
                 return PublishOutcome.SourceChanged;
             }
 
-            return PublishPrepared(temp, files, blockSize, signer, before.Hash);
+            return PublishPrepared(temp, files, blockSize, signer, before.Hash, ignore.Text);
         }
         finally
         {
@@ -227,7 +250,8 @@ public sealed class AppBuildStore
     /// switches current.json and deletes the previous build. A build identical to the current one changes nothing.
     /// </summary>
     /// <param name="sourceHash">The incoming/ snapshot this build stands for (so the watcher does not publish that folder again).</param>
-    public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash)
+    /// <param name="ignoreText">The ignore list <paramref name="sourceHash"/> was taken with.</param>
+    public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash, string? ignoreText = null)
     {
         var settings = AppSettings.Load(SettingsPath, out _);
         var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, settings.Launch, out _), settings.Arguments ?? string.Empty);
@@ -235,7 +259,7 @@ public sealed class AppBuildStore
         var current = Current;
         if (current?.Fingerprint == fingerprint)
         {
-            var same = current.Record with { SourceHash = sourceHash };
+            var same = current.Record with { SourceHash = sourceHash, IgnoreText = ignoreText };
             WriteRecord(same);
             lock (_lock)
             {
@@ -256,7 +280,7 @@ public sealed class AppBuildStore
         string final = Path.Combine(BuildsDirectory, id);
         System.IO.Directory.CreateDirectory(BuildsDirectory);
         System.IO.Directory.Move(prepared, final);
-        var record = new CurrentBuildRecord { Fingerprint = fingerprint, BuildId = id, PublishedAt = DateTimeOffset.UtcNow, SourceHash = sourceHash };
+        var record = new CurrentBuildRecord { Fingerprint = fingerprint, BuildId = id, PublishedAt = DateTimeOffset.UtcNow, SourceHash = sourceHash, IgnoreText = ignoreText };
         WriteRecord(record);
         lock (_lock)
         {
@@ -271,30 +295,50 @@ public sealed class AppBuildStore
         return PublishOutcome.Published;
     }
 
+    /// <summary>Records which incoming/ snapshot (taken with which ignore list) the current build stands for.</summary>
+    public void UpdateSource(string? sourceHash, string ignoreText)
+    {
+        if (Current is not { } current)
+        {
+            return;
+        }
+
+        var record = current.Record with { SourceHash = sourceHash, IgnoreText = ignoreText };
+        WriteRecord(record);
+        lock (_lock)
+        {
+            _current = new PublishedBuild(record, current.BuildDirectory, current.IndexBytes, current.Signature);
+        }
+    }
+
     /// <summary>The folder where a new build is prepared before it goes live (on the same disk as builds/, so it can be moved there).</summary>
     public string NewPreparationFolder() => Path.Combine(BuildsDirectory, ".new-" + Guid.NewGuid().ToString("N"));
 
     /// <summary>
-    /// Applies changed launch settings to the current build without hashing it again (the files stay; the index gets
-    /// the new program and arguments, and so a new fingerprint). Returns whether anything changed.
+    /// Applies changed launch settings and the ignore list to the current build without hashing it again: the files
+    /// stay on disk; the index gets the new program and arguments and loses the files that are now ignored, and so it
+    /// gets a new fingerprint. (A file that is no longer ignored only comes back with the next build.) Returns the
+    /// number of files that were left out, or -1 when nothing changed.
     /// </summary>
-    public bool ApplySettings(BuildSigner signer)
+    public int ApplySettings(BuildSigner signer)
     {
         var current = Current;
         if (current == null)
         {
-            return false;
+            return -1;
         }
 
         var settings = AppSettings.Load(SettingsPath, out _);
-        string? launch = LaunchDetector.Choose(current.Index.Files, settings.Launch, out _);
+        var ignore = Ignore;
+        var files = current.Index.Files.Where(f => !ignore.IsIgnored(f.Path)).ToList();
+        string? launch = LaunchDetector.Choose(files, settings.Launch, out _);
         string arguments = settings.Arguments ?? string.Empty;
-        if (launch == current.Index.Launch && arguments == current.Index.Arguments)
+        if (launch == current.Index.Launch && arguments == current.Index.Arguments && files.Count == current.Index.Files.Count)
         {
-            return false;
+            return -1;
         }
 
-        var index = current.Index.WithLaunch(launch, arguments);
+        var index = new BuildIndex(current.Index.BlockSize, files, launch, arguments);
         byte[] bytes = index.ToBytes();
         byte[] signature = signer.Sign(bytes);
         WriteAtomically(Path.Combine(current.BuildDirectory, "index.bin"), bytes);
@@ -306,7 +350,7 @@ public sealed class AppBuildStore
             _current = new PublishedBuild(record, current.BuildDirectory, bytes, signature);
         }
 
-        return true;
+        return current.Index.Files.Count - files.Count;
     }
 
     private void WriteRecord(CurrentBuildRecord record)
