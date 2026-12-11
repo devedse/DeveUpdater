@@ -24,7 +24,7 @@
     <EmbeddedResource Include="$(BrandingFile)" LogicalName="DeveUpdater.Branding.json" Condition="'$(BrandingFile)' != ''" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
     <PackageReference Include="FluentAvaloniaUI" Version="3.1.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>

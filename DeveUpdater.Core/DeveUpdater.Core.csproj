@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\external\DeveParTools\DeveParTools.Core\DeveParTools.Core.csproj" />
+    <!-- DeveParTools.Core asks for an older one; this takes the latest servicing release (remove once DeveParTools has it). -->
+    <PackageReference Include="System.IO.Hashing" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DeveUpdater.Core.Tests" />
