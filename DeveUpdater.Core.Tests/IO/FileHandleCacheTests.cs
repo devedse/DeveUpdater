@@ -35,11 +35,14 @@ public sealed class FileHandleCacheTests
             using (var cache = new FileHandleCache())
             using (var start = new Barrier(16))
             {
-                Parallel.For(0, 16, new ParallelOptions { MaxDegreeOfParallelism = 16 }, _ =>
+                // Own threads, not the thread pool: 16 pool threads waiting for each other make the pool add threads slowly.
+                var threads = Enumerable.Range(0, 16).Select(_ => new Thread(() =>
                 {
                     start.SignalAndWait();
                     handles.Add(cache.Get(path));
-                });
+                })).ToList();
+                threads.ForEach(t => t.Start());
+                threads.ForEach(t => t.Join());
             }
 
             Assert.AreEqual(1, handles.Distinct().Count(), $"round {round}");
