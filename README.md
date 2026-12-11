@@ -136,12 +136,14 @@ how much was downloaded and how much came from the player's own files.
 ## Development
 
 ```bash
-git clone --recurse-submodules https://github.com/devedse/DeveUpdater.git
+git clone https://github.com/devedse/DeveUpdater.git
 dotnet test --project DeveUpdater.Core.Tests
 dotnet test --project DeveUpdater.Server.Tests
 dotnet run --project DeveUpdater.Client.Tests -- artifacts/ui-tests     # headless downloader checks + screenshots
 ```
 
 Projects: `DeveUpdater.Core` (file list, signing, publishing, uploads, update engine), `DeveUpdater.Server`
-(ASP.NET Core), `DeveUpdater.Client` (the downloader, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing and the
-block search come from [DeveParTools](https://github.com/devedse/DeveParTools) (submodule).
+(ASP.NET Core), `DeveUpdater.Client` (the downloader, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing (BLAKE3,
+CRC-64) and the block search started out in [DeveParTools](https://github.com/devedse/DeveParTools) and now live in
+`DeveUpdater.Core`. The BLAKE3 test vectors are the official ones from [BLAKE3](https://github.com/BLAKE3-team/BLAKE3)
+(CC0-1.0).

@@ -1,6 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
-using DeveParTools.Core.IO;
+using DeveUpdater.Core.IO;
 using DeveUpdater.Core.Index;
 using Microsoft.Win32.SafeHandles;
 
@@ -102,20 +102,6 @@ public static class BlockAssembly
         var local = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Local).ToList();
         using (var sources = new FileHandleCache())
         {
-            // Each source is opened once before the threads start: FileHandleCache.Get can open a file twice when
-            // threads ask at the same time, and the extra handle stays open (keeping the file locked) until collected.
-            foreach (int source in local.Select(x => x.b.Index).Distinct())
-            {
-                try
-                {
-                    sources.Get(plan.LocalSources[source]);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    // Gone or locked: its blocks fail below.
-                }
-            }
-
             Parallel.ForEach(local, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, threads), CancellationToken = token }, x =>
             {
                 var file = plan.Files[x.i].File;

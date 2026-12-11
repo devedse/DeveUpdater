@@ -87,7 +87,7 @@ public sealed class BackgroundTests
         using var client = factory.CreateClient();
         var catalog = factory.Services.GetService(typeof(Core.Publishing.AppCatalog)) as Core.Publishing.AppCatalog;
         var signer = (BuildSigner)factory.Services.GetService(typeof(BuildSigner))!;
-        byte[] icon = File.ReadAllBytes(Path.Combine(RepositoryRoot, "external", "DeveParTools", "Assets", "icon.ico"));
+        byte[] icon = File.ReadAllBytes(Path.Combine(RepositoryRoot, "DeveUpdater.Server.Tests", "TestData", "game-icon.ico"));
         data.Write("incoming/game/Game.exe", [1, 2, 3]);
         data.Write("apps/game/icon.ico", icon);
         data.Write("apps/game/settings.json", """{ "displayName": "Unreal Game 1" }""");

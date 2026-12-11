@@ -1,7 +1,12 @@
 <Project Sdk="MSTest.Sdk">
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <!-- The BLAKE3 tree tests use pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="TestData\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\DeveUpdater.Core\DeveUpdater.Core.csproj" />
   </ItemGroup>

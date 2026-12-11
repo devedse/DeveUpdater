@@ -33,12 +33,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
-      with:
-        submodules: true
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 11.0.x
     - name: dotnet restore
       run: dotnet restore DeveUpdater.slnx
     - name: dotnet build
@@ -51,7 +49,7 @@ jobs:
     # The downloader's window, headless: install, a paused download, cancel, update, offline, with screenshots.
     - name: Downloader UI checks (headless, with screenshots)
       shell: bash
-      run: dotnet DeveUpdater.Client.Tests/bin/Release/net10.0/DeveUpdater.Client.Tests.dll artifacts/ui-tests
+      run: dotnet DeveUpdater.Client.Tests/bin/Release/net11.0/DeveUpdater.Client.Tests.dll artifacts/ui-tests
     - name: Upload UI screenshots
       uses: actions/upload-artifact@v7
       with:
@@ -82,12 +80,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
-      with:
-        submodules: true
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 11.0.x
     - name: dotnet publish
       run: dotnet publish DeveUpdater.Cli/DeveUpdater.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:Version=1.0.${{needs.generate_version_number.outputs.build_number}} -o publish/cli
     - name: Package
@@ -113,12 +109,10 @@ jobs:
       id-token: write
     steps:
     - uses: actions/checkout@v7
-      with:
-        submodules: true
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
-        dotnet-version: 10.0.x
+        dotnet-version: 11.0.x
     - name: Install tools
       run: dotnet tool install --global dotnet-coverage
     - name: dotnet build
@@ -127,7 +121,7 @@ jobs:
       run: |
         mkdir -p TestResults
         for p in DeveUpdater.Core.Tests DeveUpdater.Server.Tests; do
-          (cd $p/bin/Release/net10.0 && dotnet-coverage collect --settings "$GITHUB_WORKSPACE/coverage.runsettings.xml" -f cobertura \
+          (cd $p/bin/Release/net11.0 && dotnet-coverage collect --settings "$GITHUB_WORKSPACE/coverage.runsettings.xml" -f cobertura \
             -o "$GITHUB_WORKSPACE/TestResults/coverage.$p.cobertura.xml" "dotnet exec $p.dll")
         done
         ls -la TestResults
@@ -147,8 +141,6 @@ jobs:
       packages: write
     steps:
     - uses: actions/checkout@v7
-      with:
-        submodules: true
     - name: Login to GitHub Container Registry
       uses: docker/login-action@v4.5.2
       with:

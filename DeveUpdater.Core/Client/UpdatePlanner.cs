@@ -1,5 +1,5 @@
-using DeveParTools.Core.IO;
-using DeveParTools.Core.Scanning;
+using DeveUpdater.Core.IO;
+using DeveUpdater.Core.Scanning;
 using DeveUpdater.Core.Index;
 
 namespace DeveUpdater.Core.Client;
@@ -150,8 +150,7 @@ public static class UpdatePlanner
                 List<FoundBlock> found;
                 try
                 {
-                    // Opened here, once: FileHandleCache.Get can open a file twice when threads ask at the same time,
-                    // and the extra handle stays open (keeping the file locked) until it is garbage collected.
+                    // Opened here, so that a file that is gone or locked fails here and not in the scanner's threads.
                     handles.Get(item.Path);
                     found = BlockScanner.Scan(item.Path, withTail, handles, scanThreads, token, n => scanned?.Invoke(Interlocked.Add(ref done, n), total));
                 }

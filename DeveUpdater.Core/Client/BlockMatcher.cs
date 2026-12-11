@@ -1,6 +1,6 @@
 using System.Numerics;
-using DeveParTools.Core.Hashing;
-using DeveParTools.Core.Scanning;
+using DeveUpdater.Core.Hashing;
+using DeveUpdater.Core.Scanning;
 using DeveUpdater.Core.Index;
 
 namespace DeveUpdater.Core.Client;

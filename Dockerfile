@@ -1,13 +1,13 @@
 # DeveUpdater server. The image keeps the .NET SDK and the downloader's source (with its packages restored), because the
 # server builds a branded downloader per app: `dotnet publish` with the app's icon, name, address and signing key.
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG BUILD_VERSION=1.0.0
 WORKDIR /src
 COPY . .
 RUN dotnet publish DeveUpdater.Server/DeveUpdater.Server.csproj -c Release -o /app -p:Version=${BUILD_VERSION}
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0
+FROM mcr.microsoft.com/dotnet/sdk:11.0
 ARG BUILD_VERSION=1.0.0
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
@@ -21,8 +21,6 @@ COPY global.json Directory.Build.props ./
 COPY Assets/ Assets/
 COPY DeveUpdater.Core/ DeveUpdater.Core/
 COPY DeveUpdater.Client/ DeveUpdater.Client/
-COPY external/DeveParTools/Directory.Build.props external/DeveParTools/global.json external/DeveParTools/
-COPY external/DeveParTools/DeveParTools.Core/ external/DeveParTools/DeveParTools.Core/
 # Restore the packages for every system the server makes downloaders for (runtime, ReadyToRun compiler, trimmer,
 # Avalonia), so that building one later needs no internet. Only a restore: compiling here would take very long under
 # emulation in the arm64 build. The NuGet download cache is not needed afterwards.

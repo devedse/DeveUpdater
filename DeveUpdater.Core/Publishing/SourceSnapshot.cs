@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using DeveParTools.Core.Hashing;
+using DeveUpdater.Core.Hashing;
 using DeveUpdater.Core.Index;
 
 namespace DeveUpdater.Core.Publishing;

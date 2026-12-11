@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
-using DeveParTools.Core.Hashing;
+using DeveUpdater.Core.Hashing;
 
 namespace DeveUpdater.Core.Index;
 

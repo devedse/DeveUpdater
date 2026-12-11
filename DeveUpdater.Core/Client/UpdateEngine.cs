@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
-using DeveParTools.Core.IO;
+using DeveUpdater.Core.IO;
 using DeveUpdater.Core.Index;
 using Microsoft.Win32.SafeHandles;
 

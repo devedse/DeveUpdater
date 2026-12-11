@@ -1,15 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
-    <!-- For the hard-link calls (LibraryImport). -->
+    <!-- For the hard-link calls (LibraryImport) and the SIMD BLAKE3 code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>DeveUpdater's engine: the build index (files and block hashes), signing, publishing a build folder, and the client side that finds what a player already has, downloads only the missing blocks and swaps the new files in.</Description>
   </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\external\DeveParTools\DeveParTools.Core\DeveParTools.Core.csproj" />
-    <!-- DeveParTools.Core asks for an older one; this takes the latest servicing release (remove once DeveParTools has it). -->
-    <PackageReference Include="System.IO.Hashing" Version="10.0.16" />
-  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DeveUpdater.Core.Tests" />
     <InternalsVisibleTo Include="DeveUpdater.Server.Tests" />
