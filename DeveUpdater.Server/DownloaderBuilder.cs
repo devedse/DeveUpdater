@@ -33,6 +33,8 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<string, Task<BuiltDownloader>> _jobs = new();
     private readonly ConcurrentDictionary<(string App, string Rid), string> _status = new();
+    private readonly ConcurrentDictionary<(string App, string Rid), DateTimeOffset> _buildingSince = new();
+    private readonly ConcurrentDictionary<string, TimeSpan> _lastBuildTook = new();
 
     /// <summary>The server's version, which is also the version of the downloaders it builds.</summary>
     public static string Version { get; } = typeof(DownloaderBuilder).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
@@ -50,6 +52,29 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
 
     /// <summary>"ready", "building", "failed: …" or "not built yet", for the dashboard.</summary>
     public string Status(string app, string rid) => !Available ? "not available on this server" : _status.GetValueOrDefault((app, rid), "not built yet");
+
+    /// <summary>
+    /// How far the build of a downloader is (0–0.95) while it is being built, estimated from how long the last build
+    /// for that system took (45 s before the first); null when it is not being built.
+    /// </summary>
+    public double? Progress(string app, string rid)
+        => _buildingSince.TryGetValue((app, rid), out var since)
+            ? Math.Clamp((DateTimeOffset.UtcNow - since).TotalSeconds / _lastBuildTook.GetValueOrDefault(rid, TimeSpan.FromSeconds(45)).TotalSeconds, 0, 0.95)
+            : null;
+
+    /// <summary>
+    /// <see cref="Status"/> for the public download page: "ready", "building", "waiting" (for another build),
+    /// "failed", "not built yet" or "unavailable"; without the reason of a failure (that is for the dashboard).
+    /// </summary>
+    public static string PublicState(string status) => status switch
+    {
+        "ready" => "ready",
+        "building" => "building",
+        _ when status.StartsWith("waiting", StringComparison.Ordinal) => "waiting",
+        _ when status.StartsWith("failed", StringComparison.Ordinal) => "failed",
+        "not available on this server" => "unavailable",
+        _ => "not built yet",
+    };
 
     /// <summary>The downloader of <paramref name="app"/> for <paramref name="rid"/>, built first when needed.</summary>
     /// <param name="serverUrl">The address built into it.</param>
@@ -134,6 +159,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         try
         {
             _status[(app.Name, rid)] = "building";
+            _buildingSince[(app.Name, rid)] = DateTimeOffset.UtcNow;
             string work = folder + ".work";
             if (Directory.Exists(work))
             {
@@ -198,6 +224,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             Directory.Delete(work, recursive: true);
             DeleteOlder(folder);
             _status[(app.Name, rid)] = "ready";
+            _lastBuildTook[rid] = clock.Elapsed;
             log.LogInformation("Built the {Rid} downloader of {App} in {Seconds:0} s", rid, app.Name, clock.Elapsed.TotalSeconds);
             return built;
         }
@@ -209,6 +236,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         }
         finally
         {
+            _buildingSince.TryRemove((app.Name, rid), out _);
             _one.Release();
         }
     }

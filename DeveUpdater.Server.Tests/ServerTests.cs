@@ -360,6 +360,13 @@ public sealed class ServerTests
         var row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
         Assert.IsFalse(row.DownloadersAvailable);
         Assert.AreEqual("not available on this server", row.Apps[0].Downloaders[0].Status);
+
+        // What the download page asks while it shows a downloader that is being built.
+        var list = (await host.Client.GetFromJsonAsync("api/apps/g/downloaders", ServerJson.Default.ListPublicDownloader))!;
+        CollectionAssert.AreEqual(new[] { "win-x64 Windows unavailable", "linux-x64 Linux unavailable" }, list.Select(d => $"{d.Rid} {d.Label} {d.State}").ToArray());
+        Assert.IsNull(list[0].Progress);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/nope/downloaders")).StatusCode);
+        StringAssert.Contains(await host.Client.GetStringAsync("get/g"), "data-app=\"g\"");
     }
 
     [TestMethod]
@@ -397,6 +404,12 @@ public sealed class ServerTests
         Assert.AreEqual("Windows", Dashboard.RidLabel("win-x64"));
         Assert.AreEqual("macOS", Dashboard.RidLabel("osx-arm64"));
         Assert.AreEqual("freebsd-x64", Dashboard.RidLabel("freebsd-x64"));
+        Assert.AreEqual("ready", DownloaderBuilder.PublicState("ready"));
+        Assert.AreEqual("building", DownloaderBuilder.PublicState("building"));
+        Assert.AreEqual("waiting", DownloaderBuilder.PublicState("waiting for another build"));
+        Assert.AreEqual("failed", DownloaderBuilder.PublicState("failed: error CS1234 in /src/secret/path"), "no details on the public page");
+        Assert.AreEqual("unavailable", DownloaderBuilder.PublicState("not available on this server"));
+        Assert.AreEqual("not built yet", DownloaderBuilder.PublicState("not built yet"));
     }
 }
 

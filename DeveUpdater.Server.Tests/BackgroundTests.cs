@@ -106,6 +106,9 @@ public sealed class BackgroundTests
 
         Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("download/game/osx-arm64")).StatusCode, "a system the server does not build for");
         Assert.AreEqual(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("api/apps/game/downloader/win-x64/info")).StatusCode, "being built");
+        var building = (await client.GetFromJsonAsync("api/apps/game/downloaders", ServerJson.Default.ListPublicDownloader))!.Single();
+        Assert.AreEqual("building", building.State, "the download page shows it is being prepared");
+        Assert.IsTrue(building.Progress is >= 0 and <= 0.95, $"with an estimate of how far: {building.Progress}");
 
         using var response = await client.GetAsync("download/game/win-x64");
         string log = Directory.EnumerateFiles(data["server"], "build.log", SearchOption.AllDirectories).Select(File.ReadAllText).FirstOrDefault() ?? string.Empty;
@@ -116,6 +119,9 @@ public sealed class BackgroundTests
         data.Write("downloaded.exe", exe);
         CollectionAssert.AreEqual(icon, PeIcons.Extract(data["downloaded.exe"]), "the downloader has the game's icon");
 
+        var ready = (await client.GetFromJsonAsync("api/apps/game/downloaders", ServerJson.Default.ListPublicDownloader))!.Single();
+        Assert.AreEqual("ready", ready.State);
+        Assert.IsNull(ready.Progress);
         var info = (await client.GetFromJsonAsync("api/apps/game/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
         Assert.AreEqual(exe.Length, info.Size);
         Assert.AreEqual(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(exe)), info.Sha256);

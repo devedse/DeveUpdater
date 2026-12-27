@@ -173,6 +173,11 @@ api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport
     return Results.NoContent();
 });
 
+// The game's downloaders and how far each is (for the download page, which shows a downloader that is being built).
+api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloaders) => catalog.FindGame(name) is { } g
+    ? Results.Json(downloaders.RidsFor(g).Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(g.Name, r)), downloaders.Progress(g.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
+    : Results.NotFound());
+
 // Downloaders: the info (for self-update) only answers when the downloader is built; the download waits for the build.
 api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
@@ -428,7 +433,10 @@ namespace DeveUpdater.Server
         string? Launch,
         string? Problem);
 
-    public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status);
+    public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status, double? Progress = null);
+
+    /// <summary>A downloader as the public download page sees it (see <see cref="DownloaderBuilder.PublicState"/>).</summary>
+    public sealed record PublicDownloader(string Rid, string Label, string State, double? Progress);
 
     public sealed record DashboardUploader(string Rid, string Label, string Url, string FileName, long Size);
 
@@ -438,6 +446,7 @@ namespace DeveUpdater.Server
     [JsonSerializable(typeof(ClientAddresses))]
     [JsonSerializable(typeof(BuiltDownloader))]
     [JsonSerializable(typeof(List<DashboardUploader>))]
+    [JsonSerializable(typeof(List<PublicDownloader>))]
     public sealed partial class ServerJson : JsonSerializerContext;
 
     /// <summary>Builds the dashboard data, the player download page and the CSV export.</summary>
@@ -550,7 +559,7 @@ namespace DeveUpdater.Server
                 game.Main.Store.Ignore.Count,
                 sessions.Active(game.Name),
                 sessions.Recent(game.Name, 25),
-                downloaders.RidsFor(game).Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{game.Name}/{r}", downloaders.Status(game.Name, r))).ToList(),
+                downloaders.RidsFor(game).Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{game.Name}/{r}", downloaders.Status(game.Name, r), downloaders.Progress(game.Name, r))).ToList(),
                 shown.Select(s => new DashboardBuild(
                     s.Platform,
                     Platforms.Label(s.Platform),
@@ -638,11 +647,18 @@ namespace DeveUpdater.Server
                   .btn.other { background: transparent; color: var(--accent); padding: 8px 16px; font-weight: 500; }
                   #buttons { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
                   .below { flex-basis: 100%; margin: -2px 0 6px; font-size: 13px; opacity: .75; }
+                  .btn .state { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; }
+                  .btn .bar { display: block; height: 4px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, currentColor 25%, transparent); }
+                  .btn .bar > span { display: block; height: 100%; background: currentColor; transition: width 1.4s linear; }
+                  .spin { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+                  @keyframes spin { to { transform: rotate(360deg); } }
+                  #note { min-height: 1.5em; font-size: 14px; }
                 </style></head><body><main>
                 <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
                 <h1>{{name}}</h1>
                 <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
-                <div id="buttons">{{buttons}}</div>
+                <div id="buttons" data-app="{{System.Net.WebUtility.HtmlEncode(a.Name)}}">{{buttons}}</div>
+                <p id="note"></p>
                 <script src="../visitor.js"></script>
                 <script>
                 // The download for the player's PC first, the others smaller (see visitor.js). When none of them runs on
@@ -658,6 +674,47 @@ namespace DeveUpdater.Server
                   below.className = 'below';
                   below.textContent = suggestion.emulated ? 'Your PC has an ARM processor: this version runs on it too.' : '';
                   mine.after(below);
+                })();
+
+                // A downloader the server is still building shows how far it is. Clicking one that is not ready starts
+                // its build and the download, once it is ready (without script the link simply waits for it).
+                (() => {
+                  const box = document.getElementById('buttons'), note = document.getElementById('note');
+                  const api = `../api/apps/${encodeURIComponent(box.dataset.app)}`;
+                  let wanted = null, timer = null;
+                  async function poll() {
+                    let list = [];
+                    try { list = await (await fetch(`${api}/downloaders`, { cache: 'no-store' })).json(); } catch { }
+                    let busy = false;
+                    for (const d of list) {
+                      const b = box.querySelector(`[data-rid="${d.rid}"]`);
+                      if (!b) continue;
+                      b.dataset.state = d.state;
+                      const preparing = d.state === 'building' || d.state === 'waiting' || (wanted === d.rid && d.state !== 'ready' && d.state !== 'failed');
+                      let s = b.querySelector('.state');
+                      if (preparing) {
+                        busy = true;
+                        if (!s) { s = document.createElement('span'); s.className = 'state'; b.append(s); }
+                        const pct = d.progress == null ? null : Math.round(d.progress * 100);
+                        s.innerHTML = `<span class="spin"></span>${d.state === 'waiting' ? 'Waiting for its turn…' : 'Being prepared' + (pct == null ? '…' : ` · ${pct}%`)}<span class="bar"><span style="width:${pct ?? 3}%"></span></span>`;
+                      } else if (s) {
+                        s.remove();
+                      }
+                      if (wanted === d.rid && d.state === 'ready') { wanted = null; note.textContent = 'Your download is starting.'; location.href = b.href; }
+                      if (wanted === d.rid && d.state === 'failed') { wanted = null; note.textContent = 'This download could not be prepared. Try again in a minute.'; }
+                    }
+                    clearTimeout(timer);
+                    if (busy) timer = setTimeout(poll, 1500);
+                  }
+                  box.addEventListener('click', e => {
+                    const b = e.target.closest('[data-rid]');
+                    if (!b || !['building', 'waiting', 'not built yet', 'failed'].includes(b.dataset.state)) return;
+                    e.preventDefault();
+                    wanted = b.dataset.rid;
+                    note.textContent = `Preparing the download for ${b.textContent.replace(/Being prepared.*|Waiting.*/, '').replace('Download for ', '').trim()}: it starts by itself when it is ready (about a minute).`;
+                    fetch(`${api}/downloader/${b.dataset.rid}/info`, { cache: 'no-store' }).catch(() => { }).finally(poll);
+                  });
+                  poll();
                 })();
                 </script>
                 </main></body></html>

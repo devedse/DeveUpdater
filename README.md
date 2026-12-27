@@ -43,7 +43,8 @@ docker compose up -d
 2. Copy the complete build into it (for Unreal: the contents of the packaged `Windows` folder). Any copy works:
    Explorer, `robocopy /MIR`, `rsync`.
 3. A minute after the copy has finished, the build is live. See it at `http://server:8080/`.
-4. Send players to `http://server:8080/get/mygame` to download the downloader.
+4. Send players to `http://server:8080/get/mygame` to download the downloader. A downloader that is still being built
+   shows its progress there, and its download starts by itself when it is ready.
 
 A new build: copy it into the same folder again (or upload it, below). Players get only what changed the next time
 they open the downloader.
@@ -98,6 +99,8 @@ deveupdater upload --server … --app mygame --platform win-arm64 --dir path/to/
 - Uploading, what the builds share (usually most of a game's data) is not sent again: the first build of a system is
   compared with the builds already on the server, and identical files become hard links, taking no extra disk space.
 - A game with an ARM build gets an ARM downloader on its download page. The dashboard shows all builds in one card.
+  An x64 downloader on an ARM PC already installs the ARM build; it also asks the player once whether to switch to the
+  ARM downloader (faster), and remembers the answer.
 - An ARM build uploaded without `--platform` is refused, so that it cannot replace the default build by mistake.
 - Another program or arguments for one system: `"platforms": { "linux-x64": { "launch": "Game.x86_64" } }` in
   `settings.json`.
