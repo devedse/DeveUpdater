@@ -92,6 +92,12 @@ public sealed record UpdateEngineOptions
 
     public string ClientVersion { get; init; } = "1.0.0";
 
+    /// <summary>
+    /// The system to install the app's build for (see <see cref="Platforms"/>): this PC's by default. The server gives
+    /// the build for it, or the closest one that runs on it.
+    /// </summary>
+    public string? Platform { get; init; } = Platforms.Current;
+
     /// <summary>Threads for looking at files and copying blocks (default: all cores).</summary>
     public int Threads { get; init; }
 
@@ -144,7 +150,7 @@ public sealed class UpdateEngine : IDisposable
     {
         _options = options;
         InstallDirectory = Path.GetFullPath(options.InstallDirectory);
-        _server = new ServerClient(options.Server, options.App, options.ClientVersion, options.Handler);
+        _server = new ServerClient(options.Server, options.App, options.ClientVersion, options.Handler, options.Platform);
     }
 
     public string InstallDirectory { get; }
@@ -378,7 +384,7 @@ public sealed class UpdateEngine : IDisposable
             throw new InvalidOperationException("A dry-run plan only shows what would happen; prepare again without dryRun to update.");
         }
 
-        var session = new SessionReporter(_server, plan, _options.ClientVersion);
+        var session = new SessionReporter(_server, plan, _options.ClientVersion, _options.Platform);
         try
         {
             if (!ReferenceEquals(_built, plan))

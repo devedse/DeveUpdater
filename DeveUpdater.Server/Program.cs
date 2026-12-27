@@ -81,21 +81,23 @@ app.Use(async (context, next) =>
 
 var api = app.MapGroup("/api");
 api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
-api.MapGet("/apps", () => catalog.Apps.Select(Dashboard.Info).ToList());
-api.MapGet("/apps/{name}", (string name) => catalog.Find(name) is { } a ? Results.Json(Dashboard.Info(a), DeveUpdaterJson.Default.AppInfo) : Results.NotFound());
+api.MapGet("/apps", () => catalog.Games.Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList());
+// ?platform=win-arm64: the build for that system (see Platforms.TryChoose); without it the default build.
+api.MapGet("/apps/{name}", (string name, string? platform)
+    => Dashboard.InfoFor(catalog, name, platform) is { } info ? Results.Json(info, DeveUpdaterJson.Default.AppInfo) : Results.NotFound());
 
 // A build's index, signature and files. The URL names the build; once another build is live it answers 410 Gone, so
 // a downloader that is half-way starts over (and keeps what it downloaded). Being immutable, they can be cached forever.
 IResult? Build(string name, string fingerprint, HttpContext context, out PublishedBuild? build)
 {
     build = null;
-    if (catalog.Find(name) is not { } found)
+    if (catalog.FindGame(Platforms.SplitSlotKey(name).Game) is not { } game)
     {
         return Results.NotFound();
     }
 
-    build = found.Store.Current;
-    if (build == null || build.Fingerprint != fingerprint)
+    build = game.FindBuild(fingerprint)?.Build;
+    if (build == null)
     {
         return Results.Text("This build is no longer the current one.", statusCode: StatusCodes.Status410Gone);
     }
@@ -157,7 +159,7 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, str
 
 api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, HttpContext context, SessionTracker sessions) =>
 {
-    if (catalog.Find(name) == null)
+    if (catalog.FindGame(name) == null)
     {
         return Results.NotFound();
     }
@@ -174,7 +176,7 @@ api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport
 // Downloaders: the info (for self-update) only answers when the downloader is built; the download waits for the build.
 api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (catalog.Find(name) is not { } a || !downloaders.Available || !downloaders.Rids.Contains(rid))
+    if (catalog.FindGame(name) is not { } a || !downloaders.Available || !downloaders.RidsFor(a).Contains(rid))
     {
         return Results.NotFound();
     }
@@ -188,7 +190,7 @@ api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid,
 
 app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (catalog.Find(name) is not { } a)
+    if (catalog.FindGame(name) is not { } a)
     {
         return Results.NotFound();
     }
@@ -213,10 +215,11 @@ app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext
     }
 });
 
-app.MapGet("/get/{name}", (string name) => catalog.Find(name) is { } a ? Results.Content(Dashboard.GetPage(a, options), "text/html; charset=utf-8") : Results.NotFound());
+app.MapGet("/get/{name}", (string name, DownloaderBuilder downloaders)
+    => catalog.FindGame(name) is { } a ? Results.Content(Dashboard.GetPage(a, downloaders.RidsFor(a)), "text/html; charset=utf-8") : Results.NotFound());
 app.MapGet("/icon/{name}", (string name) =>
 {
-    if (catalog.Find(name) is not { } a)
+    if (catalog.FindGame(name) is not { } a)
     {
         return Results.NotFound();
     }
@@ -272,7 +275,9 @@ admin.MapPost("/apps/{name}/uploads", async (string name, HttpContext context) =
         return Results.Conflict(e.Message);
     }
 });
-admin.MapGet("/apps/{name}/ignore", (string name) => Results.Text(catalog.Find(name)?.Store.Ignore.Text ?? string.Empty, "text/plain; charset=utf-8"));
+// The app's ignore list (the same for all its builds; {name} may be "{app}@{system}").
+admin.MapGet("/apps/{name}/ignore", (string name)
+    => Results.Text(catalog.FindGame(Platforms.SplitSlotKey(name).Game)?.Main.Store.Ignore.Text ?? string.Empty, "text/plain; charset=utf-8"));
 admin.MapPost("/apps/{name}/uploads/preview", async (string name, HttpContext context) =>
 {
     if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
@@ -348,10 +353,10 @@ app.MapGet("/api/dashboard", (SessionTracker sessions, DownloaderBuilder downloa
     => Results.Json(Dashboard.Build(catalog, sessions, downloaders, uploaders, options), ServerJson.Default.DashboardModel));
 // The ignore list (.dupignore), edited in the dashboard; saving applies it to the current build right away.
 app.MapGet("/api/dashboard/{name}/ignore", (string name)
-    => catalog.Find(name) is { } a ? Results.Text(a.Store.Ignore.Text, "text/plain; charset=utf-8") : Results.NotFound());
+    => catalog.FindGame(name) is { } a ? Results.Text(a.Main.Store.Ignore.Text, "text/plain; charset=utf-8") : Results.NotFound());
 app.MapPut("/api/dashboard/{name}/ignore", async (string name, HttpContext context) =>
 {
-    if (catalog.Find(name) is not { } a)
+    if (catalog.FindGame(name) is not { } a)
     {
         return Results.NotFound();
     }
@@ -363,8 +368,8 @@ app.MapPut("/api/dashboard/{name}/ignore", async (string name, HttpContext conte
         return Results.BadRequest("The ignore list is longer than 64 KB.");
     }
 
-    a.Store.SaveIgnore(text);
-    int leftOut = await Task.Run(() => catalog.ApplySettingsNow(a));
+    a.Main.Store.SaveIgnore(text);
+    int leftOut = await Task.Run(() => a.Slots.Sum(slot => Math.Max(0, catalog.ApplySettingsNow(slot))));
     string message = leftOut > 0
         ? $"Saved. {leftOut:N0} files of the current build are ignored now and left out of it (players keep their copies)."
         : "Saved. It applies to the next build; nothing in the current build matches it.";
@@ -406,7 +411,22 @@ namespace DeveUpdater.Server
         int IgnoreRules,
         IReadOnlyList<SessionEntry> Live,
         IReadOnlyList<SessionEntry> Recent,
-        IReadOnlyList<DashboardDownloader> Downloaders);
+        IReadOnlyList<DashboardDownloader> Downloaders,
+        IReadOnlyList<DashboardBuild> Builds);
+
+    /// <summary>One of an app's builds: its default build (Platform null) or one system's.</summary>
+    public sealed record DashboardBuild(
+        string? Platform,
+        string Label,
+        string Activity,
+        string? ActivityText,
+        double? Progress,
+        string? Fingerprint,
+        DateTimeOffset? PublishedAt,
+        long TotalSize,
+        int FileCount,
+        string? Launch,
+        string? Problem);
 
     public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status);
 
@@ -423,15 +443,59 @@ namespace DeveUpdater.Server
     /// <summary>Builds the dashboard data, the player download page and the CSV export.</summary>
     public static class Dashboard
     {
+        /// <summary>
+        /// What <c>api/apps/{name}?platform=…</c> answers: the build for that system (or the closest that runs on it;
+        /// see <see cref="Platforms.TryChoose"/>), or "empty" with the reason when there is none. "{app}@{system}"
+        /// names one build exactly. Null when the app does not exist.
+        /// </summary>
+        public static AppInfo? InfoFor(AppCatalog catalog, string name, string? platform)
+        {
+            if (name.Contains('@'))
+            {
+                return catalog.Find(name) is { } exact ? Info(exact) : null;
+            }
+
+            if (catalog.FindGame(name) is not { } game)
+            {
+                return null;
+            }
+
+            string? wanted = Platforms.TryParse(platform, out var parsed) ? parsed : null;
+            var chosen = game.Choose(wanted);
+            var info = chosen != null ? Info(chosen) : Info(game.Main);
+            if (chosen == null && game.Published.Count > 0)
+            {
+                info = info with
+                {
+                    Status = "empty",
+                    Fingerprint = null,
+                    TotalSize = 0,
+                    FileCount = 0,
+                    PublishedAt = null,
+                    Platform = wanted,
+                    Activity = $"There is no build of {game.DisplayName} for {Platforms.Label(wanted)} yet (there is one for {string.Join(", ", game.Published.Select(s => Platforms.Label(s.Platform)))}).",
+                };
+            }
+
+            // The system's own build is on its way (its first upload): wait for it rather than install another.
+            if (wanted != null && chosen?.Platform != wanted && game.Slots.FirstOrDefault(s => s.Platform == wanted) is { Upload.State: UploadState.Receiving or UploadState.Finishing } coming)
+            {
+                info = info with { NewBuildComing = true, NewBuildProgress = Info(coming).NewBuildProgress };
+            }
+
+            return info;
+        }
+
         public static AppInfo Info(AppState a)
         {
             var current = a.Store.Current;
             return new AppInfo
             {
-                Name = a.Name,
+                Name = a.Game,
                 DisplayName = a.DisplayName,
                 Status = current != null ? "ready" : "empty",
                 Fingerprint = current?.Fingerprint,
+                Platform = a.Platform,
                 TotalSize = current?.Index.TotalSize ?? 0,
                 FileCount = current?.Index.Files.Count ?? 0,
                 PublishedAt = current?.Record.PublishedAt,
@@ -446,49 +510,77 @@ namespace DeveUpdater.Server
         public static Uri ServerUrl(HttpContext context, ServerOptions options)
             => options.PublicBaseUrl ?? new Uri($"{context.Request.Scheme}://{context.Request.Host}{context.Request.PathBase}/");
 
-        public static string RidLabel(string rid) => rid switch
+        public static string RidLabel(string rid) => Platforms.Label(rid);
+
+        private static double? Progress(AppState a)
+            => a.Activity is AppActivity.Publishing or AppActivity.Uploading && a.PublishTotal > 0 ? Math.Clamp((double)a.PublishDone / a.PublishTotal, 0, 1) : null;
+
+        /// <summary>
+        /// One card per app. With builds for several systems, the top line shows the one that is busy (named), and
+        /// <see cref="DashboardApp.Builds"/> lists them all.
+        /// </summary>
+        private static DashboardApp Card(GameView game, SessionTracker sessions, DownloaderBuilder downloaders)
         {
-            "win-x64" => "Windows",
-            "win-arm64" => "Windows (ARM)",
-            "linux-x64" => "Linux",
-            "linux-arm64" => "Linux (ARM)",
-            "osx-arm64" => "macOS",
-            _ => rid,
-        };
+            var shown = game.Slots.Where(s => s.Store.Current != null || s.Activity != AppActivity.Idle).ToList();
+            if (shown.Count == 0)
+            {
+                shown.Add(game.Main);
+            }
+
+            bool several = shown.Count > 1 || shown[0].Platform != null;
+            string Named(AppState s, string text) => several ? $"{Platforms.Label(s.Platform)}: {text}" : text;
+            var display = shown.FirstOrDefault(s => s.Store.Current != null) ?? shown[0];
+            var busy = shown.FirstOrDefault(s => s.Activity != AppActivity.Idle) ?? display;
+            var problem = shown.FirstOrDefault(s => s.Problem != null);
+            var current = display.Store.Current;
+            return new DashboardApp(
+                game.Name,
+                game.DisplayName,
+                busy.Activity.ToString(),
+                busy.ActivityText is { } text ? Named(busy, text) : null,
+                problem?.Problem is { } p ? Named(problem, p) : null,
+                Progress(busy),
+                current?.Fingerprint,
+                current?.Record.PublishedAt,
+                current?.Index.TotalSize ?? 0,
+                current?.Index.Files.Count ?? 0,
+                current?.Index.Launch,
+                Icons.For(game).Source,
+                sessions.ServedToday(game.Name),
+                game.Main.Store.Ignore.Count,
+                sessions.Active(game.Name),
+                sessions.Recent(game.Name, 25),
+                downloaders.RidsFor(game).Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{game.Name}/{r}", downloaders.Status(game.Name, r))).ToList(),
+                shown.Select(s => new DashboardBuild(
+                    s.Platform,
+                    Platforms.Label(s.Platform),
+                    s.Activity.ToString(),
+                    s.ActivityText,
+                    Progress(s),
+                    s.Store.Current?.Fingerprint,
+                    s.Store.Current?.Record.PublishedAt,
+                    s.Store.Current?.Index.TotalSize ?? 0,
+                    s.Store.Current?.Index.Files.Count ?? 0,
+                    s.Store.Current?.Index.Launch,
+                    s.Problem)).ToList());
+        }
 
         public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, ServerOptions options) => new(
             DownloaderBuilder.Version,
             options.DataDirectory,
             options.Settle.TotalSeconds,
             downloaders.Available,
-            catalog.Apps.Select(a => new DashboardApp(
-                a.Name,
-                a.DisplayName,
-                a.Activity.ToString(),
-                a.ActivityText,
-                a.Problem,
-                a.Activity is AppActivity.Publishing or AppActivity.Uploading && a.PublishTotal > 0 ? Math.Clamp((double)a.PublishDone / a.PublishTotal, 0, 1) : null,
-                a.Store.Current?.Fingerprint,
-                a.Store.Current?.Record.PublishedAt,
-                a.Store.Current?.Index.TotalSize ?? 0,
-                a.Store.Current?.Index.Files.Count ?? 0,
-                a.Store.Current?.Index.Launch,
-                Icons.For(a).Source,
-                sessions.ServedToday(a.Name),
-                a.Store.Ignore.Count,
-                sessions.Active(a.Name),
-                sessions.Recent(a.Name, 25),
-                downloaders.Rids.Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{a.Name}/{r}", downloaders.Status(a.Name, r))).ToList())).ToList(),
+            catalog.Games.Select(g => Card(g, sessions, downloaders)).ToList(),
             options.AdminPassword != null,
             uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList());
 
         public static string Csv(IEnumerable<SessionEntry> entries)
         {
-            var csv = new StringBuilder("started,ended,state,from,to,build_bytes,bytes_to_download,bytes_downloaded,blocks_total,blocks_local,blocks_downloaded,files_changed,duration_s,client_version,player_ip,direct_ip,forwarded_for,message\n");
+            var csv = new StringBuilder("started,ended,state,from,to,build_bytes,bytes_to_download,bytes_downloaded,blocks_total,blocks_local,blocks_downloaded,files_changed,duration_s,client_version,player_ip,direct_ip,forwarded_for,message,platform\n");
             foreach (var e in entries)
             {
                 var r = e.Report;
-                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},{e.Addresses?.Player},{e.Addresses?.Direct},\"{e.Addresses?.ForwardedFor}\",\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\"\n");
+                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},{e.Addresses?.Player},{e.Addresses?.Direct},\"{e.Addresses?.ForwardedFor}\",\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\",{r.Platform}\n");
             }
 
             return csv.ToString();
@@ -516,7 +608,7 @@ namespace DeveUpdater.Server
                     <script type="application/json" id="uploaders">{JsonSerializer.Serialize(files, ServerJson.Default.ListDashboardUploader)}</script>
                     {curl}
                     """;
-            var names = catalog.Apps.Select(a => $"<code class=\"i\">{Html(a.Name)}</code>").ToList();
+            var names = catalog.Games.Select(a => $"<code class=\"i\">{Html(a.Name)}</code>").ToList();
             return UploaderTemplate
                 .Replace("{{downloads}}", downloads, StringComparison.Ordinal)
                 .Replace("{{games}}", names.Count == 0 ? "" : ": " + string.Join(", ", names), StringComparison.Ordinal)
@@ -527,10 +619,10 @@ namespace DeveUpdater.Server
         private static readonly string UploaderTemplate = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.uploader.html"));
 
         /// <summary>A small public page with the app's icon and its downloader per system: the link you give players.</summary>
-        public static string GetPage(AppState a, ServerOptions options)
+        public static string GetPage(GameView a, IReadOnlyList<string> rids)
         {
             string name = System.Net.WebUtility.HtmlEncode(a.DisplayName);
-            var buttons = string.Concat(options.DownloaderRids.Select(r =>
+            var buttons = string.Concat(rids.Select(r =>
                 $"<a class=\"btn\" data-rid=\"{r}\" href=\"../download/{Uri.EscapeDataString(a.Name)}/{r}\" title=\"Download the {System.Net.WebUtility.HtmlEncode(name)} downloader for {RidLabel(r)}. Run it to install the game and keep it up to date.\">Download for {RidLabel(r)}</a>"));
             return $$"""
                 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -607,20 +699,25 @@ namespace DeveUpdater.Server
                 return;
             }
 
-            var pending = System.Threading.Channels.Channel.CreateUnbounded<AppState>();
-            publisher.Published += a => pending.Writer.TryWrite(a);
-            uploads.Published += a => pending.Writer.TryWrite(a);
+            var pending = System.Threading.Channels.Channel.CreateUnbounded<string>();
+            publisher.Published += a => pending.Writer.TryWrite(a.Game);
+            uploads.Published += a => pending.Writer.TryWrite(a.Game);
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
-                foreach (var a in catalog.Apps.Where(a => a.Store.Current != null))
+                foreach (var g in catalog.Games.Where(g => g.Published.Count > 0))
                 {
-                    pending.Writer.TryWrite(a);
+                    pending.Writer.TryWrite(g.Name);
                 }
 
-                await foreach (var a in pending.Reader.ReadAllAsync(stoppingToken))
+                await foreach (var name in pending.Reader.ReadAllAsync(stoppingToken))
                 {
-                    foreach (var rid in downloaders.Rids)
+                    if (catalog.FindGame(name) is not { } a)
+                    {
+                        continue;
+                    }
+
+                    foreach (var rid in downloaders.RidsFor(a))
                     {
                         try
                         {

@@ -200,6 +200,8 @@ public sealed class IndexTests
         Assert.AreEqual("Game/Binaries/Win64/Game-Win64-Shipping.exe", LaunchDetector.Choose([F("A.exe"), F("Game/Binaries/Win64/Game-Win64-Shipping.exe")], "\\Game\\Binaries\\Win64\\Game-Win64-Shipping.exe", out _));
         Assert.AreEqual("A.exe", LaunchDetector.Choose([F("A.exe")], "missing.exe", out var p4), "falls back to the guess");
         StringAssert.Contains(p4, "not part of the build");
+        Assert.AreEqual("Game.x86_64", LaunchDetector.Choose([F("Game.x86_64", true), F("UnityPlayer.so", true), F("libfmod.so.13", true), F("Game_Data/data.unity3d")], null, out var p5), "a Unity Linux build: the libraries are not programs");
+        Assert.IsNull(p5);
     }
 
     [TestMethod]

@@ -20,15 +20,20 @@ public static class Program
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
         {
             Console.WriteLine("""
-                deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64]
-                deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files]
+                deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64] [--platform SYSTEM]
+                deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files] [--platform SYSTEM]
                 deveupdater play    --dir FOLDER
-                deveupdater upload  --server URL --app NAME [--dir BUILD] [--password PASSWORD] [--no-compression]
+                deveupdater upload  --server URL --app NAME [--dir BUILD] [--password PASSWORD] [--platform SYSTEM] [--no-compression]
                 deveupdater verify  --dir FOLDER
 
                 --dry-run (update, upload)   only say what would happen, per file; change nothing
                                              (exit code 3 when something would change)
                 --all                        with --dry-run: also list the unchanged files
+                --platform SYSTEM            upload: the system this is the build of, when the app has a build per
+                                             system: win-x64, win-arm64, linux-x64 or linux-arm64 (also "windows",
+                                             "linux-arm64", …). Without it: the app's default build, for every system
+                                             that has no build of its own. A PC gets the build for its system.
+                                             check, update: install the build for another system than this PC's ({Platforms.Current})
 
                 check    says whether FOLDER has the server's current build (exit code 3 when not)
                 update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -39,7 +44,7 @@ public static class Program
                 upload   makes BUILD (default: the current folder) the server's new build of NAME, sending only
                          what the server does not have yet; the password is the server's ADMIN_PASSWORD (or set
                          DEVEUPDATER_PASSWORD). deveupdater itself and .deveupdater folders are left out.
-                """);
+                """.Replace("{Platforms.Current}", Platforms.Current, StringComparison.Ordinal));
             return args.Length == 0 ? 2 : 0;
         }
 
@@ -79,9 +84,17 @@ public static class Program
             }
 
             var serverUri = new Uri(server.EndsWith('/') ? server : server + "/");
+            string? platform = Platforms.Current;
+            if (Arg("--platform") is { } typed && !Platforms.TryParse(typed, out platform))
+            {
+                Console.Error.WriteLine($"'{typed}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64 (or default).");
+                return 2;
+            }
+
             if (args[0] == "upload")
             {
-                return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"), dryRun, all);
+                return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"), dryRun, all,
+                    args.Contains("--platform") ? platform : null, args.Contains("--platform"));
             }
 
             byte[] key;
@@ -95,7 +108,7 @@ public static class Program
                 key = Convert.FromBase64String((await http.GetStringAsync("api/key")).Trim());
             }
 
-            using var engine = new UpdateEngine(new UpdateEngineOptions { Server = serverUri, App = app, PublicKey = key, InstallDirectory = dir, ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0" });
+            using var engine = new UpdateEngine(new UpdateEngineOptions { Server = serverUri, App = app, PublicKey = key, InstallDirectory = dir, Platform = platform, ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0" });
             switch (args[0])
             {
                 case "check":
@@ -227,7 +240,7 @@ public static class Program
         return result.Problems.Count == 0 && containers.Count == 0 ? 0 : 3;
     }
 
-    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all)
+    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool platformGiven)
     {
         if (string.IsNullOrEmpty(password))
         {
@@ -247,8 +260,17 @@ public static class Program
             e.Cancel = true;
             cancel.Cancel();
         };
-        using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Password = password, Folder = folder, Compress = compress });
-        Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {app}.");
+        // An ARM build uploaded as the default build would go to every PC without a build of its own (x64 ones too).
+        if (!platformGiven && ProgramOf(folder) is { } program && Platforms.OfProgram(program) is { } detected && detected.EndsWith("-arm64", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"{Path.GetFileName(program)} is a {Platforms.Label(detected)} program. Add --platform {detected} to upload it as the {Platforms.Label(detected)} build of {app}"
+                + " (or --platform default to make it the default build, for every system without a build of its own).");
+            return 2;
+        }
+
+        using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Platform = platform, Password = password, Folder = folder, Compress = compress });
+        string what = platform == null ? app : $"the {Platforms.Label(platform)} build of {app}";
+        Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}.");
         foreach (var path in uploader.LeftOut)
         {
             Console.WriteLine($"  left out: {path}");
@@ -258,7 +280,9 @@ public static class Program
         {
             var preview = await uploader.PreviewAsync(new UploadConsoleProgress(), cancel.Token);
             Console.WriteLine();
-            Console.WriteLine(preview.AppExists ? $"Compared with the server's current build of {app} ({preview.CurrentFingerprint?[..8]}):" : $"{app} has no build on the server yet; the upload would create it:");
+            Console.WriteLine(preview.AppExists ? $"Compared with the server's current build of {what} ({preview.CurrentFingerprint?[..8]}):"
+                : preview.ComparedWith is { } other ? $"{what} is not on the server yet; the upload would create it, compared with the {other} build (what they share is not sent):"
+                : $"{what} is not on the server yet; the upload would create it:");
             PrintDifferences(preview.Files, all, "send");
             Console.WriteLine($"  Downloaders would start: {preview.Launch ?? "(unknown) " + preview.LaunchProblem}");
             Console.WriteLine(preview.Identical
@@ -278,6 +302,20 @@ public static class Program
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
         Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
         return 0;
+    }
+
+    /// <summary>The program at the top of a build: the only .exe, else the only Linux program (not a library); null otherwise.</summary>
+    private static string? ProgramOf(string folder)
+    {
+        var top = Directory.EnumerateFiles(folder).Where(f => Path.GetFileName(f) != Path.GetFileName(Environment.ProcessPath)).ToList();
+        var exes = top.Where(f => f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exes.Count == 1)
+        {
+            return exes[0];
+        }
+
+        var elf = top.Where(f => exes.Count == 0 && !f.Contains(".so", StringComparison.Ordinal) && Platforms.OfProgram(f)?.StartsWith("linux", StringComparison.Ordinal) == true).ToList();
+        return elf.Count == 1 ? elf[0] : null;
     }
 
     /// <summary>Like <see cref="ConsoleProgress"/>, for uploads.</summary>

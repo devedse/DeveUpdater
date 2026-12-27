@@ -39,7 +39,10 @@ public sealed class UploadSession
     /// <summary>apps/{app}/uploads/{id}: the new and changed files while they are put together (in files/).</summary>
     public string Directory { get; }
 
-    /// <summary>The build that was current when the upload started (blocks are taken from it; unchanged files are linked to it).</summary>
+    /// <summary>
+    /// The build the upload is compared with (blocks are taken from it; unchanged files are linked to it): the current
+    /// build of the same system when the upload started, else another system's (see <see cref="GameView.BaseFor"/>).
+    /// </summary>
     public PublishedBuild? Base { get; }
 
     internal StagedFiles Staged { get; }
@@ -231,7 +234,7 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
                 SetAside(existing);
             }
 
-            var baseBuild = app.Store.Current;
+            var baseBuild = app.Store.Current ?? catalog.FindGame(app.Game)?.BaseFor(app.Platform);
             var plan = PlanAgainst(app, baseBuild, index, indexBytes);
             string id = Guid.NewGuid().ToString("N")[..12];
             string directory = Path.Combine(app.Store.Directory, "uploads", id);
@@ -256,28 +259,33 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     /// <exception cref="ArgumentException">The app name is not valid.</exception>
     public UploadPreview Preview(string appName, byte[] indexBytes)
     {
-        if (!AppCatalog.IsValidName(appName))
+        if (!AppCatalog.IsValidSlotKey(appName))
         {
             throw new ArgumentException($"'{appName}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64).", nameof(appName));
         }
 
         var index = BuildIndex.Parse(indexBytes);
         var app = catalog.Find(appName);
+        var (gameName, platform) = Platforms.SplitSlotKey(appName);
+        var game = catalog.FindGame(gameName);
         List<IndexedFile> ignored;
-        (index, indexBytes, ignored) = WithoutIgnored(app, index, indexBytes);
-        var baseBuild = app?.Store.Current;
+        (index, indexBytes, ignored) = WithoutIgnored(app ?? game?.Main, index, indexBytes);
+        var own = app?.Store.Current;
+        var baseBuild = own ?? game?.BaseFor(platform);
         var plan = PlanAgainst(app, baseBuild, index, indexBytes);
-        var before = baseBuild?.Index;
+        var before = own?.Index;
         var deleted = before == null ? [] : before.Files.Where(f => index.Find(f.Path) == null).Select(f => (f.Path, f.Size)).ToList();
-        var settings = app == null ? new AppSettings() : AppSettings.Load(app.Store.SettingsPath, out _);
-        string? launch = LaunchDetector.Choose(index.Files, settings.Launch, out var problem);
-        var final = index.WithLaunch(launch, settings.Arguments ?? string.Empty);
+        var settings = (app ?? game?.Main) is { } settingsOf ? AppSettings.Load(settingsOf.Store.SettingsPath, out _) : new AppSettings();
+        var (configured, arguments) = settings.For(platform);
+        string? launch = LaunchDetector.Choose(index.Files, configured, out var problem);
+        var final = index.WithLaunch(launch, arguments ?? string.Empty);
         return new UploadPreview
         {
             App = appName,
-            AppExists = baseBuild != null,
-            CurrentFingerprint = baseBuild?.Fingerprint,
-            Identical = baseBuild?.Fingerprint == final.Fingerprint,
+            AppExists = own != null,
+            CurrentFingerprint = own?.Fingerprint,
+            ComparedWith = own == null && baseBuild != null ? Platforms.Label(game!.Published.First(s => s.Store.Current == baseBuild).Platform) : null,
+            Identical = own?.Fingerprint == final.Fingerprint,
             BuildBytes = index.TotalSize,
             NeededBytes = plan.DownloadBytes,
             ReusedBytes = index.TotalSize - plan.DownloadBytes,
@@ -565,10 +573,11 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     private static void Describe(UploadSession session)
     {
         long needed = session.NeededBytes, received = session.ReceivedBytes, reused = session.Index.TotalSize - needed;
+        string from = session.Base == null || ReferenceEquals(session.Base, session.App.Store.Current) ? "the current build" : "the builds already on the server";
         session.App.ActivityText = session.State == UploadState.Finishing
-            ? $"Putting the uploaded build together ({Format.Bytes(reused)} taken from the current build). Downloaders wait for it."
+            ? $"Putting the uploaded build together ({Format.Bytes(reused)} taken from {from}). Downloaders wait for it."
             : $"Receiving a new build by upload: {Format.Bytes(received)} of {Format.Bytes(needed)}" + (needed > 0 ? $" ({100.0 * received / needed:0}%)" : string.Empty)
-              + $"; {Format.Bytes(reused)} is taken from the current build. Downloaders wait for it.";
+              + $"; {Format.Bytes(reused)} is taken from {from}. Downloaders wait for it.";
     }
 
     private static void DeleteQuietly(string directory)

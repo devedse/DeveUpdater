@@ -38,6 +38,12 @@ public sealed record UploadOptions
 
     public required string App { get; init; }
 
+    /// <summary>
+    /// The system this is the build of (see <see cref="Platforms"/>: win-x64, win-arm64, linux-x64, linux-arm64); null
+    /// for the app's default build, which every system without a build of its own gets.
+    /// </summary>
+    public string? Platform { get; init; }
+
     /// <summary>The server's ADMIN_PASSWORD.</summary>
     public required string Password { get; init; }
 
@@ -89,7 +95,10 @@ public sealed class BuildUploader : IDisposable
     /// <summary>How long to wait between questions while the server finishes (tests make it short).</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
-    private string AppPath => $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/uploads";
+    /// <summary>The build's name on the server: the app, or "{app}@{system}" (see <see cref="Platforms.SlotKey"/>).</summary>
+    private string Slot => Platforms.SlotKey(_options.App, _options.Platform);
+
+    private string AppPath => $"api/admin/apps/{Uri.EscapeDataString(Slot)}/uploads";
 
     /// <summary>
     /// The files in the folder that are not uploaded: the uploader itself (when it is in the folder) and the
@@ -125,6 +134,11 @@ public sealed class BuildUploader : IDisposable
         if (!AppCatalog.IsValidName(_options.App))
         {
             throw new UpdateException($"'{_options.App}' is not a valid app name: use letters, digits, '.', '-' and '_'.");
+        }
+
+        if (_options.Platform != null && !Platforms.IsValid(_options.Platform))
+        {
+            throw new UpdateException($"'{_options.Platform}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64.");
         }
 
         // 1. Hash the build.

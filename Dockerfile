@@ -37,9 +37,10 @@ COPY Assets/ Assets/
 COPY DeveUpdater.Core/ DeveUpdater.Core/
 COPY DeveUpdater.Client/ DeveUpdater.Client/
 # Restore the packages for every system the server makes downloaders for (runtime, ReadyToRun compiler, trimmer,
-# Avalonia), so that building one later needs no internet. Only a restore: compiling here would take very long under
-# emulation in the arm64 build. The NuGet download cache is not needed afterwards.
-RUN for rid in win-x64 linux-x64; do \
+# Avalonia), so that building one later needs no internet: Windows and Linux, and their ARM versions (offered as
+# soon as a game has an ARM build). Only a restore: compiling here would take very long under emulation in the arm64
+# build. The NuGet download cache is not needed afterwards.
+RUN for rid in win-x64 win-arm64 linux-x64 linux-arm64; do \
       dotnet restore DeveUpdater.Client/DeveUpdater.Client.csproj -r $rid \
         -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true || exit 1; \
     done && dotnet nuget locals http-cache --clear && rm -rf /tmp/NuGetScratch*

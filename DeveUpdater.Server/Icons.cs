@@ -15,6 +15,24 @@ public static class Icons
     public static byte[] Default { get; } = ReadResource("Default.icon.ico");
 
     /// <summary>The icon for <paramref name="app"/> as an .ico file, and where it came from ("icon.ico", "Game.exe", "default").</summary>
+    /// <summary>
+    /// The icon of a game: icon.ico in apps/{app}/, else the icon of the program of its builds (the default build's
+    /// first, then the systems' in order), else the default.
+    /// </summary>
+    public static (byte[] Ico, string Source) For(GameView game)
+    {
+        foreach (var slot in game.Slots)
+        {
+            if (For(slot) is { Source: not "default" } found)
+            {
+                return found;
+            }
+        }
+
+        return (Default, "default");
+    }
+
+    /// <summary>The icon of one build: icon.ico in apps/{app}/, else its program's, else the default.</summary>
     public static (byte[] Ico, string Source) For(AppState app)
     {
         if (File.Exists(app.Store.IconPath))

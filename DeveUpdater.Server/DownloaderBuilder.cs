@@ -41,21 +41,29 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
 
     public IReadOnlyList<string> Rids => options.DownloaderRids;
 
+    /// <summary>
+    /// The systems to offer <paramref name="game"/>'s downloader for: DOWNLOADER_RIDS, plus every system the game has a
+    /// build of its own for (a game with a Windows ARM build gets a Windows ARM downloader).
+    /// </summary>
+    public IReadOnlyList<string> RidsFor(GameView game)
+        => Rids.Union(game.Published.Select(s => s.Platform).OfType<string>().Where(Platforms.Known.Contains).OrderBy(Platforms.Order)).ToList();
+
     /// <summary>"ready", "building", "failed: …" or "not built yet", for the dashboard.</summary>
     public string Status(string app, string rid) => !Available ? "not available on this server" : _status.GetValueOrDefault((app, rid), "not built yet");
 
     /// <summary>The downloader of <paramref name="app"/> for <paramref name="rid"/>, built first when needed.</summary>
     /// <param name="serverUrl">The address built into it.</param>
-    public Task<BuiltDownloader> GetAsync(AppState app, string rid, Uri serverUrl, CancellationToken token)
+    public Task<BuiltDownloader> GetAsync(GameView app, string rid, Uri serverUrl, CancellationToken token)
     {
         if (!Available)
         {
             throw new InvalidOperationException("This server has no downloader source (DOWNLOADER_PROJECT), so it cannot build downloaders.");
         }
 
-        if (!Rids.Contains(rid))
+        var rids = RidsFor(app);
+        if (!rids.Contains(rid))
         {
-            throw new ArgumentException($"There is no downloader for {rid}; this server builds {string.Join(", ", Rids)}.", nameof(rid));
+            throw new ArgumentException($"There is no downloader for {rid}; this server builds {string.Join(", ", rids)}.", nameof(rid));
         }
 
         var (ico, _) = Icons.For(app);
@@ -119,7 +127,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         }
     }
 
-    private async Task<BuiltDownloader> BuildAsync(AppState app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
+    private async Task<BuiltDownloader> BuildAsync(GameView app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
     {
         _status[(app.Name, rid)] = "waiting for another build";
         await _one.WaitAsync(token);

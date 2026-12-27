@@ -18,6 +18,16 @@ public sealed record AppSettings
     /// <summary>Command-line arguments for the program.</summary>
     public string? Arguments { get; init; }
 
+    /// <summary>
+    /// Other settings for the builds of one system (see <see cref="Core.Platforms"/>):
+    /// <c>"platforms": { "linux-x64": { "launch": "Game.x86_64" } }</c>. What is not set there comes from above.
+    /// </summary>
+    public Dictionary<string, AppSettings>? Platforms { get; init; }
+
+    /// <summary>The program and arguments for the build of <paramref name="platform"/> (null: the default build).</summary>
+    public (string? Launch, string? Arguments) For(string? platform)
+        => platform != null && Platforms?.GetValueOrDefault(platform) is { } own ? (own.Launch ?? Launch, own.Arguments ?? Arguments) : (Launch, Arguments);
+
     /// <summary>Reads <paramref name="path"/>; defaults when it does not exist. Unreadable JSON is reported in <paramref name="problem"/>.</summary>
     public static AppSettings Load(string path, out string? problem)
     {
@@ -102,8 +112,8 @@ public enum PublishOutcome
 }
 
 /// <summary>
-/// The server's files for one app: the current build (copied from incoming/{app} and hashed), its index and
-/// signature, and the optional settings.
+/// The server's files for one build of an app (its default build, or the build of one system): the current build
+/// (copied from incoming/{app} and hashed), its index and signature, and the app's optional settings.
 /// </summary>
 /// <remarks>
 /// <code>
@@ -113,6 +123,7 @@ public enum PublishOutcome
 ///   builds/{date-time-fingerprint}/
 ///     files/…                      the build, exactly as it was in incoming/{app}
 ///     index.bin, index.sig         the file list with block hashes, and its signature
+///   platforms/{system}/            the build of one system (see Platforms), if any: current.json, builds/, uploads/
 /// </code>
 /// <para>Publishing copies incoming/{app} into a new folder while hashing it, so your folder is only read and players
 /// keep downloading the current build meanwhile. Only when the copy is complete and the folder did not change during it
@@ -123,24 +134,38 @@ public sealed class AppBuildStore
     private readonly object _lock = new();
     private PublishedBuild? _current;
 
-    public AppBuildStore(string name, string appDirectory)
+    /// <param name="appDirectory">apps/{app}, or apps/{app}/platforms/{system} for the build of one system.</param>
+    /// <param name="settingsDirectory">Where the app's settings, icon and ignore list are (default: <paramref name="appDirectory"/>).</param>
+    /// <param name="platform">The system this is the build of; null for the default build.</param>
+    public AppBuildStore(string name, string appDirectory, string? settingsDirectory = null, string? platform = null)
     {
         Name = name;
         Directory = appDirectory;
+        SettingsDirectory = settingsDirectory ?? appDirectory;
+        Platform = platform;
         Load();
     }
 
     public string Name { get; }
 
-    /// <summary>apps/{app}.</summary>
+    /// <summary>apps/{app}, or apps/{app}/platforms/{system}.</summary>
     public string Directory { get; }
 
-    public string SettingsPath => Path.Combine(Directory, "settings.json");
+    /// <summary>apps/{app}: the settings, icon and ignore list, the same for every system's build.</summary>
+    public string SettingsDirectory { get; }
 
-    public string IconPath => Path.Combine(Directory, "icon.ico");
+    /// <summary>The system this is the build of; null for the default build.</summary>
+    public string? Platform { get; }
+
+    public string SettingsPath => Path.Combine(SettingsDirectory, "settings.json");
+
+    public string IconPath => Path.Combine(SettingsDirectory, "icon.ico");
 
     /// <summary>apps/{app}/.dupignore: the files that are not part of the build (see <see cref="IgnoreList"/>).</summary>
-    public string IgnorePath => Path.Combine(Directory, ".dupignore");
+    public string IgnorePath => Path.Combine(SettingsDirectory, ".dupignore");
+
+    /// <summary>The program and arguments from settings.json for this build.</summary>
+    public (string? Launch, string? Arguments) LaunchSettings => AppSettings.Load(SettingsPath, out _).For(Platform);
 
     /// <summary>The app's ignore list (empty without a .dupignore).</summary>
     public IgnoreList Ignore => IgnoreList.Load(IgnorePath);
@@ -148,7 +173,7 @@ public sealed class AppBuildStore
     /// <summary>Saves the ignore list (an empty text removes the file).</summary>
     public void SaveIgnore(string text)
     {
-        System.IO.Directory.CreateDirectory(Directory);
+        System.IO.Directory.CreateDirectory(SettingsDirectory);
         if (string.IsNullOrWhiteSpace(text))
         {
             File.Delete(IgnorePath);
@@ -253,8 +278,8 @@ public sealed class AppBuildStore
     /// <param name="ignoreText">The ignore list <paramref name="sourceHash"/> was taken with.</param>
     public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash, string? ignoreText = null)
     {
-        var settings = AppSettings.Load(SettingsPath, out _);
-        var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, settings.Launch, out _), settings.Arguments ?? string.Empty);
+        var (launch, arguments) = LaunchSettings;
+        var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, launch, out _), arguments ?? string.Empty);
         string fingerprint = index.Fingerprint;
         var current = Current;
         if (current?.Fingerprint == fingerprint)
@@ -328,11 +353,11 @@ public sealed class AppBuildStore
             return -1;
         }
 
-        var settings = AppSettings.Load(SettingsPath, out _);
+        var (configured, configuredArguments) = LaunchSettings;
         var ignore = Ignore;
         var files = current.Index.Files.Where(f => !ignore.IsIgnored(f.Path)).ToList();
-        string? launch = LaunchDetector.Choose(files, settings.Launch, out _);
-        string arguments = settings.Arguments ?? string.Empty;
+        string? launch = LaunchDetector.Choose(files, configured, out _);
+        string arguments = configuredArguments ?? string.Empty;
         if (launch == current.Index.Launch && arguments == current.Index.Arguments && files.Count == current.Index.Files.Count)
         {
             return -1;
@@ -384,8 +409,9 @@ public static class LaunchDetector
 {
     /// <summary>
     /// The configured program when it is part of the build; otherwise the only .exe at the top of the build (an Unreal
-    /// build has exactly one: MyGame.exe); otherwise the only executable file at the top (MyGame.sh on Linux). Null when
-    /// it cannot tell, with the reason in <paramref name="problem"/>.
+    /// build has exactly one: MyGame.exe); otherwise the only executable file at the top that is not a library
+    /// (MyGame.sh, or Unity's MyGame.x86_64 next to UnityPlayer.so). Null when it cannot tell, with the reason in
+    /// <paramref name="problem"/>.
     /// </summary>
     public static string? Choose(IReadOnlyList<IndexedFile> files, string? configured, out string? problem)
     {
@@ -408,9 +434,10 @@ public static class LaunchDetector
             return exes[0].Path;
         }
 
-        if (exes.Count == 0 && top.Count(f => f.Executable) == 1)
+        var programs = top.Where(f => f.Executable && !IsLibrary(f.Path)).ToList();
+        if (exes.Count == 0 && programs.Count == 1)
         {
-            return top.Single(f => f.Executable).Path;
+            return programs[0].Path;
         }
 
         problem ??= exes.Count > 1
@@ -418,4 +445,9 @@ public static class LaunchDetector
             : "There is no program at the top of the build. Put \"launch\": \"<path>\" in settings.json to choose one.";
         return null;
     }
+
+    /// <summary>A shared library (libGame.so, libfoo.so.1, .dylib, .dll): executable, but not something to start.</summary>
+    private static bool IsLibrary(string path)
+        => path.EndsWith(".so", StringComparison.OrdinalIgnoreCase) || path.Contains(".so.", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
 }

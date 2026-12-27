@@ -28,7 +28,7 @@ public sealed class BuildChangedException() : UpdateException("A newer build was
 /// </summary>
 /// <remarks>
 /// <code>
-/// GET  api/apps/{app}                                 → AppInfo (JSON)
+/// GET  api/apps/{app}?platform={system}               → AppInfo (JSON) of the build for that system
 /// GET  api/apps/{app}/builds/{fingerprint}/index      → the build index;   …/index.sig → its signature
 /// GET  api/apps/{app}/builds/{fingerprint}/files/{path}   with "Range: bytes=a-b"
 /// POST api/apps/{app}/sessions/{id}                   ← SessionReport (JSON)
@@ -40,11 +40,14 @@ public sealed class ServerClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _app;
+    private readonly string? _platform;
 
-    public ServerClient(Uri server, string app, string clientVersion, HttpMessageHandler? handler = null)
+    /// <param name="platform">The system to get the app's build for (see <see cref="Platforms"/>); null: the server's choice.</param>
+    public ServerClient(Uri server, string app, string clientVersion, HttpMessageHandler? handler = null, string? platform = null)
     {
         BaseAddress = server.AbsoluteUri.EndsWith('/') ? server : new Uri(server.AbsoluteUri + "/");
         _app = app;
+        _platform = platform;
         _http = handler == null ? new HttpClient(new SocketsHttpHandler { MaxConnectionsPerServer = 16, AutomaticDecompression = DecompressionMethods.None }) : new HttpClient(handler, disposeHandler: false);
         _http.Timeout = Timeout.InfiniteTimeSpan; // per request below; downloads have a stall timeout instead
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeveUpdater", clientVersion));
@@ -62,7 +65,8 @@ public sealed class ServerClient : IDisposable
 
     public async Task<AppInfo> GetAppAsync(CancellationToken token)
     {
-        using var response = await SendAsync(HttpMethod.Get, AppPath, null, token).ConfigureAwait(false);
+        string path = _platform == null ? AppPath : $"{AppPath}?platform={Uri.EscapeDataString(_platform)}";
+        using var response = await SendAsync(HttpMethod.Get, path, null, token).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new UpdateException($"The server does not know the app \"{_app}\".");

@@ -7,7 +7,7 @@ namespace DeveUpdater.Core.Client;
 /// downloaded): a report when the step changes, at most one every two seconds while downloading, and one at the end.
 /// A report that fails is simply dropped.
 /// </summary>
-internal sealed class SessionReporter(ServerClient server, UpdatePlan plan, string clientVersion)
+internal sealed class SessionReporter(ServerClient server, UpdatePlan plan, string clientVersion, string? platform = null)
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(2);
     private readonly string _id = Guid.NewGuid().ToString("N");
@@ -61,6 +61,7 @@ internal sealed class SessionReporter(ServerClient server, UpdatePlan plan, stri
     private SessionReport Report(string? message) => new()
     {
         ClientVersion = clientVersion,
+        Platform = platform,
         FromFingerprint = plan.FromFingerprint,
         ToFingerprint = plan.Fingerprint,
         State = _state,

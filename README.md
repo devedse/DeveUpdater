@@ -48,6 +48,9 @@ docker compose up -d
 A new build: copy it into the same folder again (or upload it, below). Players get only what changed the next time
 they open the downloader.
 
+To remove a game, delete `data/apps/mygame/` (and `data/incoming/mygame/`, if it is there); it disappears from the
+dashboard within seconds. Deleting only the incoming folder keeps the game: the server has its own copy of the build.
+
 ## Upload a build (instead of copying)
 
 From your build machine, with `deveupdater`: one program, for Windows and Linux (x64 and ARM). The page
@@ -79,6 +82,25 @@ can live in the build folder.
 
 It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).
+
+## A build per system
+
+A game can have its own build for Windows, Windows on ARM, Linux and Linux on ARM, next to its default build:
+
+```bash
+deveupdater upload --server … --app mygame --platform win-arm64 --dir path/to/arm-build
+```
+
+- Systems: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`. Copying works too: `incoming/mygame@win-arm64/`.
+- Every PC gets the build for its system. Without one of its own, Windows on ARM gets the `win-x64` build (it runs
+  there); every other system gets the default build (uploaded without `--platform`, or copied into `incoming/mygame/`).
+  A PC never gets a build for a processor it cannot run.
+- Uploading, what the builds share (usually most of a game's data) is not sent again: the first build of a system is
+  compared with the builds already on the server, and identical files become hard links, taking no extra disk space.
+- A game with an ARM build gets an ARM downloader on its download page. The dashboard shows all builds in one card.
+- An ARM build uploaded without `--platform` is refused, so that it cannot replace the default build by mistake.
+- Another program or arguments for one system: `"platforms": { "linux-x64": { "launch": "Game.x86_64" } }` in
+  `settings.json`.
 
 ## Ignoring files (.dupignore)
 

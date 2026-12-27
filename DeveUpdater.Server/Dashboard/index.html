@@ -57,6 +57,11 @@
   td.num, th.num { text-align: right; }
   .ok { color: var(--good); } .fail { color: var(--bad); }
   .live td { background: var(--accent-soft); }
+  table.builds { width: auto; margin-top: 10px; font-size: 13px; }
+  table.builds th, table.builds td { padding: 2px 22px 2px 0; border-top: none; }
+  table.builds td { color: var(--muted); }
+  table.builds td:first-child { color: var(--text); font-weight: 600; }
+  .sys { color: var(--muted); font-size: 12px; margin-left: 4px; }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
   dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); padding: 0; width: min(680px, calc(100vw - 32px)); }
   dialog::backdrop { background: rgba(0, 0, 0, .45); }
@@ -109,6 +114,7 @@ const ago = (t) => { if (!t) return 'never'; const s = (Date.now() - new Date(t)
 const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; };
 const short = (f) => f ? f.slice(0, 8) : '—';
 const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed', Uploading: 'Upload in progress' };
+const systemLabel = (p) => ({ 'win-x64': 'Windows', 'win-arm64': 'Windows (ARM)', 'linux-x64': 'Linux', 'linux-arm64': 'Linux (ARM)', 'osx-arm64': 'macOS' }[p] ?? p);
 
 function sessionRow(e, live) {
   const r = e.report;
@@ -117,7 +123,7 @@ function sessionRow(e, live) {
   const cls = r.state === 'done' ? 'ok' : r.state === 'failed' ? 'fail' : '';
   return `<tr class="${live ? 'live' : ''}" title="${esc(r.message ?? '')}">
     <td>${esc(ago(e.started))}</td>
-    <td><code>${short(r.fromFingerprint)}</code> → <code>${short(r.toFingerprint)}</code></td>
+    <td><code>${short(r.fromFingerprint)}</code> → <code>${short(r.toFingerprint)}</code>${r.platform ? `<span class="sys" title="The player's system">${esc(systemLabel(r.platform))}</span>` : ''}</td>
     <td class="${cls}">${esc(r.state)}${live && r.state === 'downloading' ? ` ${pct}%` : ''}</td>
     <td class="num">${bytes(r.bytesDownloaded)} / ${bytes(r.bytesToDownload)}</td>
     <td class="num">${local}%</td>
@@ -126,6 +132,21 @@ function sessionRow(e, live) {
     <td title="The player's address, as the reverse proxy reports it${e.addresses?.forwardedFor ? ' (X-Forwarded-For: ' + esc(e.addresses.forwardedFor) + ')' : ''}"><code>${esc(e.addresses?.player ?? '—')}</code></td>
     <td title="The address that connected to this server: your reverse proxy or tunnel, or the player when there is none."><code>${esc(e.addresses?.direct ?? '—')}</code></td>
   </tr>`;
+}
+
+// An app with a build per system: one row per build (the default one is for every system without its own).
+function buildsOf(a) {
+  if (a.builds.length < 2 && !a.builds.some(b => b.platform)) return null;
+  const rows = a.builds.map(b => `<tr title="${b.platform ? `The build for ${esc(b.label)} PCs.` : 'The build for every system that has no build of its own.'}${b.problem ? ' ⚠ ' + esc(b.problem) : ''}">
+      <td>${esc(b.label)}${b.problem ? ' ⚠' : ''}</td>
+      <td class="num">${b.fingerprint ? bytes(b.totalSize) : '—'}</td>
+      <td class="num">${b.fileCount.toLocaleString()}</td>
+      <td>${esc(ago(b.publishedAt))}</td>
+      <td>${esc(b.launch ?? '—')}</td>
+      <td><code>${short(b.fingerprint)}</code></td>
+      <td>${b.activity === 'Idle' ? '' : esc(stateText[b.activity] ?? b.activity)}${b.progress != null ? ` ${Math.round(b.progress * 100)}%` : ''}</td>
+    </tr>`).join('');
+  return `<table class="builds"><thead><tr><th title="Which PCs get the build: their system's own, otherwise the default one (Windows on ARM also runs the Windows one).">System</th><th class="num">Build</th><th class="num">Files</th><th>Published</th><th>Starts</th><th>Build id</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function appCard(a, model) {
@@ -152,13 +173,13 @@ function appCard(a, model) {
         ${a.activityText ? `<div class="activity">${esc(a.activityText)}</div>` : ''}
         ${progress}
         ${a.problem ? `<div class="problem" title="Something to fix in apps/${esc(a.name)}/settings.json">⚠ ${esc(a.problem)}</div>` : ''}
-        <div class="facts">
+        ${buildsOf(a) ?? `<div class="facts">
           <span title="Size of the current build.">Build <b>${none ? '—' : bytes(a.totalSize)}</b></span>
           <span title="Number of files in the current build.">Files <b>${a.fileCount.toLocaleString()}</b></span>
           <span title="When the current build went live.">Published <b>${esc(ago(a.publishedAt))}</b></span>
           <span title="The program the downloader starts after updating.">Starts <b>${esc(a.launch ?? '—')}</b></span>
           <span title="The build's fingerprint: it changes only when the files change.">Build id <b><code>${short(a.fingerprint)}</code></b></span>
-        </div>
+        </div>`}
       </div>
       <div class="numbers">
         <div><div class="n" title="Players whose downloader reported in the last 30 seconds.">${a.live.length}</div><div class="l">updating now</div></div>
@@ -208,7 +229,7 @@ function uploaderCard(model) {
         ${model.uploadsEnabled ? '' : '<div class="problem" title="Set ADMIN_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.</div>'}
         ${model.uploaders.length
           ? `<div class="commands">${commands}</div>
-             <div class="hint">NAME is the game's folder name (a new name makes a new game), ****** the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent. The <a href="uploader">instructions page</a> explains it all without the password: give that link to whoever uploads builds.</div>`
+             <div class="hint">NAME is the game's folder name (a new name makes a new game), ****** the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent, <code>--platform win-arm64</code> (or win-x64, linux-x64, linux-arm64) to upload the build of one system. The <a href="uploader">instructions page</a> explains it all without the password: give that link to whoever uploads builds.</div>`
           : `<div class="hint">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href="https://github.com/devedse/DeveUpdater/releases/latest">latest release</a>.</div>`}
       </div>
     </div>

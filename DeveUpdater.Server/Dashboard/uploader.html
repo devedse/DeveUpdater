@@ -64,6 +64,21 @@ in it, and run:</p>
     <code class="i">--dir path/to/build</code> it can live anywhere.</li>
 </ul>
 
+<h2>A build per system</h2>
+<p>A game can have its own build for Windows, Windows on ARM, Linux and Linux on ARM. Add <code class="i">--platform</code>
+with the system the build is for:</p>
+<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --platform win-arm64 --password ******</code><button data-copy>Copy</button></div>
+<ul>
+  <li>The systems: <code class="i">win-x64</code> (Windows), <code class="i">win-arm64</code> (Windows on ARM),
+    <code class="i">linux-x64</code> (Linux) and <code class="i">linux-arm64</code> (Linux on ARM).</li>
+  <li>Every PC gets the build for its system. Without one of its own, Windows on ARM gets the Windows build (it runs
+    there), and every other system gets the build uploaded without <code class="i">--platform</code>: the default build.</li>
+  <li>What the builds have in common (usually most of a game's data) is not sent again: a new system's build is
+    compared with the builds the server already has.</li>
+  <li>An ARM build uploaded without <code class="i">--platform</code> is refused, so that it cannot replace the default
+    build by mistake.</li>
+</ul>
+
 <h2>3. What happens</h2>
 <ul>
   <li>deveupdater reads the build, the server says which parts it already has, and only the rest is sent. Files

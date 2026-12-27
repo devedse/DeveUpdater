@@ -17,6 +17,12 @@ public sealed record AppInfo
     /// <summary>The current build (see <see cref="Index.BuildIndex.Fingerprint"/>), or null without one.</summary>
     public string? Fingerprint { get; init; }
 
+    /// <summary>
+    /// The system that build is for (see <see cref="Platforms"/>), or null for the app's default build. The server
+    /// picks it for the system the downloader asked for (<c>?platform=win-arm64</c>).
+    /// </summary>
+    public string? Platform { get; init; }
+
     public long TotalSize { get; init; }
 
     public int FileCount { get; init; }
@@ -49,6 +55,9 @@ public sealed record AppInfo
 public sealed record SessionReport
 {
     public string ClientVersion { get; init; } = string.Empty;
+
+    /// <summary>The player's system (see <see cref="Platforms.Current"/>), e.g. "win-arm64".</summary>
+    public string? Platform { get; init; }
 
     /// <summary>The build the player had (null for a first install).</summary>
     public string? FromFingerprint { get; init; }
