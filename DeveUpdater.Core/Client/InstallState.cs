@@ -77,6 +77,12 @@ public sealed record ClientSettings
     /// <summary>Where the game is installed; null until the player has chosen (the default is used then).</summary>
     public string? InstallDirectory { get; init; }
 
+    /// <summary>
+    /// The downloader (its system, e.g. "win-x64") the player chose to keep when offered the one made for their PC's
+    /// processor: they are not asked again.
+    /// </summary>
+    public string? KeepDownloader { get; init; }
+
     public static ClientSettings Load(string path)
     {
         try

@@ -10,7 +10,9 @@ using DeveUpdater.Core.Index;
 namespace DeveUpdater.Client;
 
 /// <summary>
-/// The downloader updating itself, when the server has a newer one (a new server version, or a new icon).
+/// The downloader updating itself, when the server has a newer one (a new server version, or a new icon); and, when
+/// the player agrees, replacing itself with the version made for the PC's processor (an x64 downloader on Windows on
+/// ARM, when the server has an ARM one for the game).
 /// </summary>
 /// <remarks>
 /// <para>A single-file .NET program reads parts of itself from its own file while it runs, so it must never replace its
@@ -28,6 +30,10 @@ namespace DeveUpdater.Client;
 public static class SelfUpdate
 {
     public const string FinishSwitch = "--finish-update";
+
+    /// <summary>A downloader made for this PC's processor, which the server offers for this game (see <see cref="FindNativeAsync"/>).</summary>
+    /// <param name="Rid">Its system, e.g. "win-arm64".</param>
+    public sealed record NativeDownloader(string Rid, DownloaderInfo Info);
 
     /// <summary>This program's file, when it is a released single-file downloader (not a development build).</summary>
     public static string? Program
@@ -60,16 +66,60 @@ public static class SelfUpdate
 
         string rid = RuntimeInformation.RuntimeIdentifier;
         var info = await server.GetDownloaderInfoAsync(rid, token).ConfigureAwait(false);
-        if (info == null || !System.Version.TryParse(info.Version, out var offered) || !System.Version.TryParse(ClientContext.Version, out var mine) || offered <= mine)
+
+        // A Windows ARM downloader whose game no longer has an ARM build: the x64 one, which runs here, keeps it current.
+        if (info == null && rid == "win-arm64" && await server.GetDownloaderInfoAsync("win-x64", token).ConfigureAwait(false) is { } x64)
+        {
+            (rid, info) = ("win-x64", x64);
+        }
+
+        if (info == null || !System.Version.TryParse(info.Version, out var offered) || !System.Version.TryParse(ClientContext.Version, out var mine) || offered <= mine
+            || !Verified(context.App, key, rid, info))
         {
             return false;
         }
 
-        if (!BuildSigner.Verify(key, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(context.App, rid, info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature)))
+        return await InstallAsync(server, program, rid, info, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The downloader made for this PC's processor, when this one is not (an x64 downloader on Windows on ARM) and the
+    /// server has one for the game (it does once the game has a build for that system), at least as new as this one.
+    /// Null otherwise. Asks the server; changes nothing.
+    /// </summary>
+    public static async Task<NativeDownloader?> FindNativeAsync(ClientContext context, ServerClient server, CancellationToken token)
+    {
+        string own = RuntimeInformation.RuntimeIdentifier, native = Platforms.Current;
+        if (!context.Branded || Program == null || context.PublicKey is not { } key || native == own
+            || native.Split('-')[0] != own.Split('-')[0] || !Platforms.Known.Contains(native))
+        {
+            return null;
+        }
+
+        var info = await server.GetDownloaderInfoAsync(native, token).ConfigureAwait(false);
+        return info != null && System.Version.TryParse(info.Version, out var offered) && System.Version.TryParse(ClientContext.Version, out var mine) && offered >= mine
+            && Verified(context.App, key, native, info) ? new NativeDownloader(native, info) : null;
+    }
+
+    /// <summary>Replaces this downloader with <paramref name="native"/> (like an update); true when this process should exit now.</summary>
+    public static Task<bool> SwitchAsync(ServerClient server, NativeDownloader native, CancellationToken token)
+        => Program is { } program ? InstallAsync(server, program, native.Rid, native.Info, token) : Task.FromResult(false);
+
+    private static bool Verified(string app, byte[] key, string rid, DownloaderInfo info)
+    {
+        try
+        {
+            return BuildSigner.Verify(key, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(app, rid, info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature));
+        }
+        catch (FormatException)
         {
             return false;
         }
+    }
 
+    /// <summary>Downloads the downloader for <paramref name="rid"/>, checks it, and starts it to take this one's place.</summary>
+    private static async Task<bool> InstallAsync(ServerClient server, string program, string rid, DownloaderInfo info, CancellationToken token)
+    {
         string copy = NewCopy(program);
         try
         {

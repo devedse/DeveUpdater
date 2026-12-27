@@ -17,6 +17,18 @@
       </StackPanel>
     </Grid>
 
+    <!-- Only on a PC whose processor has a downloader of its own (an x64 downloader on Windows on ARM): switch to it? -->
+    <Border IsVisible="{Binding HasNativeQuestion}" CornerRadius="6" Padding="14,12" BorderThickness="1"
+            BorderBrush="{DynamicResource AccentFillColorDefaultBrush}" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+        <TextBlock Text="{Binding NativeQuestion}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Classes="accent" Content="Switch to it" Command="{Binding SwitchDownloaderCommand}" VerticalAlignment="Center"
+                ToolTip.Tip="Downloads the version of this downloader made for your processor and starts it instead of this one. Your installed game stays as it is." />
+        <Button Grid.Column="2" Content="Keep this one" Command="{Binding KeepDownloaderCommand}" VerticalAlignment="Center"
+                ToolTip.Tip="Carries on with this downloader and does not ask again. It works on your PC too, a bit slower." />
+      </Grid>
+    </Border>
+
     <!-- What is going on: one line, the step, a bar and the numbers. -->
     <StackPanel Spacing="6" AutomationProperties.Name="Status">
       <TextBlock Text="{Binding Status}" FontWeight="SemiBold" TextWrapping="Wrap"

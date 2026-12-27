@@ -92,11 +92,19 @@ public sealed record ClientContext
     }
 
     /// <summary>Remembers <paramref name="folder"/> as the install folder (after choosing it, and after installing there).</summary>
-    public void RememberInstallDirectory(string folder)
+    public void RememberInstallDirectory(string folder) => Remember(s => s with { InstallDirectory = folder });
+
+    /// <summary>Whether the player chose to keep this downloader rather than switch to one made for their processor.</summary>
+    public bool KeepsThisDownloader => ClientSettings.Load(SettingsPath).KeepDownloader == System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
+
+    /// <summary>Remembers that the player keeps this downloader (they are not asked about switching again).</summary>
+    public void RememberKeepThisDownloader() => Remember(s => s with { KeepDownloader = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier });
+
+    private void Remember(Func<ClientSettings, ClientSettings> change)
     {
         try
         {
-            new ClientSettings { InstallDirectory = folder }.Save(SettingsPath);
+            change(ClientSettings.Load(SettingsPath)).Save(SettingsPath);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

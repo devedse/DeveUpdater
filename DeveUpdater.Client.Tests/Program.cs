@@ -8,6 +8,7 @@ using Avalonia.VisualTree;
 using DeveUpdater.Client;
 using DeveUpdater.Client.ViewModels;
 using DeveUpdater.Client.Views;
+using DeveUpdater.Core.Client;
 using DeveUpdater.Core.Index;
 using DeveUpdater.Core.Publishing;
 using DeveUpdater.Core.Tests;
@@ -200,6 +201,37 @@ Await(emptyModel.CheckAsync());
 Check(emptyModel.State == ScreenState.NoBuild && emptyModel.ButtonText == "Try again", "no build yet: try again later");
 Save(window, output, "no-build");
 
+// 7b. An x64 downloader on an ARM PC, and the server has an ARM one for the game: it asks once whether to switch, and
+// a pending update waits for the answer.
+var arm = new SelfUpdate.NativeDownloader("win-arm64", new DeveUpdater.Core.DownloaderInfo { Version = ClientContext.Version, Size = 1, Sha256 = "00", Signature = "" });
+var armContext = context with { SettingsPath = Path.Combine(install.Path, "arm-settings.json") };
+server.Write("incoming/game1/Game/Config/DefaultGame.ini", "[/Script/Engine]\nArm=1\n");
+Publish("game1");
+var asking = new MainViewModel(armContext) { View = window, Handler = fake, FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm) };
+window.Content = asking;
+Await(asking.StartAsync());
+Check(asking.HasNativeQuestion && asking.NativeQuestion!.Contains("Windows (ARM) version", StringComparison.Ordinal), "an ARM PC is asked whether to switch: " + asking.NativeQuestion);
+Check(asking.State == ScreenState.UpdateAvailable, "the update waits for the answer: " + asking.State);
+Save(window, output, "arm-question");
+Await(asking.KeepDownloaderCommand.ExecuteAsync(null));
+Check(!asking.HasNativeQuestion && asking.State == ScreenState.UpToDate, "Keep this one: the question goes, and the update runs");
+var notAgain = new MainViewModel(armContext) { View = window, Handler = fake, FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm) };
+Await(notAgain.StartAsync());
+Check(!notAgain.HasNativeQuestion, "after Keep this one it does not ask again");
+Check(ClientSettings.Load(armContext.SettingsPath).KeepDownloader == System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "the choice is kept in the downloader's settings");
+var closed = new ClosingView();
+int switches = 0;
+var switching = new MainViewModel(context with { SettingsPath = Path.Combine(install.Path, "arm2-settings.json") })
+{
+    View = closed,
+    Handler = fake,
+    FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm),
+    SwitchTo = (_, native, _) => Task.FromResult(++switches == 1 && native.Rid == "win-arm64"),
+};
+Await(switching.StartAsync());
+Await(switching.SwitchDownloaderCommand.ExecuteAsync(null));
+Check(switches == 1 && closed.Closed, "Switch to it: gets the ARM downloader and closes, so that one takes over");
+
 // 8. A downloader that does not know its server.
 window.Content = new ProblemViewModel(ClientContext.Create([], out var problem) == null ? problem! : "?");
 Save(window, output, "unknown-server");
@@ -268,4 +300,14 @@ static void Save(Window window, string output, string name)
     using var frame = window.CaptureRenderedFrame() ?? throw new Exception("No rendered frame for " + name);
     frame.Save(Path.Combine(output, name + ".png"), PngBitmapEncoderOptions.Default);
     Console.WriteLine("  " + name + ".png");
+}
+
+/// <summary>A window stand-in that only notes that the downloader closed itself.</summary>
+sealed class ClosingView : IViewServices
+{
+    public bool Closed { get; private set; }
+
+    public Task<string?> PickFolderAsync(string title, string start) => Task.FromResult<string?>(null);
+
+    public void Close() => Closed = true;
 }

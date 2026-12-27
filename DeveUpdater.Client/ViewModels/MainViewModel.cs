@@ -79,7 +79,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ButtonText), nameof(ButtonTip), nameof(IsWorking), nameof(CanChangeFolder), nameof(ShowCheckAll))]
-    [NotifyCanExecuteChangedFor(nameof(MainActionCommand), nameof(ChangeFolderCommand), nameof(CheckAllFilesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(MainActionCommand), nameof(ChangeFolderCommand), nameof(CheckAllFilesCommand), nameof(SwitchDownloaderCommand))]
     private ScreenState _state;
 
     /// <summary>One line on what is going on: "Update available: 412 MB to download".</summary>
@@ -118,6 +118,25 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>How often to ask the server again while waiting for a new build.</summary>
     public TimeSpan WaitInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Finds the downloader made for this PC's processor (see <see cref="SelfUpdate.FindNativeAsync"/>); tests replace it.</summary>
+    public Func<ServerClient, CancellationToken, Task<SelfUpdate.NativeDownloader?>>? FindNative { get; init; }
+
+    /// <summary>Switches to it (see <see cref="SelfUpdate.SwitchAsync"/>); true when this process should exit. Tests replace it.</summary>
+    public Func<ServerClient, SelfUpdate.NativeDownloader, CancellationToken, Task<bool>>? SwitchTo { get; init; }
+
+    private SelfUpdate.NativeDownloader? _native;
+    private bool _askedNative;
+
+    /// <summary>
+    /// The question when there is a downloader made for this PC's processor (an x64 one runs on Windows on ARM):
+    /// switch to it, or keep this one. Null when there is nothing to ask.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNativeQuestion))]
+    private string? _nativeQuestion;
+
+    public bool HasNativeQuestion => NativeQuestion != null;
 
     public bool IsWorking => State is ScreenState.Working or ScreenState.Checking or ScreenState.WaitingForBuild;
 
@@ -161,7 +180,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// When the window opens: update the downloader itself if needed, then compare with the server; wait while a new
-    /// build is being uploaded; update right away when an update is available.
+    /// build is being uploaded; update right away when an update is available (unless the player is being asked
+    /// whether to switch to the downloader made for their processor: that waits for the answer).
     /// </summary>
     public async Task StartAsync()
     {
@@ -179,6 +199,58 @@ public sealed partial class MainViewModel : ObservableObject
             }
         }
 
+        if (State == ScreenState.UpdateAvailable && !HasNativeQuestion)
+        {
+            await UpdateAsync(checkAll: false);
+        }
+    }
+
+    private bool CanSwitch => HasNativeQuestion && !IsWorking;
+
+    /// <summary>Replaces this downloader with the one made for this PC's processor, and starts that one.</summary>
+    [RelayCommand(CanExecute = nameof(CanSwitch))]
+    private async Task SwitchDownloaderAsync()
+    {
+        if (_native is not { } native)
+        {
+            return;
+        }
+
+        string label = Platforms.Label(native.Rid);
+        Status = $"Getting the {label} version of this downloader…";
+        Error = null;
+        try
+        {
+            using var engine = NewEngine(await _context.PublicKeyAsync(CancellationToken.None));
+            if (await (SwitchTo ?? SelfUpdate.SwitchAsync)(engine.Server, native, CancellationToken.None))
+            {
+                Status = $"Starting the {label} version of this downloader…";
+                View?.Close();
+                return;
+            }
+
+            Error = $"The {label} version could not be downloaded; this one carries on.";
+        }
+        catch (Exception e) when (e is UpdateException or HttpRequestException or IOException or UnauthorizedAccessException)
+        {
+            Error = $"The {label} version could not be downloaded ({e.Message}); this one carries on.";
+        }
+
+        NativeQuestion = null;
+        _native = null;
+        if (State == ScreenState.UpdateAvailable)
+        {
+            await UpdateAsync(checkAll: false);
+        }
+    }
+
+    /// <summary>Keeps this downloader and remembers it (no more asking); a pending update starts now.</summary>
+    [RelayCommand]
+    private async Task KeepDownloaderAsync()
+    {
+        _context.RememberKeepThisDownloader();
+        NativeQuestion = null;
+        _native = null;
         if (State == ScreenState.UpdateAvailable)
         {
             await UpdateAsync(checkAll: false);
@@ -206,6 +278,15 @@ public sealed partial class MainViewModel : ObservableObject
                 Status = "Starting the new version of this downloader…";
                 View?.Close();
                 return false;
+            }
+
+            if (selfUpdate && !_askedNative && !_context.KeepsThisDownloader
+                && await (FindNative ?? ((server, token) => SelfUpdate.FindNativeAsync(_context, server, token)))(engine.Server, CancellationToken.None) is { } native)
+            {
+                _native = native;
+                _askedNative = true;
+                NativeQuestion = $"This PC has an ARM processor, and there is a {Platforms.Label(native.Rid)} version of this downloader: it checks and installs {DisplayName} faster. You get the same game either way.";
+                SwitchDownloaderCommand.NotifyCanExecuteChanged();
             }
 
             var check = await engine.CheckAsync();
