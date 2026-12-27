@@ -26,6 +26,7 @@ builder.Services.AddSingleton(uploads);
 var compressionJudge = new BlockCompression.Judge(options.BlockSize, CompressionLevel.Fastest);
 builder.Services.AddSingleton<DownloaderBuilder>();
 builder.Services.AddSingleton<UploaderFiles>();
+builder.Services.AddSingleton<StorageMeter>();
 builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
 {
@@ -354,8 +355,8 @@ app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8")
 app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
 // Which download suits the visitor's PC (for the dashboard and the player page, so public).
 app.MapGet("/visitor.js", () => Results.Content(visitorJs, "text/javascript; charset=utf-8"));
-app.MapGet("/api/dashboard", (SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders)
-    => Results.Json(Dashboard.Build(catalog, sessions, downloaders, uploaders, options), ServerJson.Default.DashboardModel));
+app.MapGet("/api/dashboard", (SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, StorageMeter storage)
+    => Results.Json(Dashboard.Build(catalog, sessions, downloaders, uploaders, storage, options), ServerJson.Default.DashboardModel));
 // The ignore list (.dupignore), edited in the dashboard; saving applies it to the current build right away.
 app.MapGet("/api/dashboard/{name}/ignore", (string name)
     => catalog.FindGame(name) is { } a ? Results.Text(a.Main.Store.Ignore.Text, "text/plain; charset=utf-8") : Results.NotFound());
@@ -397,7 +398,8 @@ namespace DeveUpdater.Server
         bool DownloadersAvailable,
         IReadOnlyList<DashboardApp> Apps,
         bool UploadsEnabled,
-        IReadOnlyList<DashboardUploader> Uploaders);
+        IReadOnlyList<DashboardUploader> Uploaders,
+        DashboardStorage? Storage = null);
 
     public sealed record DashboardApp(
         string Name,
@@ -417,7 +419,24 @@ namespace DeveUpdater.Server
         IReadOnlyList<SessionEntry> Live,
         IReadOnlyList<SessionEntry> Recent,
         IReadOnlyList<DashboardDownloader> Downloaders,
-        IReadOnlyList<DashboardBuild> Builds);
+        IReadOnlyList<DashboardBuild> Builds,
+        DashboardStorage? Storage = null);
+
+    /// <summary>
+    /// The disk space of builds: <see cref="BuildBytes"/> as separate copies, <see cref="StoredBytes"/> on disk (data
+    /// that builds share is stored once), <see cref="SavedBytes"/> the difference. Measured is false where the operating
+    /// system cannot tell (then nothing counts as shared).
+    /// </summary>
+    public sealed record DashboardStorage(long BuildBytes, long StoredBytes, long SavedBytes, bool Measured)
+    {
+        public static DashboardStorage Of(StorageUse use) => new(use.BuildBytes, use.StoredBytes, use.SavedBytes, use.Measured);
+
+        public static DashboardStorage? Sum(IEnumerable<DashboardStorage?> all)
+        {
+            var known = all.OfType<DashboardStorage>().ToList();
+            return known.Count == 0 ? null : new(known.Sum(s => s.BuildBytes), known.Sum(s => s.StoredBytes), known.Sum(s => s.SavedBytes), known.All(s => s.Measured));
+        }
+    }
 
     /// <summary>One of an app's builds: its default build (Platform null) or one system's.</summary>
     public sealed record DashboardBuild(
@@ -431,7 +450,8 @@ namespace DeveUpdater.Server
         long TotalSize,
         int FileCount,
         string? Launch,
-        string? Problem);
+        string? Problem,
+        long SharedBytes = 0);
 
     public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status, double? Progress = null);
 
@@ -528,8 +548,9 @@ namespace DeveUpdater.Server
         /// One card per app. With builds for several systems, the top line shows the one that is busy (named), and
         /// <see cref="DashboardApp.Builds"/> lists them all.
         /// </summary>
-        private static DashboardApp Card(GameView game, SessionTracker sessions, DownloaderBuilder downloaders)
+        private static DashboardApp Card(GameView game, SessionTracker sessions, DownloaderBuilder downloaders, StorageMeter storage)
         {
+            var disk = storage.For(game);
             var shown = game.Slots.Where(s => s.Store.Current != null || s.Activity != AppActivity.Idle).ToList();
             if (shown.Count == 0)
             {
@@ -571,17 +592,24 @@ namespace DeveUpdater.Server
                     s.Store.Current?.Index.TotalSize ?? 0,
                     s.Store.Current?.Index.Files.Count ?? 0,
                     s.Store.Current?.Index.Launch,
-                    s.Problem)).ToList());
+                    s.Problem,
+                    disk?.SharedBytesOf(s.Store.Current) ?? 0)).ToList(),
+                disk is { } d ? DashboardStorage.Of(d.Use) : null);
         }
 
-        public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, ServerOptions options) => new(
-            DownloaderBuilder.Version,
-            options.DataDirectory,
-            options.Settle.TotalSeconds,
-            downloaders.Available,
-            catalog.Games.Select(g => Card(g, sessions, downloaders)).ToList(),
-            options.AdminPassword != null,
-            uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList());
+        public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, StorageMeter storage, ServerOptions options)
+        {
+            var apps = catalog.Games.Select(g => Card(g, sessions, downloaders, storage)).ToList();
+            return new(
+                DownloaderBuilder.Version,
+                options.DataDirectory,
+                options.Settle.TotalSeconds,
+                downloaders.Available,
+                apps,
+                options.AdminPassword != null,
+                uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList(),
+                DashboardStorage.Sum(apps.Select(a => a.Storage)));
+        }
 
         public static string Csv(IEnumerable<SessionEntry> entries)
         {

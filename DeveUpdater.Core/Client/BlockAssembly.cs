@@ -95,11 +95,12 @@ public static class BlockAssembly
     /// hash. Returns the blocks that could not be copied (the source changed or is gone); they have to come another way.
     /// </summary>
     /// <param name="progress">Called with the number of further bytes copied (from several threads).</param>
-    public static List<(int File, int Block)> CopyLocalBlocks(UpdatePlan plan, StagedFiles staged, int threads, Action<long>? progress = null, CancellationToken token = default)
+    /// <param name="skip">Files (in <see cref="UpdatePlan.Files"/>) that are put in place another way.</param>
+    public static List<(int File, int Block)> CopyLocalBlocks(UpdatePlan plan, StagedFiles staged, int threads, Action<long>? progress = null, CancellationToken token = default, Func<int, bool>? skip = null)
     {
         int blockSize = plan.Index.BlockSize;
         var failed = new ConcurrentBag<(int File, int Block)>();
-        var local = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Local).ToList();
+        var local = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Local && skip?.Invoke(x.i) != true).ToList();
         using (var sources = new FileHandleCache())
         {
             Parallel.ForEach(local, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, threads), CancellationToken = token }, x =>

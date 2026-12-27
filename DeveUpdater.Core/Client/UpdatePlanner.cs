@@ -12,8 +12,8 @@ namespace DeveUpdater.Core.Client;
 /// <para><b>1. Unchanged files.</b> A file whose size and last write time are what they were right after the last
 /// install, and whose hash in the new build is the same, is skipped without reading it (see <see cref="InstallState"/>).
 /// With "check all files", every file is read instead.</para>
-/// <para><b>2. Moved or renamed files.</b> A new file with the same hash as a file the player already has is copied from
-/// that file.</para>
+/// <para><b>2. Moved or renamed files.</b> A new file with the same hash as a file the player already has (or as one of
+/// the <c>copies</c> the caller knows of) is copied from that file.</para>
 /// <para><b>3. Changed files.</b> The rest are searched for: the old version of each changed file, the old files that
 /// the new build no longer has (content often moves between files), and whatever an interrupted update had already
 /// downloaded. <see cref="BlockScanner"/> slides a rolling checksum over every byte of them, so a block is found even
@@ -33,7 +33,8 @@ public static class UpdatePlanner
     /// <param name="extraSources">More files to search (what an interrupted update had downloaded).</param>
     /// <param name="scanned">Progress: bytes searched so far and in total.</param>
     /// <param name="keep">Files of the old build that stay even though the new build does not have them (the app's ignore list: the game's own files).</param>
-    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default, Func<string, bool>? keep = null)
+    /// <param name="copies">More whole files whose content is known (hash → full path): a new file with that hash is copied from it.</param>
+    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default, Func<string, bool>? keep = null, IReadOnlyDictionary<string, string>? copies = null)
     {
         threads = threads > 0 ? threads : Environment.ProcessorCount;
         int blockSize = index.BlockSize;
@@ -81,15 +82,15 @@ public static class UpdatePlanner
         }
 
         // 2. Moved or renamed files: copy them whole from the file with the same hash.
-        var blocks = new Dictionary<int, BlockSource[]>();
+        var blocks = new Dictionary<int, (BlockSource[] Blocks, int Source)>();
         var search = new List<int>();
         foreach (int i in needs)
         {
             var file = index.Files[i];
-            if (file.Size > 0 && validByHash.TryGetValue(file.HashHex, out var from))
+            if (file.Size > 0 && (validByHash.TryGetValue(file.HashHex, out var from) || copies?.TryGetValue(file.HashHex, out from) == true))
             {
-                int s = AddSource(from);
-                blocks[i] = Enumerable.Range(0, file.Blocks.Count).Select(k => new BlockSource(BlockSourceKind.Local, s, (long)k * blockSize)).ToArray();
+                int s = AddSource(from!);
+                blocks[i] = (Enumerable.Range(0, file.Blocks.Count).Select(k => new BlockSource(BlockSourceKind.Local, s, (long)k * blockSize)).ToArray(), s);
             }
             else
             {
@@ -198,7 +199,7 @@ public static class UpdatePlanner
             var file = index.Files[i];
             if (blocks.TryGetValue(i, out var whole))
             {
-                plans.Add(new FilePlan(file, whole));
+                plans.Add(new FilePlan(file, whole.Blocks) { CopyOf = whole.Source });
                 continue;
             }
 

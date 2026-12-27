@@ -96,8 +96,12 @@ deveupdater upload --server … --app mygame --platform win-arm64 --dir path/to/
 - Every PC gets the build for its system. Without one of its own, Windows on ARM gets the `win-x64` build (it runs
   there); every other system gets the default build (uploaded without `--platform`, or copied into `incoming/mygame/`).
   A PC never gets a build for a processor it cannot run.
-- Uploading, what the builds share (usually most of a game's data) is not sent again: the first build of a system is
-  compared with the builds already on the server, and identical files become hard links, taking no extra disk space.
+- What the builds share (usually most of a game's data) is sent and stored once. An upload doesn't send a file that
+  any of the game's builds already has, and on the server, files that are the same in several builds are hard links
+  to one copy. That stays true after updates: when x64 and ARM get the same new data, the second upload sends none of
+  it. Builds copied into `incoming/` are linked the same way when they are published.
+- The dashboard shows each game's disk use: **on disk** (shared files counted once), **saved** (what storing them once
+  saves), and per build how much it shares with the others.
 - A game with an ARM build gets an ARM downloader on its download page. The dashboard shows all builds in one card.
   An x64 downloader on an ARM PC already installs the ARM build; it also asks the player once whether to switch to the
   ARM downloader (faster), and remembers the answer.

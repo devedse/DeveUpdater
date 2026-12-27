@@ -160,6 +160,82 @@ public sealed class PlatformTests
     }
 
     [TestMethod]
+    public async Task WhatTheBuildsShare_IsStoredOnce_AlsoAfterBothGetTheSameNewData()
+    {
+        using var host = new TestServerHost(password: Password);
+        var level = TestFolder.Random(300_000, 10);
+        var data = TestFolder.Random(400_000, 11);
+        host.Put("game", "Game.exe", WindowsProgram(0x8664, 12));
+        host.Put("game", "Game_Data/level.bin", level);
+        host.Put("game", "Game_Data/data.bin", data);
+        host.Publish("game");
+
+        // A copied-in ARM build: its copies of the shared files become links to the default build's.
+        host.Put("game@win-arm64", "Game.exe", WindowsProgram(0xAA64, 13));
+        host.Put("game@win-arm64", "Game_Data/level.bin", level);
+        host.Put("game@win-arm64", "Game_Data/data.bin", data);
+        host.Publish("game@win-arm64");
+        AssertStoredOnce(host, "Game_Data/level.bin");
+        AssertStoredOnce(host, "Game_Data/data.bin");
+
+        var card = (await Dashboard(host, Password)).Apps.Single();
+        Assert.AreEqual(2 * (4096 + 700_000), card.Storage!.BuildBytes, "two builds");
+        Assert.AreEqual((2 * 4096) + 700_000, card.Storage.StoredBytes, "the data once, each program once");
+        Assert.AreEqual(700_000, card.Storage.SavedBytes);
+        Assert.IsTrue(card.Storage.Measured);
+        CollectionAssert.AreEqual(new long[] { 700_000, 700_000 }, card.Builds.Select(b => b.SharedBytes).ToArray());
+
+        // A new version of both, uploaded: the data that changed the same way in both is sent once and stored once.
+        var newData = TestFolder.Random(400_000, 14);
+        using var x64 = new TestFolder();
+        x64.Write("Game.exe", WindowsProgram(0x8664, 12));
+        x64.Write("Game_Data/level.bin", level);
+        x64.Write("Game_Data/data.bin", newData);
+        using (var uploader = Uploader(host, "game", null, x64.Path))
+        {
+            Assert.AreEqual(400_000, (await uploader.UploadAsync()).NeededBytes, "the new data");
+        }
+
+        Assert.AreEqual(300_000, (await Dashboard(host, Password)).Apps.Single().Storage!.SavedBytes, "for now only the level is the same");
+
+        using var arm = new TestFolder();
+        arm.Write("Game.exe", WindowsProgram(0xAA64, 13));
+        arm.Write("Game_Data/level.bin", level);
+        arm.Write("Game_Data/data.bin", newData);
+        using (var uploader = Uploader(host, "game", "win-arm64", arm.Path))
+        {
+            Assert.AreEqual(0, (await uploader.PreviewAsync()).NeededBytes, "the server has all of it");
+            var status = await uploader.UploadAsync();
+            Assert.AreEqual(UploadState.Published, status.State);
+            Assert.AreEqual(0, status.NeededBytes, "the new data is the default build's: not sent again");
+        }
+
+        AssertStoredOnce(host, "Game_Data/level.bin");
+        AssertStoredOnce(host, "Game_Data/data.bin");
+        Assert.AreEqual(700_000, (await Dashboard(host, Password)).Apps.Single().Storage!.SavedBytes);
+
+        // And a Windows ARM PC gets exactly the ARM build.
+        using var install = new TestFolder();
+        using (var engine = Engine(host, "game", "win-arm64", install.Path))
+        {
+            await engine.UpdateAsync();
+        }
+
+        CollectionAssert.AreEqual(newData, File.ReadAllBytes(install["Game_Data/data.bin"]));
+        CollectionAssert.AreEqual(File.ReadAllBytes(arm["Game.exe"]), File.ReadAllBytes(install["Game.exe"]));
+    }
+
+    /// <summary>Every build of "game" has <paramref name="path"/> as one stored file (hard links).</summary>
+    private static void AssertStoredOnce(TestServerHost host, string path)
+    {
+        var builds = host.Catalog.FindGame("game")!.Published.Select(s => s.Store.Current!).ToList();
+        var ids = builds.Select(b => FileLinks.IdentityOf(Path.Combine([b.FilesDirectory, .. path.Split('/')]))).ToList();
+        Assert.HasCount(2, ids);
+        Assert.IsNotNull(ids[0], "file identities can be read here");
+        Assert.IsTrue(ids.All(id => id!.Value.SameAs(ids[0]!.Value)), $"{path} is stored once");
+    }
+
+    [TestMethod]
     public async Task BuildsPerSystem_CanBeCopiedIn_AndGoAwayWithTheirFolders()
     {
         using var host = new TestServerHost();

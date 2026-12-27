@@ -62,6 +62,7 @@
   table.builds td { color: var(--muted); }
   table.builds td:first-child { color: var(--text); font-weight: 600; }
   .sys { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  table.builds small { opacity: .75; }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
   dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); padding: 0; width: min(680px, calc(100vw - 32px)); }
   dialog::backdrop { background: rgba(0, 0, 0, .45); }
@@ -113,6 +114,7 @@ const bytes = (b) => b < 1e3 ? `${b} bytes` : b < 1e6 ? `${(b / 1e3).toFixed(1)}
 const ago = (t) => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
 const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; };
 const short = (f) => f ? f.slice(0, 8) : '—';
+const percent = (part, whole) => whole > 0 ? Math.round(100 * part / whole) : 0;
 const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed', Uploading: 'Upload in progress' };
 const systemLabel = (p) => ({ 'win-x64': 'Windows', 'win-arm64': 'Windows (ARM)', 'linux-x64': 'Linux', 'linux-arm64': 'Linux (ARM)', 'osx-arm64': 'macOS' }[p] ?? p);
 
@@ -140,13 +142,27 @@ function buildsOf(a) {
   const rows = a.builds.map(b => `<tr title="${b.platform ? `The build for ${esc(b.label)} PCs.` : 'The build for every system that has no build of its own.'}${b.problem ? ' ⚠ ' + esc(b.problem) : ''}">
       <td>${esc(b.label)}${b.problem ? ' ⚠' : ''}</td>
       <td class="num">${b.fingerprint ? bytes(b.totalSize) : '—'}</td>
+      <td class="num" title="${b.fingerprint ? `${esc(bytes(b.sharedBytes))} of this build is stored once together with the other builds (the same files: hard links); ${esc(bytes(Math.max(0, b.totalSize - b.sharedBytes)))} is its own.` : ''}">${b.fingerprint && a.storage?.measured ? `${bytes(b.sharedBytes)} <small>${percent(b.sharedBytes, b.totalSize)}%</small>` : '—'}</td>
       <td class="num">${b.fileCount.toLocaleString()}</td>
       <td>${esc(ago(b.publishedAt))}</td>
       <td>${esc(b.launch ?? '—')}</td>
       <td><code>${short(b.fingerprint)}</code></td>
       <td>${b.activity === 'Idle' ? '' : esc(stateText[b.activity] ?? b.activity)}${b.progress != null ? ` ${Math.round(b.progress * 100)}%` : ''}</td>
     </tr>`).join('');
-  return `<table class="builds"><thead><tr><th title="Which PCs get the build: their system's own, otherwise the default one (Windows on ARM also runs the Windows one).">System</th><th class="num">Build</th><th class="num">Files</th><th>Published</th><th>Starts</th><th>Build id</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  return `<table class="builds"><thead><tr><th title="Which PCs get the build: their system's own, otherwise the default one (Windows on ARM also runs the Windows one).">System</th><th class="num">Build</th><th class="num" title="How much of the build is the same as in the game's other builds, and so stored only once.">Shared</th><th class="num">Files</th><th>Published</th><th>Starts</th><th>Build id</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// The disk space of an app's builds: what they take on the server, and what storing shared files once saves.
+function storageOf(a) {
+  const st = a.storage;
+  if (!st) return '';
+  const several = a.builds.filter(b => b.fingerprint).length > 1;
+  const disk = `<div><div class="n" title="Disk space of the ${several ? 'builds' : 'build'} on the server${several ? `: ${esc(bytes(st.buildBytes))} of builds in ${esc(bytes(st.storedBytes))}, because files that are the same in several builds are stored once (hard links)` : ''}.">${bytes(st.storedBytes)}</div><div class="l">on disk</div></div>`;
+  if (!several && st.savedBytes <= 0) return disk;
+  const saved = st.measured
+    ? `<div><div class="n" title="Space saved by storing files that are the same in several builds (or in one build) once: ${esc(bytes(st.buildBytes))} of builds take ${esc(bytes(st.storedBytes))}.">${bytes(st.savedBytes)}</div><div class="l">saved (${percent(st.savedBytes, st.buildBytes)}%)</div></div>`
+    : `<div><div class="n" title="This server's operating system does not tell which files are shared.">—</div><div class="l">saved</div></div>`;
+  return disk + saved;
 }
 
 function appCard(a, model) {
@@ -184,6 +200,7 @@ function appCard(a, model) {
       <div class="numbers">
         <div><div class="n" title="Players whose downloader reported in the last 30 seconds.">${a.live.length}</div><div class="l">updating now</div></div>
         <div><div class="n" title="Bytes of build files served today (UTC).">${bytes(a.servedToday)}</div><div class="l">served today</div></div>
+        ${storageOf(a)}
       </div>
     </div>
     <div class="actions">
@@ -241,7 +258,9 @@ async function refresh() {
     const response = await fetch('api/dashboard', { cache: 'no-store' });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     const model = await response.json();
-    $('#meta').textContent = `Version ${model.version} · data in ${model.dataDirectory} · a build is published ${model.settleSeconds} s after its files stop changing`;
+    const st = model.storage;
+    const disk = st ? ` · builds take ${bytes(st.storedBytes)} on disk${st.savedBytes > 0 ? ` (${bytes(st.savedBytes)} saved by storing shared files once)` : ''}` : '';
+    $('#meta').textContent = `Version ${model.version} · data in ${model.dataDirectory}${disk} · a build is published ${model.settleSeconds} s after its files stop changing`;
     const uploader = uploaderCard(model);
     if (uploader !== uploaderHtml) { $('#uploader').innerHTML = uploaderHtml = uploader; $('#uploader').hidden = false; }
     const openNow = [...document.querySelectorAll('details')].map(d => d.open);

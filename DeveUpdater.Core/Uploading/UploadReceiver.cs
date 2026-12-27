@@ -179,6 +179,8 @@ public sealed class UploadSession
 /// "finish"                        ─────────► copy the blocks it had, link unchanged files (hard links: no copy),
 ///                                            sign, switch the current build; delete the old one
 /// </code>
+/// <para>Files that are the same as a file of another of the game's builds (another system's: most of a game's data
+/// is the same for x64 and ARM) are not sent at all and are stored once, as links to that build's file.</para>
 /// <para>While an upload runs, the app reports <see cref="AppInfo.NewBuildComing"/>: downloaders that have not started
 /// yet wait for the new build; running ones carry on and switch at the end without losing anything. The new build is
 /// exactly the uploaded folder: files that are not in it are not in the new build. An upload that is interrupted is
@@ -234,8 +236,9 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
                 SetAside(existing);
             }
 
-            var baseBuild = app.Store.Current ?? catalog.FindGame(app.Game)?.BaseFor(app.Platform);
-            var plan = PlanAgainst(app, baseBuild, index, indexBytes);
+            var game = catalog.FindGame(app.Game);
+            var baseBuild = app.Store.Current ?? game?.BaseFor(app.Platform);
+            var plan = PlanAgainst(app, baseBuild, index, indexBytes, game?.BuildFiles());
             string id = Guid.NewGuid().ToString("N")[..12];
             string directory = Path.Combine(app.Store.Directory, "uploads", id);
             System.IO.Directory.CreateDirectory(Path.Combine(directory, "files")); // also when nothing changed
@@ -272,7 +275,7 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
         (index, indexBytes, ignored) = WithoutIgnored(app ?? game?.Main, index, indexBytes);
         var own = app?.Store.Current;
         var baseBuild = own ?? game?.BaseFor(platform);
-        var plan = PlanAgainst(app, baseBuild, index, indexBytes);
+        var plan = PlanAgainst(app, baseBuild, index, indexBytes, game?.BuildFiles());
         var before = own?.Index;
         var deleted = before == null ? [] : before.Files.Where(f => index.Find(f.Path) == null).Select(f => (f.Path, f.Size)).ToList();
         var settings = (app ?? game?.Main) is { } settingsOf ? AppSettings.Load(settingsOf.Store.SettingsPath, out _) : new AppSettings();
@@ -314,16 +317,17 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
 
     /// <summary>
     /// Plans a new build against the app's current build (and what interrupted uploads left): which blocks the server
-    /// has and which it needs. Only reads.
+    /// has and which it needs. A file that is the same as one in any of the game's builds (another system's) is taken
+    /// from there whole. Only reads.
     /// </summary>
-    private UpdatePlan PlanAgainst(AppState? app, PublishedBuild? baseBuild, BuildIndex index, byte[] indexBytes)
+    private UpdatePlan PlanAgainst(AppState? app, PublishedBuild? baseBuild, BuildIndex index, byte[] indexBytes, SharedFiles? builds)
     {
         string interrupted = app == null ? string.Empty : Path.Combine(app.Store.Directory, "uploads", "interrupted");
         var extra = app != null && System.IO.Directory.Exists(interrupted)
             ? System.IO.Directory.EnumerateFiles(interrupted, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList()
             : [];
         string have = baseBuild?.FilesDirectory ?? Path.Combine(Path.GetTempPath(), "deveupdater-no-build-" + Guid.NewGuid().ToString("N")); // does not exist: nothing to reuse
-        return UpdatePlanner.Plan(index, indexBytes, [], have, StateOf(baseBuild), extra, false, Threads);
+        return UpdatePlanner.Plan(index, indexBytes, [], have, StateOf(baseBuild), extra, false, Threads, copies: builds?.ByHash);
     }
 
     /// <summary>The upload <paramref name="id"/> of <paramref name="appName"/> (also a finished one, for a while), or null.</summary>
@@ -431,12 +435,27 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
         var app = session.App;
         try
         {
+            // Whole files that one of the game's builds has (moved, or the same as another system's): linked to it
+            // below rather than copied, so that the data is stored once.
+            var builds = catalog.FindGame(app.Game)?.BuildFiles() ?? new SharedFiles([]);
+            var whole = new Dictionary<int, string>();
+            for (int i = 0; i < session.Plan.Files.Count; i++)
+            {
+                var plan = session.Plan.Files[i];
+                if (plan.CopyOf is int source && builds.CopiesOf(plan.File).Prepend(session.Plan.LocalSources[source]).FirstOrDefault(File.Exists) is { } from)
+                {
+                    whole[i] = from;
+                    session.AddFinishProgress(plan.File.Size);
+                    app.AddPublishProgress(plan.File.Size);
+                }
+            }
+
             // The blocks the server had: copied (and checked) from the current build and earlier uploads.
             var failed = BlockAssembly.CopyLocalBlocks(session.Plan, session.Staged, Threads, n =>
             {
                 session.AddFinishProgress(n);
                 app.AddPublishProgress(n);
-            });
+            }, skip: whole.ContainsKey);
             if (failed.Count > 0)
             {
                 session.NeedAgain(failed);
@@ -449,21 +468,42 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
             BlockAssembly.CopyRepeatedBlocks(session.Plan, session.Staged);
             session.Staged.Dispose();
 
-            // The new build: the changed files from the upload, the unchanged ones linked to the current build.
+            // The new build: the changed files from the upload, the unchanged ones (and the whole files above) linked to
+            // the build that has them (hard links: no copy).
             string prepared = app.Store.NewPreparationFolder();
             System.IO.Directory.CreateDirectory(prepared);
             string files = Path.Combine(prepared, "files");
             System.IO.Directory.Move(Path.Combine(session.Directory, "files"), files);
+            void Link(IndexedFile file, string? first)
+            {
+                string path = BuildPaths.Combine(files, file.Path);
+                if (file.Size == 0)
+                {
+                    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllBytes(path, []);
+                }
+                else if (!builds.TryLink(file, path, orCopy: true, first))
+                {
+                    throw new IOException($"{file.Path} is no longer on the server (another build of {app.Game} went live meanwhile). Start the upload again.");
+                }
+            }
+
+            foreach (var (i, from) in whole)
+            {
+                Link(session.Plan.Files[i].File, from);
+            }
+
             var changed = session.Plan.Files.Select(f => f.File.Path).ToHashSet(StringComparer.Ordinal);
             foreach (var file in session.Index.Files.Where(f => !changed.Contains(f.Path)))
             {
-                FileLinks.LinkOrCopy(BuildPaths.Combine(session.Base!.FilesDirectory, file.Path), BuildPaths.Combine(files, file.Path));
+                Link(file, BuildPaths.Combine(session.Base!.FilesDirectory, file.Path));
             }
 
             // incoming/ as it is now stands for this build, so the watcher does not publish an older copy over it.
             var ignore = app.Store.Ignore;
             var incoming = SourceSnapshot.Take(app.IncomingDirectory, ignore.IsIgnored);
-            var outcome = app.Store.PublishPrepared(prepared, session.Index.Files, session.Index.BlockSize, signer, incoming.IsEmpty ? null : incoming.Hash, ignore.Text);
+            var others = catalog.FindGame(app.Game)?.BuildFiles(except: app);
+            var outcome = app.Store.PublishPrepared(prepared, session.Index.Files, session.Index.BlockSize, signer, incoming.IsEmpty ? null : incoming.Hash, ignore.Text, others);
             session.Fingerprint = app.Store.Current?.Fingerprint;
             session.Message = outcome == PublishOutcome.Unchanged ? "The upload is identical to the current build; nothing changed." : "The new build is live.";
             session.State = UploadState.Published;

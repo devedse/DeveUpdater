@@ -125,6 +125,10 @@ public sealed class GameView
     public (AppState Slot, PublishedBuild Build)? FindBuild(string fingerprint)
         => Slots.Select(s => (Slot: s, Build: s.Store.Current)).FirstOrDefault(x => x.Build?.Fingerprint == fingerprint) is { Build: { } build } found ? (found.Slot, build) : null;
 
+    /// <summary>The files of the published builds (except <paramref name="except"/>'s), by content.</summary>
+    public SharedFiles BuildFiles(AppState? except = null)
+        => new(Published.Where(s => s != except).Select(s => s.Store.Current).OfType<PublishedBuild>());
+
     /// <summary>
     /// The build that a new build of <paramref name="platform"/> is compared with when it is uploaded: its own current
     /// one, else another system's (the default, then the same operating system, then any), so that what the systems
@@ -324,7 +328,7 @@ public sealed partial class AppCatalog
         app.ResetPublishProgress(snapshot.TotalSize);
         try
         {
-            var outcome = app.Store.Publish(app.IncomingDirectory, snapshot, _signer, BlockSize, app.AddPublishProgress, token);
+            var outcome = app.Store.Publish(app.IncomingDirectory, snapshot, _signer, BlockSize, app.AddPublishProgress, token, FindGame(app.Game)?.BuildFiles(except: app));
             RefreshSettings(app, force: true);
             switch (outcome)
             {

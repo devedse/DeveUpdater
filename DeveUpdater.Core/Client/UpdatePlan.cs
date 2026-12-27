@@ -23,7 +23,11 @@ public enum BlockSourceKind : byte
 public readonly record struct BlockSource(BlockSourceKind Kind, int Index, long Offset);
 
 /// <summary>A file of the new build that has to be (re)built, and where each of its blocks comes from.</summary>
-public sealed record FilePlan(IndexedFile File, BlockSource[] Blocks);
+public sealed record FilePlan(IndexedFile File, BlockSource[] Blocks)
+{
+    /// <summary>The whole file is this local source (in <see cref="UpdatePlan.LocalSources"/>): it has the same hash.</summary>
+    public int? CopyOf { get; init; }
+}
 
 /// <summary>
 /// What an update will do: which files of the new build must be built and from what, which old files go away, and how

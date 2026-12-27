@@ -128,6 +128,8 @@ public enum PublishOutcome
 /// <para>Publishing copies incoming/{app} into a new folder while hashing it, so your folder is only read and players
 /// keep downloading the current build meanwhile. Only when the copy is complete and the folder did not change during it
 /// does current.json switch to the new build; then the old build is deleted.</para>
+/// <para>Files that are the same as a file of the app's other builds (another system's) become hard links to it before
+/// the build goes live: data the builds share is stored once (see <see cref="SharedFiles"/>).</para>
 /// </remarks>
 public sealed class AppBuildStore
 {
@@ -234,7 +236,8 @@ public sealed class AppBuildStore
     /// was read or it is identical to the current build.
     /// </summary>
     /// <param name="before">The snapshot of the folder that was judged complete.</param>
-    public PublishOutcome Publish(string source, SourceSnapshot before, BuildSigner signer, int blockSize, Action<long>? progress = null, CancellationToken token = default)
+    /// <param name="others">The files of the app's other builds: what the new build has in common with them is stored once.</param>
+    public PublishOutcome Publish(string source, SourceSnapshot before, BuildSigner signer, int blockSize, Action<long>? progress = null, CancellationToken token = default, SharedFiles? others = null)
     {
         if (before.IsEmpty)
         {
@@ -261,7 +264,7 @@ public sealed class AppBuildStore
                 return PublishOutcome.SourceChanged;
             }
 
-            return PublishPrepared(temp, files, blockSize, signer, before.Hash, ignore.Text);
+            return PublishPrepared(temp, files, blockSize, signer, before.Hash, ignore.Text, others);
         }
         finally
         {
@@ -276,7 +279,8 @@ public sealed class AppBuildStore
     /// </summary>
     /// <param name="sourceHash">The incoming/ snapshot this build stands for (so the watcher does not publish that folder again).</param>
     /// <param name="ignoreText">The ignore list <paramref name="sourceHash"/> was taken with.</param>
-    public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash, string? ignoreText = null)
+    /// <param name="others">The files of the app's other builds: files that are the same as one of theirs become links to it (stored once).</param>
+    public PublishOutcome PublishPrepared(string prepared, IReadOnlyList<IndexedFile> files, int blockSize, BuildSigner signer, string? sourceHash, string? ignoreText = null, SharedFiles? others = null)
     {
         var (launch, arguments) = LaunchSettings;
         var index = new BuildIndex(blockSize, files, LaunchDetector.Choose(files, launch, out _), arguments ?? string.Empty);
@@ -295,6 +299,7 @@ public sealed class AppBuildStore
             return PublishOutcome.Unchanged;
         }
 
+        others?.LinkInto(Path.Combine(prepared, "files"), files);
         byte[] bytes = index.ToBytes();
         byte[] signature = signer.Sign(bytes);
         File.WriteAllBytes(Path.Combine(prepared, "index.bin"), bytes);
