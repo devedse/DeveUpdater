@@ -8,6 +8,8 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Dashboard\index.html" LogicalName="Dashboard.index.html" />
+    <EmbeddedResource Include="Dashboard\visitor.js" LogicalName="Dashboard.visitor.js" />
+    <EmbeddedResource Include="Dashboard\uploader.html" LogicalName="Dashboard.uploader.html" />
     <EmbeddedResource Include="..\Assets\icon.ico" LogicalName="Default.icon.ico" />
   </ItemGroup>
   <ItemGroup>

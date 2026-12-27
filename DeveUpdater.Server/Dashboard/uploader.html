@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deveupdater: uploading builds</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { color-scheme: light dark; --accent: #087F8C; --muted: color-mix(in srgb, CanvasText 62%, Canvas); --line: color-mix(in srgb, CanvasText 14%, Canvas); --code: color-mix(in srgb, CanvasText 5%, Canvas); }
+  @media (prefers-color-scheme: dark) { :root { --accent: #2fb3c2; } }
+  body { margin: 0; background: Canvas; color: CanvasText; font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 40px 20px 72px; }
+  header { display: flex; gap: 16px; align-items: center; }
+  header img { width: 64px; height: 64px; }
+  h1 { margin: 0; font-size: 26px; font-weight: 600; }
+  .sub { margin: 2px 0 0; color: var(--muted); }
+  h2 { margin: 36px 0 8px; font-size: 18px; font-weight: 600; }
+  p { margin: 8px 0; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  a { color: var(--accent); }
+  .downloads { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 8px; }
+  .btn { display: inline-flex; flex-direction: column; min-width: 230px; padding: 12px 22px; border-radius: 6px; border: 2px solid var(--accent); color: var(--accent); text-decoration: none; font-weight: 600; }
+  .btn.primary { background: var(--accent); color: white; }
+  .btn small { font-weight: 400; opacity: .85; }
+  .note, .also { color: var(--muted); font-size: 13px; }
+  .label { margin: 14px 0 4px; font-size: 13px; color: var(--muted); }
+  .cmd { display: flex; gap: 8px; align-items: stretch; }
+  .cmd code { flex: 1; padding: 8px 12px; border-radius: 6px; background: var(--code); border: 1px solid var(--line); font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+  .cmd button { padding: 0 14px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: CanvasText; font: inherit; font-size: 13px; cursor: pointer; }
+  code.i { padding: 1px 5px; border-radius: 4px; background: var(--code); font: 13px ui-monospace, Consolas, monospace; }
+  .none { padding: 12px 16px; border: 1px solid var(--line); border-radius: 6px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <img src="favicon.ico" alt="">
+  <div>
+    <h1>deveupdater</h1>
+    <p class="sub">Uploads a new build of a game to {{server}} (version {{version}}).</p>
+  </div>
+</header>
+
+<p>One program, nothing to install. It sends only what the server does not have yet: the parts of your build that
+changed, even when content moved inside a file. Players then download those parts the next time they start the game.</p>
+
+<h2>1. Download it</h2>
+{{downloads}}
+
+<h2>2. Upload a build</h2>
+<p>Open a terminal in the build folder (for Unreal: the packaged <code class="i">Windows</code> folder), put deveupdater
+in it, and run:</p>
+<div class="label">Windows (PowerShell or Command Prompt)</div>
+<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
+<div class="label">Linux</div>
+<div class="cmd"><code>./deveupdater upload --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
+<ul>
+  <li><b>NAME</b> is the game's name on this server{{games}}. A new name makes a new game.</li>
+  <li><b>******</b> is the upload password: ask whoever runs this server. To keep it out of the command, set it
+    once instead (PowerShell: <code class="i">$env:DEVEUPDATER_PASSWORD = '******'</code>, Linux:
+    <code class="i">export DEVEUPDATER_PASSWORD='******'</code>) and leave <code class="i">--password</code> out.</li>
+  <li>Without <code class="i">--dir</code> it uploads the current folder; deveupdater leaves itself out. With
+    <code class="i">--dir path/to/build</code> it can live anywhere.</li>
+</ul>
+
+<h2>3. What happens</h2>
+<ul>
+  <li>deveupdater reads the build, the server says which parts it already has, and only the rest is sent. Files
+    that compress well (the .exe, DLLs) are sent compressed.</li>
+  <li>The new build is exactly your folder: files you deleted are gone from it.</li>
+  <li>While it uploads, players' downloaders wait for the new build. Running downloads carry on, and players can
+    keep playing.</li>
+  <li>Stopped half-way? Run the same command again: what already arrived is kept.</li>
+  <li>Files the game writes itself (logs, settings in <code class="i">Saved/</code>) can be left out of every build
+    with the game's ignore list, in the server's dashboard.</li>
+</ul>
+
+<h2>Check first</h2>
+<p>Add <code class="i">--dry-run</code> to see per file what would be sent, without uploading anything
+(<code class="i">--all</code> also lists the unchanged files):</p>
+<div class="cmd"><code>.\deveupdater.exe upload --dry-run --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
+
+<h2>Other commands</h2>
+<ul>
+  <li><code class="i">deveupdater update --server {{server}} --app NAME --dir FOLDER</code>: installs or updates the
+    game in FOLDER, like the downloader does.</li>
+  <li><code class="i">deveupdater verify --dir FOLDER</code>: checks every installed file and reports damaged or
+    missing ones; repairs nothing.</li>
+  <li><code class="i">deveupdater --help</code>: everything else.</li>
+</ul>
+</main>
+<script src="visitor.js"></script>
+<script>
+// Copy buttons: the clipboard API needs https (or localhost); on plain http the command is selected and copied the old way.
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-copy]');
+  if (!button) return;
+  const code = button.previousElementSibling;
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    document.execCommand('copy');
+  }
+  button.textContent = 'Copied';
+  setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+});
+
+// The downloads: a button for Windows and one for Linux, each the version for the visitor's PC (see visitor.js); the
+// other versions as small links. Without an answer from the browser: x64, and both buttons filled.
+const $ = (q) => document.querySelector(q);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const bytes = (b) => b < 1e6 ? `${(b / 1e3).toFixed(0)} KB` : `${(b / 1e6).toFixed(1)} MB`;
+const uploaders = JSON.parse($('#uploaders')?.textContent ?? '[]');
+function draw(mine, emulated) {
+  const big = ['win', 'linux'].map(os => uploaders.find(u => u.rid === mine && u.rid.startsWith(os + '-'))
+    ?? uploaders.find(u => u.rid === os + '-x64') ?? uploaders.find(u => u.rid.startsWith(os + '-'))).filter(Boolean);
+  const rest = uploaders.filter(u => !big.includes(u));
+  $('#downloads').innerHTML = big.map(u => `<a class="btn ${!mine || u.rid === mine ? 'primary' : ''}" href="${esc(u.url)}" download="${esc(u.fileName)}">Download for ${esc(u.label)}<small>${esc(u.fileName)}, ${bytes(u.size)}</small></a>`).join('');
+  $('#also').innerHTML = [
+    rest.length ? 'Other versions: ' + rest.map(u => `<a href="${esc(u.url)}" download="${esc(u.fileName)}">${esc(u.label)}${u.rid.endsWith('-x64') ? ' (x64)' : ''}</a>`).join(' · ') : '',
+    emulated ? 'Your PC has an ARM processor: the x64 version runs on it too.' : '',
+  ].filter(Boolean).join('<br>');
+}
+if (uploaders.length) {
+  draw(null, false);
+  visitorSystem().then(system => {
+    const suggestion = suggestDownload(uploaders.map(u => u.rid), system);
+    if (suggestion) draw(suggestion.rid, suggestion.emulated);
+  });
+}
+</script>
+</body>
+</html>

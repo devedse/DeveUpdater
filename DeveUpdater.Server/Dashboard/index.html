@@ -100,6 +100,7 @@
     </div>
   </div>
 </dialog>
+<script src="visitor.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -177,33 +178,23 @@ function appCard(a, model) {
   </section>`;
 }
 
-// The system of whoever looks at the page ("win-x64", "linux-arm64", …), to put their download first. Browsers hide
-// the CPU on Windows, except Chrome and Edge when asked; without an answer it is x64, which Windows on ARM runs too.
+// The system of whoever looks at the page ("win-x64", "linux-arm64", …; see visitor.js), to put their download first.
 let visitor = null;
-async function detectVisitor() {
-  const ua = navigator.userAgent, platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
-  const os = /Windows/i.test(ua + platform) ? 'win' : /Android|iPhone|iPad|Mac/i.test(ua) ? null : /Linux|X11/i.test(ua + platform) ? 'linux' : null;
-  let arch = /aarch64|arm64/i.test(ua + platform) ? 'arm64' : 'x64';
-  try {
-    const hints = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
-    if (hints?.architecture) arch = hints.architecture === 'arm' ? 'arm64' : 'x64';
-  } catch { }
-  return os ? `${os}-${arch}` : null;
-}
 
 // The uploader (deveupdater, the command line tool) for each system, with the commands to get and run it. Drawn only
 // when it changes, so that a command being selected stays selected.
 let uploaderHtml = '';
 function uploaderCard(model) {
   const server = new URL('.', location.href).href;
-  const mine = model.uploaders.find(u => u.rid === visitor) ?? model.uploaders[0];
-  const ordered = mine ? [mine, ...model.uploaders.filter(u => u !== mine)] : [];
+  const suggestion = suggestDownload(model.uploaders.map(u => u.rid), visitor);
+  const mine = suggestion && model.uploaders.find(u => u.rid === suggestion.rid);
+  const ordered = mine ? [mine, ...model.uploaders.filter(u => u !== mine)] : model.uploaders;
   const hasWin = model.uploaders.some(u => u.rid.startsWith('win')), hasLinux = model.uploaders.some(u => u.rid.startsWith('linux'));
-  const upload = (program) => `${program} upload --server ${server} --app NAME --password PASSWORD`;
-  const runTip = "Run it in the build folder (or add --dir). NAME: the game's folder name; PASSWORD: the server's ADMIN_PASSWORD.";
+  const upload = (program) => `${program} upload --server ${server} --app NAME --password ******`;
+  const runTip = "Run it in the build folder (or add --dir). NAME: the game's folder name; ******: the server's ADMIN_PASSWORD.";
   const command = (os, text, tip) => `<span class="os">${esc(os)}</span><code title="${esc(tip)}">${esc(text)}</code><button class="btn" data-copy="${esc(text)}" title="Copies this command.">Copy</button>`;
   const buttons = ordered.map(u =>
-    `<a class="btn ${u === mine ? 'primary' : ''}" href="${esc(u.url)}" download="${esc(u.fileName)}" title="Download ${esc(u.fileName)} for ${esc(u.label)}: one program, nothing to install. Version ${esc(model.version)}, the same as this server.${u === mine && u.rid === visitor ? ' This looks like your system.' : ''}">Uploader for ${esc(u.label)}<small>${bytes(u.size)}</small></a>`).join('');
+    `<a class="btn ${u === mine ? 'primary' : ''}" href="${esc(u.url)}" download="${esc(u.fileName)}" title="Download ${esc(u.fileName)} for ${esc(u.label)}: one program, nothing to install. Version ${esc(model.version)}, the same as this server.${u !== mine ? '' : suggestion.emulated ? ' Your PC has an ARM processor: this x64 version runs on it too.' : ' This looks like your system.'}">Uploader for ${esc(u.label)}<small>${bytes(u.size)}</small></a>`).join('');
   const commands = [
     hasLinux ? command('Get it on Linux', `curl -fLo deveupdater ${server}uploader/linux-$(uname -m) && chmod +x deveupdater`, 'Downloads the uploader for this machine (x64 or ARM) into the current folder and makes it executable.') : '',
     hasWin ? command('Windows', upload('.\\deveupdater.exe'), runTip) : '',
@@ -217,11 +208,11 @@ function uploaderCard(model) {
         ${model.uploadsEnabled ? '' : '<div class="problem" title="Set ADMIN_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.</div>'}
         ${model.uploaders.length
           ? `<div class="commands">${commands}</div>
-             <div class="hint">NAME is the game's folder name (a new name makes a new game), PASSWORD the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent.</div>`
+             <div class="hint">NAME is the game's folder name (a new name makes a new game), ****** the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent. The <a href="uploader">instructions page</a> explains it all without the password: give that link to whoever uploads builds.</div>`
           : `<div class="hint">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href="https://github.com/devedse/DeveUpdater/releases/latest">latest release</a>.</div>`}
       </div>
     </div>
-    ${buttons ? `<div class="actions">${buttons}</div>` : ''}`;
+    <div class="actions">${buttons}<a class="btn" href="uploader" title="A page on how to upload builds, with the downloads and the commands (the password shown as ******). Public: give this link to whoever uploads builds.">Instructions page</a></div>`;
 }
 
 async function refresh() {
@@ -288,7 +279,7 @@ $('#ignore-save').addEventListener('click', async () => {
   } catch (err) { note.textContent = `Could not save it (${err.message}).`; }
 });
 
-detectVisitor().then(rid => { visitor = rid; refresh(); });
+visitorSystem().then(system => { visitor = system; refresh(); });
 refresh();
 setInterval(refresh, 2000);
 </script>

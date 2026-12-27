@@ -71,6 +71,16 @@ public sealed class BackgroundTests
         data.Write("incoming/game/Game/new.pak", TestFolder.Random(10_000, 2));
         var second = await WaitForBuildAsync(client, "game", first.Fingerprint);
         Assert.AreEqual(60_000, second.TotalSize);
+
+        // The new build is live a moment before the watcher notes that it is done (it reads the settings in between;
+        // slow under coverage), so wait for that.
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (second.Activity != null && DateTime.UtcNow < until)
+        {
+            await Task.Delay(100);
+            second = (await client.GetFromJsonAsync("api/apps/game", DeveUpdaterJson.Default.AppInfo))!;
+        }
+
         Assert.IsNull(second.Activity, "nothing left to do");
     }
 

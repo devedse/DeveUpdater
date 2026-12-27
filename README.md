@@ -50,8 +50,10 @@ they open the downloader.
 
 ## Upload a build (instead of copying)
 
-From your build machine, with `deveupdater`: one program, for Windows and Linux (x64 and ARM). Download it from the
-dashboard (**Uploader for Windows** / **Linux**), on Linux with
+From your build machine, with `deveupdater`: one program, for Windows and Linux (x64 and ARM). The page
+`http://server:8080/uploader` explains how to use it and has the downloads (the right one for your PC first), with
+the commands for your server filled in and the password shown as `******`: give that link to whoever uploads builds.
+The dashboard has the downloads too. On Linux:
 
 ```bash
 curl -fLo deveupdater http://server:8080/uploader/linux-$(uname -m) && chmod +x deveupdater

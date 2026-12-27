@@ -261,6 +261,31 @@ public sealed class ServerTests
         Assert.AreEqual("There is no uploader for osx-arm64; this server has it for win-x64, linux-x64, linux-arm64.", await missing.Content.ReadAsStringAsync());
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("uploader/..%2F..%2Fsecret")).StatusCode);
 
+        // The instructions page: public, with this server's address and both downloads, and never the password.
+        host.Put("lowbeam", "Game.exe", [1]);
+        host.Publish("lowbeam");
+        var page = await host.Client.GetAsync("uploader");
+        Assert.AreEqual(HttpStatusCode.OK, page.StatusCode, "public: the link goes to whoever uploads builds");
+        string html = await page.Content.ReadAsStringAsync();
+        StringAssert.Contains(html, "./deveupdater upload --server http://localhost/ --app NAME --password ******");
+        StringAssert.Contains(html, ".\\deveupdater.exe upload --server http://localhost/ --app NAME --password ******");
+        StringAssert.Contains(html, "curl -fLo deveupdater http://localhost/uploader/linux-$(uname -m) &amp;&amp; chmod +x deveupdater");
+        StringAssert.Contains(html, "\"rid\":\"win-x64\",\"label\":\"Windows\",\"url\":\"uploader/win-x64\"");
+        StringAssert.Contains(html, "\"rid\":\"linux-arm64\",\"label\":\"Linux (ARM)\"");
+        StringAssert.Contains(html, "<code class=\"i\">lowbeam</code>", "the games on this server");
+        Assert.DoesNotContain("s3cret", html);
+        Assert.DoesNotContain("{{", html, "every placeholder is filled in");
+        using (var noRedirects = host.Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false }))
+        {
+            var slash = await noRedirects.GetAsync("uploader/");
+            Assert.AreEqual(HttpStatusCode.Redirect, slash.StatusCode, "with a slash the page's relative links would point into uploader/");
+            Assert.AreEqual("../uploader", slash.Headers.Location!.OriginalString);
+        }
+
+        var script = await host.Client.GetAsync("visitor.js");
+        Assert.AreEqual("text/javascript", script.Content.Headers.ContentType!.MediaType);
+        StringAssert.Contains(await script.Content.ReadAsStringAsync(), "function suggestDownload");
+
         using var request = new HttpRequestMessage(HttpMethod.Get, "api/dashboard");
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
         var model = (await (await host.Client.SendAsync(request)).Content.ReadFromJsonAsync(ServerJsonFor.Dashboard))!;
@@ -281,6 +306,9 @@ public sealed class ServerTests
         var model = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
         Assert.IsEmpty(model.Uploaders);
         Assert.IsFalse(model.UploadsEnabled, "no ADMIN_PASSWORD");
+        string page = await host.Client.GetStringAsync("uploader");
+        StringAssert.Contains(page, $"<a href=\"{UploaderFiles.ReleasesUrl}\">latest release</a>");
+        Assert.DoesNotContain("uname -m", page, "no Linux download, so no command for it");
 
         Assert.AreEqual("linux-x64", UploaderFiles.Normalize("linux-x86_64"));
         Assert.AreEqual("linux-x64", UploaderFiles.Normalize("Linux-AMD64"));

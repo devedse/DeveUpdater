@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.HttpOverrides;
 using DeveUpdater.Core;
@@ -53,6 +54,7 @@ forwarded.KnownIPNetworks.Clear();
 forwarded.KnownProxies.Clear();
 app.UseForwardedHeaders(forwarded);
 string dashboardHtml = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.index.html"));
+string visitorJs = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.visitor.js"));
 
 // The dashboard is protected when ADMIN_PASSWORD is set; uploads need it (without it they are switched off);
 // everything players need stays public.
@@ -223,8 +225,12 @@ app.MapGet("/icon/{name}", (string name) =>
     return Icons.LargestPng(ico) is { } png ? Results.Bytes(png, "image/png") : Results.Bytes(ico, "image/x-icon");
 });
 
-// The command line tool (for uploading builds) per system. Public, like the downloaders: it does nothing on this server
-// without the password.
+// The command line tool (for uploading builds): a page on how to use it, and the program per system. Public, like the
+// downloaders, so the link can go to whoever uploads builds: without the password it does nothing on this server.
+app.MapGet("/uploader", (HttpContext context, UploaderFiles uploaders)
+    => context.Request.Path.Value!.EndsWith('/') // its links are relative to /uploader
+        ? Results.Redirect("../uploader")
+        : Results.Content(Dashboard.UploaderPage(uploaders, catalog, options, context), "text/html; charset=utf-8"));
 app.MapGet("/uploader/{rid}", (string rid, UploaderFiles uploaders) =>
 {
     if (uploaders.Find(rid) is { } file)
@@ -336,6 +342,8 @@ admin.MapDelete("/apps/{name}/uploads/{id}", (string name, string id) =>
 // The dashboard.
 app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8"));
 app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
+// Which download suits the visitor's PC (for the dashboard and the player page, so public).
+app.MapGet("/visitor.js", () => Results.Content(visitorJs, "text/javascript; charset=utf-8"));
 app.MapGet("/api/dashboard", (SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders)
     => Results.Json(Dashboard.Build(catalog, sessions, downloaders, uploaders, options), ServerJson.Default.DashboardModel));
 // The ignore list (.dupignore), edited in the dashboard; saving applies it to the current build right away.
@@ -409,6 +417,7 @@ namespace DeveUpdater.Server
     [JsonSerializable(typeof(SessionEntry))]
     [JsonSerializable(typeof(ClientAddresses))]
     [JsonSerializable(typeof(BuiltDownloader))]
+    [JsonSerializable(typeof(List<DashboardUploader>))]
     public sealed partial class ServerJson : JsonSerializerContext;
 
     /// <summary>Builds the dashboard data, the player download page and the CSV export.</summary>
@@ -485,6 +494,38 @@ namespace DeveUpdater.Server
             return csv.ToString();
         }
 
+        /// <summary>
+        /// The public page on how to upload builds with deveupdater: the downloads (Windows and Linux; the page picks x64
+        /// or ARM), and the commands with this server's address filled in. Never the password: that is ******.
+        /// </summary>
+        public static string UploaderPage(UploaderFiles uploaders, AppCatalog catalog, ServerOptions options, HttpContext context)
+        {
+            static string Html(string text) => System.Net.WebUtility.HtmlEncode(text);
+            string server = ServerUrl(context, options).AbsoluteUri;
+            var files = uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList();
+            string curl = !files.Any(f => f.Rid.StartsWith("linux", StringComparison.Ordinal)) ? "" : $"""
+                <div class="label">Or on Linux, from the terminal (it picks x64 or ARM by itself)</div>
+                <div class="cmd"><code>{Html($"curl -fLo deveupdater {server}uploader/linux-$(uname -m) && chmod +x deveupdater")}</code><button data-copy>Copy</button></div>
+                """;
+            string downloads = files.Count == 0
+                ? $"<p class=\"none\">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href=\"{UploaderFiles.ReleasesUrl}\">latest release</a> instead.</p>"
+                : $"""
+                    <div class="downloads" id="downloads"></div>
+                    <noscript><p>{string.Join(" · ", files.Select(f => $"<a href=\"{Html(f.Url)}\">{Html(f.Label)}</a>"))}</p></noscript>
+                    <p class="also" id="also"></p>
+                    <script type="application/json" id="uploaders">{JsonSerializer.Serialize(files, ServerJson.Default.ListDashboardUploader)}</script>
+                    {curl}
+                    """;
+            var names = catalog.Apps.Select(a => $"<code class=\"i\">{Html(a.Name)}</code>").ToList();
+            return UploaderTemplate
+                .Replace("{{downloads}}", downloads, StringComparison.Ordinal)
+                .Replace("{{games}}", names.Count == 0 ? "" : ": " + string.Join(", ", names), StringComparison.Ordinal)
+                .Replace("{{server}}", Html(server), StringComparison.Ordinal)
+                .Replace("{{version}}", Html(DownloaderBuilder.Version), StringComparison.Ordinal);
+        }
+
+        private static readonly string UploaderTemplate = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.uploader.html"));
+
         /// <summary>A small public page with the app's icon and its downloader per system: the link you give players.</summary>
         public static string GetPage(AppState a, ServerOptions options)
         {
@@ -504,29 +545,27 @@ namespace DeveUpdater.Server
                   .btn { display: inline-block; margin: 8px; padding: 12px 22px; border-radius: 6px; border: 2px solid var(--accent); background: var(--accent); color: white; text-decoration: none; font-weight: 600; }
                   .btn.other { background: transparent; color: var(--accent); padding: 8px 16px; font-weight: 500; }
                   #buttons { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
+                  .below { flex-basis: 100%; margin: -2px 0 6px; font-size: 13px; opacity: .75; }
                 </style></head><body><main>
                 <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
                 <h1>{{name}}</h1>
                 <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
                 <div id="buttons">{{buttons}}</div>
+                <script src="../visitor.js"></script>
                 <script>
-                // The player's own system first, the others smaller. Browsers hide the CPU on Windows, except Chrome and
-                // Edge when asked; without an answer it is x64, which Windows on ARM runs too.
+                // The download for the player's PC first, the others smaller (see visitor.js). When none of them runs on
+                // it, they all stay as they are.
                 (async () => {
-                  const ua = navigator.userAgent, platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
-                  const os = /Windows/i.test(ua + platform) ? 'win' : /Android|iPhone|iPad|Mac/i.test(ua) ? null : /Linux|X11/i.test(ua + platform) ? 'linux' : null;
-                  let arch = /aarch64|arm64/i.test(ua + platform) ? 'arm64' : 'x64';
-                  try {
-                    const hints = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
-                    if (hints?.architecture) arch = hints.architecture === 'arm' ? 'arm64' : 'x64';
-                  } catch { }
-                  const mine = os && document.querySelector(`#buttons [data-rid="${os}-${arch}"]`);
-                  if (!mine) return;
+                  const buttons = [...document.querySelectorAll('#buttons [data-rid]')];
+                  const suggestion = suggestDownload(buttons.map(b => b.dataset.rid), await visitorSystem());
+                  if (!suggestion) return;
+                  const mine = buttons.find(b => b.dataset.rid === suggestion.rid);
                   mine.parentElement.prepend(mine);
-                  document.querySelectorAll('#buttons .btn').forEach(b => b.classList.toggle('other', b !== mine));
-                  const lineBreak = document.createElement('div');
-                  lineBreak.style.flexBasis = '100%';
-                  mine.after(lineBreak);
+                  buttons.forEach(b => b.classList.toggle('other', b !== mine));
+                  const below = document.createElement('div');
+                  below.className = 'below';
+                  below.textContent = suggestion.emulated ? 'Your PC has an ARM processor: this version runs on it too.' : '';
+                  mine.after(below);
                 })();
                 </script>
                 </main></body></html>
