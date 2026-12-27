@@ -16,6 +16,7 @@ namespace DeveUpdater.Server;
 /// ADMIN_PASSWORD(_FILE)    (none)        protects the dashboard; downloads stay public
 /// DOWNLOADER_PROJECT       (in image)    the downloader's .csproj, built per app with its icon
 /// DOWNLOADER_RIDS          win-x64,linux-x64
+/// UPLOADER_DIR             (in image)    the command line tool per system, {dir}/{rid}/deveupdater(.exe), offered for download
 /// </code>
 /// </remarks>
 public sealed class ServerOptions
@@ -35,6 +36,9 @@ public sealed class ServerOptions
     public string? DownloaderProject { get; init; }
 
     public IReadOnlyList<string> DownloaderRids { get; init; } = ["win-x64", "linux-x64"];
+
+    /// <summary>The command line tool per system ({dir}/{rid}/deveupdater(.exe)); in the image: /app/uploader.</summary>
+    public string? UploaderDirectory { get; init; }
 
     /// <summary>Whether the background watcher runs (tests drive publishing themselves).</summary>
     public bool RunWatcher { get; init; } = true;
@@ -63,6 +67,7 @@ public sealed class ServerOptions
             AdminPassword = string.IsNullOrEmpty(password) ? null : password,
             DownloaderProject = string.IsNullOrEmpty(project) ? null : project,
             DownloaderRids = (config["DOWNLOADER_RIDS"] ?? "win-x64,linux-x64").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            UploaderDirectory = config["UPLOADER_DIR"] is { Length: > 0 } uploader ? uploader : Path.Combine(AppContext.BaseDirectory, "uploader"),
         };
     }
 

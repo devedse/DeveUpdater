@@ -1,5 +1,20 @@
 # DeveUpdater server. The image keeps the .NET SDK and the downloader's source (with its packages restored), because the
 # server builds a branded downloader per app: `dotnet publish` with the app's icon, name, address and signing key.
+# It also has the uploader (the deveupdater command line tool) for Windows and Linux, x64 and ARM, for download from
+# the dashboard.
+
+# The uploader: built once, on the machine that builds the image (not under emulation), for every system.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0 AS uploader
+ARG BUILD_VERSION=1.0.0
+WORKDIR /src
+COPY global.json Directory.Build.props ./
+COPY DeveUpdater.Core/ DeveUpdater.Core/
+COPY DeveUpdater.Cli/ DeveUpdater.Cli/
+RUN for rid in win-x64 win-arm64 linux-x64 linux-arm64; do \
+      dotnet publish DeveUpdater.Cli/DeveUpdater.Cli.csproj -c Release -r $rid --self-contained \
+        -p:PublishSingleFile=true -p:PublishTrimmed=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none \
+        -p:Version=${BUILD_VERSION} -o /uploader/$rid || exit 1; \
+    done
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG BUILD_VERSION=1.0.0
@@ -29,6 +44,7 @@ RUN for rid in win-x64 linux-x64; do \
         -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:PublishReadyToRun=true || exit 1; \
     done && dotnet nuget locals http-cache --clear && rm -rf /tmp/NuGetScratch*
 COPY --from=build /app /app
+COPY --from=uploader /uploader /app/uploader
 VOLUME /data
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "/app/DeveUpdater.Server.dll"]

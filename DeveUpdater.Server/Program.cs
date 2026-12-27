@@ -24,6 +24,7 @@ var uploads = new UploadReceiver(catalog, signer);
 builder.Services.AddSingleton(uploads);
 var compressionJudge = new BlockCompression.Judge(options.BlockSize, CompressionLevel.Fastest);
 builder.Services.AddSingleton<DownloaderBuilder>();
+builder.Services.AddSingleton<UploaderFiles>();
 builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
 {
@@ -222,6 +223,23 @@ app.MapGet("/icon/{name}", (string name) =>
     return Icons.LargestPng(ico) is { } png ? Results.Bytes(png, "image/png") : Results.Bytes(ico, "image/x-icon");
 });
 
+// The command line tool (for uploading builds) per system. Public, like the downloaders: it does nothing on this server
+// without the password.
+app.MapGet("/uploader/{rid}", (string rid, UploaderFiles uploaders) =>
+{
+    if (uploaders.Find(rid) is { } file)
+    {
+        return Results.File(file.Path, "application/octet-stream", file.FileName);
+    }
+
+    var all = uploaders.All;
+    return Results.Text(
+        all.Count == 0
+            ? $"This server has no uploader files (they come with its Docker image). Get deveupdater from {UploaderFiles.ReleasesUrl}"
+            : $"There is no uploader for {rid}; this server has it for {string.Join(", ", all.Select(u => u.Rid))}.",
+        statusCode: StatusCodes.Status404NotFound);
+});
+
 // Uploads (password required; see UploadReceiver).
 var admin = app.MapGroup("/api/admin");
 admin.MapGet("/info", () => Results.Json(new ServerInfo { Version = DownloaderBuilder.Version, BlockSize = options.BlockSize }, DeveUpdaterJson.Default.ServerInfo));
@@ -318,8 +336,8 @@ admin.MapDelete("/apps/{name}/uploads/{id}", (string name, string id) =>
 // The dashboard.
 app.MapGet("/", () => Results.Content(dashboardHtml, "text/html; charset=utf-8"));
 app.MapGet("/favicon.ico", () => Results.Bytes(Icons.Default, "image/x-icon"));
-app.MapGet("/api/dashboard", (HttpContext context, SessionTracker sessions, DownloaderBuilder downloaders)
-    => Results.Json(Dashboard.Build(catalog, sessions, downloaders, options), ServerJson.Default.DashboardModel));
+app.MapGet("/api/dashboard", (SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders)
+    => Results.Json(Dashboard.Build(catalog, sessions, downloaders, uploaders, options), ServerJson.Default.DashboardModel));
 // The ignore list (.dupignore), edited in the dashboard; saving applies it to the current build right away.
 app.MapGet("/api/dashboard/{name}/ignore", (string name)
     => catalog.Find(name) is { } a ? Results.Text(a.Store.Ignore.Text, "text/plain; charset=utf-8") : Results.NotFound());
@@ -353,8 +371,15 @@ public partial class Program;
 
 namespace DeveUpdater.Server
 {
-    /// <summary>The dashboard's view of the server: one row per app.</summary>
-    public sealed record DashboardModel(string Version, string DataDirectory, double SettleSeconds, bool DownloadersAvailable, IReadOnlyList<DashboardApp> Apps);
+    /// <summary>The dashboard's view of the server: one row per app, and the uploader to download.</summary>
+    public sealed record DashboardModel(
+        string Version,
+        string DataDirectory,
+        double SettleSeconds,
+        bool DownloadersAvailable,
+        IReadOnlyList<DashboardApp> Apps,
+        bool UploadsEnabled,
+        IReadOnlyList<DashboardUploader> Uploaders);
 
     public sealed record DashboardApp(
         string Name,
@@ -376,6 +401,8 @@ namespace DeveUpdater.Server
         IReadOnlyList<DashboardDownloader> Downloaders);
 
     public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status);
+
+    public sealed record DashboardUploader(string Rid, string Label, string Url, string FileName, long Size);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonSerializable(typeof(DashboardModel))]
@@ -420,7 +447,7 @@ namespace DeveUpdater.Server
             _ => rid,
         };
 
-        public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, ServerOptions options) => new(
+        public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, ServerOptions options) => new(
             DownloaderBuilder.Version,
             options.DataDirectory,
             options.Settle.TotalSeconds,
@@ -442,7 +469,9 @@ namespace DeveUpdater.Server
                 a.Store.Ignore.Count,
                 sessions.Active(a.Name),
                 sessions.Recent(a.Name, 25),
-                downloaders.Rids.Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{a.Name}/{r}", downloaders.Status(a.Name, r))).ToList())).ToList());
+                downloaders.Rids.Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{a.Name}/{r}", downloaders.Status(a.Name, r))).ToList())).ToList(),
+            options.AdminPassword != null,
+            uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList());
 
         public static string Csv(IEnumerable<SessionEntry> entries)
         {
@@ -461,7 +490,7 @@ namespace DeveUpdater.Server
         {
             string name = System.Net.WebUtility.HtmlEncode(a.DisplayName);
             var buttons = string.Concat(options.DownloaderRids.Select(r =>
-                $"<a class=\"btn\" href=\"../download/{Uri.EscapeDataString(a.Name)}/{r}\" title=\"Download the {System.Net.WebUtility.HtmlEncode(name)} downloader for {RidLabel(r)}. Run it to install the game and keep it up to date.\">Download for {RidLabel(r)}</a>"));
+                $"<a class=\"btn\" data-rid=\"{r}\" href=\"../download/{Uri.EscapeDataString(a.Name)}/{r}\" title=\"Download the {System.Net.WebUtility.HtmlEncode(name)} downloader for {RidLabel(r)}. Run it to install the game and keep it up to date.\">Download for {RidLabel(r)}</a>"));
             return $$"""
                 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
                 <title>{{name}}</title><link rel="icon" href="../icon/{{Uri.EscapeDataString(a.Name)}}">
@@ -472,12 +501,34 @@ namespace DeveUpdater.Server
                   img { width: 96px; height: 96px; }
                   h1 { margin: 16px 0 8px; font-weight: 600; }
                   p { opacity: .75; line-height: 1.5; }
-                  .btn { display: inline-block; margin: 8px; padding: 12px 22px; border-radius: 6px; background: var(--accent); color: white; text-decoration: none; font-weight: 600; }
+                  .btn { display: inline-block; margin: 8px; padding: 12px 22px; border-radius: 6px; border: 2px solid var(--accent); background: var(--accent); color: white; text-decoration: none; font-weight: 600; }
+                  .btn.other { background: transparent; color: var(--accent); padding: 8px 16px; font-weight: 500; }
+                  #buttons { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
                 </style></head><body><main>
                 <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
                 <h1>{{name}}</h1>
                 <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
-                {{buttons}}
+                <div id="buttons">{{buttons}}</div>
+                <script>
+                // The player's own system first, the others smaller. Browsers hide the CPU on Windows, except Chrome and
+                // Edge when asked; without an answer it is x64, which Windows on ARM runs too.
+                (async () => {
+                  const ua = navigator.userAgent, platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
+                  const os = /Windows/i.test(ua + platform) ? 'win' : /Android|iPhone|iPad|Mac/i.test(ua) ? null : /Linux|X11/i.test(ua + platform) ? 'linux' : null;
+                  let arch = /aarch64|arm64/i.test(ua + platform) ? 'arm64' : 'x64';
+                  try {
+                    const hints = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
+                    if (hints?.architecture) arch = hints.architecture === 'arm' ? 'arm64' : 'x64';
+                  } catch { }
+                  const mine = os && document.querySelector(`#buttons [data-rid="${os}-${arch}"]`);
+                  if (!mine) return;
+                  mine.parentElement.prepend(mine);
+                  document.querySelectorAll('#buttons .btn').forEach(b => b.classList.toggle('other', b !== mine));
+                  const lineBreak = document.createElement('div');
+                  lineBreak.style.flexBasis = '100%';
+                  mine.after(lineBreak);
+                })();
+                </script>
                 </main></body></html>
                 """;
         }

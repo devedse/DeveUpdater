@@ -19,6 +19,7 @@
   header h1 { font-size: 18px; margin: 0; font-weight: 600; }
   header .meta { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
   main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+  #apps { display: grid; gap: 16px; }
   .empty { padding: 32px; text-align: center; color: var(--muted); background: var(--card); border-radius: 8px; border: 1px solid var(--line); }
   .app { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .row { display: grid; grid-template-columns: 64px 1fr auto; gap: 16px; padding: 16px; align-items: start; }
@@ -66,6 +67,12 @@
   dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
   dialog .buttons .note { margin-right: auto; color: var(--muted); }
   button.btn { cursor: pointer; font: inherit; font-size: 13px; }
+  .commands { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 13px; }
+  .commands .os { color: var(--muted); }
+  .commands code { user-select: all; padding: 4px 8px; border-radius: 5px; background: var(--bg); border: 1px solid var(--line); overflow-x: auto; white-space: nowrap; }
+  .commands .btn { padding: 3px 10px; font-size: 12px; }
+  .hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .hint a { color: var(--accent); }
   @media (max-width: 720px) { .row { grid-template-columns: 48px 1fr; } .row img { width: 48px; height: 48px; } .numbers { grid-column: 1 / -1; text-align: left; } .actions { padding-left: 16px; } }
 </style>
 </head>
@@ -75,7 +82,10 @@
   <h1>DeveUpdater</h1>
   <div class="meta" id="meta" title="The server's version and where it keeps its files.">Loading…</div>
 </header>
-<main id="apps"><div class="empty">Loading…</div></main>
+<main>
+  <section class="app" id="uploader" hidden></section>
+  <div id="apps"><div class="empty">Loading…</div></div>
+</main>
 <dialog id="ignore">
   <div class="body">
     <h3 id="ignore-title">Ignore list</h3>
@@ -167,21 +177,86 @@ function appCard(a, model) {
   </section>`;
 }
 
+// The system of whoever looks at the page ("win-x64", "linux-arm64", …), to put their download first. Browsers hide
+// the CPU on Windows, except Chrome and Edge when asked; without an answer it is x64, which Windows on ARM runs too.
+let visitor = null;
+async function detectVisitor() {
+  const ua = navigator.userAgent, platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
+  const os = /Windows/i.test(ua + platform) ? 'win' : /Android|iPhone|iPad|Mac/i.test(ua) ? null : /Linux|X11/i.test(ua + platform) ? 'linux' : null;
+  let arch = /aarch64|arm64/i.test(ua + platform) ? 'arm64' : 'x64';
+  try {
+    const hints = await navigator.userAgentData?.getHighEntropyValues(['architecture']);
+    if (hints?.architecture) arch = hints.architecture === 'arm' ? 'arm64' : 'x64';
+  } catch { }
+  return os ? `${os}-${arch}` : null;
+}
+
+// The uploader (deveupdater, the command line tool) for each system, with the commands to get and run it. Drawn only
+// when it changes, so that a command being selected stays selected.
+let uploaderHtml = '';
+function uploaderCard(model) {
+  const server = new URL('.', location.href).href;
+  const mine = model.uploaders.find(u => u.rid === visitor) ?? model.uploaders[0];
+  const ordered = mine ? [mine, ...model.uploaders.filter(u => u !== mine)] : [];
+  const hasWin = model.uploaders.some(u => u.rid.startsWith('win')), hasLinux = model.uploaders.some(u => u.rid.startsWith('linux'));
+  const upload = (program) => `${program} upload --server ${server} --app NAME --password PASSWORD`;
+  const runTip = "Run it in the build folder (or add --dir). NAME: the game's folder name; PASSWORD: the server's ADMIN_PASSWORD.";
+  const command = (os, text, tip) => `<span class="os">${esc(os)}</span><code title="${esc(tip)}">${esc(text)}</code><button class="btn" data-copy="${esc(text)}" title="Copies this command.">Copy</button>`;
+  const buttons = ordered.map(u =>
+    `<a class="btn ${u === mine ? 'primary' : ''}" href="${esc(u.url)}" download="${esc(u.fileName)}" title="Download ${esc(u.fileName)} for ${esc(u.label)}: one program, nothing to install. Version ${esc(model.version)}, the same as this server.${u === mine && u.rid === visitor ? ' This looks like your system.' : ''}">Uploader for ${esc(u.label)}<small>${bytes(u.size)}</small></a>`).join('');
+  const commands = [
+    hasLinux ? command('Get it on Linux', `curl -fLo deveupdater ${server}uploader/linux-$(uname -m) && chmod +x deveupdater`, 'Downloads the uploader for this machine (x64 or ARM) into the current folder and makes it executable.') : '',
+    hasWin ? command('Windows', upload('.\\deveupdater.exe'), runTip) : '',
+    hasLinux ? command('Linux', upload('./deveupdater'), runTip) : '',
+  ].join('');
+  return `<div class="row">
+      <img src="favicon.ico" alt="">
+      <div>
+        <div class="title"><h2>Uploader</h2><span class="badge" title="The uploader is built together with this server.">deveupdater ${esc(model.version)}</span></div>
+        <div class="activity">Uploads a new build from your PC, sending only what the server does not have yet. Run it in the build folder; it leaves itself out of the build.</div>
+        ${model.uploadsEnabled ? '' : '<div class="problem" title="Set ADMIN_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.</div>'}
+        ${model.uploaders.length
+          ? `<div class="commands">${commands}</div>
+             <div class="hint">NAME is the game's folder name (a new name makes a new game), PASSWORD the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent.</div>`
+          : `<div class="hint">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href="https://github.com/devedse/DeveUpdater/releases/latest">latest release</a>.</div>`}
+      </div>
+    </div>
+    ${buttons ? `<div class="actions">${buttons}</div>` : ''}`;
+}
+
 async function refresh() {
   try {
     const response = await fetch('api/dashboard', { cache: 'no-store' });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     const model = await response.json();
     $('#meta').textContent = `Version ${model.version} · data in ${model.dataDirectory} · a build is published ${model.settleSeconds} s after its files stop changing`;
+    const uploader = uploaderCard(model);
+    if (uploader !== uploaderHtml) { $('#uploader').innerHTML = uploaderHtml = uploader; $('#uploader').hidden = false; }
     const openNow = [...document.querySelectorAll('details')].map(d => d.open);
     $('#apps').innerHTML = model.apps.length
       ? model.apps.map(a => appCard(a, model)).join('')
-      : `<div class="empty">No apps yet. Create a folder <code>incoming/&lt;name&gt;</code> in ${esc(model.dataDirectory)} and copy a build into it.</div>`;
+      : `<div class="empty">No apps yet. Upload a build with the uploader above, or create a folder <code>incoming/&lt;name&gt;</code> in ${esc(model.dataDirectory)} and copy a build into it.</div>`;
     document.querySelectorAll('details').forEach((d, i) => { if (openNow[i] !== undefined) d.open = openNow[i]; });
   } catch (e) {
     $('#meta').textContent = `Cannot reach the server (${e.message}); trying again…`;
   }
 }
+// Copy buttons: the clipboard API needs https (or localhost); on plain http the command is selected and copied the old way.
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-copy]');
+  if (!button) return;
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(button.previousElementSibling);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    document.execCommand('copy');
+  }
+  button.textContent = 'Copied';
+  setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+});
 // The ignore list editor (a dialog, so the refresh every 2 seconds leaves it alone).
 const dialog = $('#ignore'), text = $('#ignore-text'), note = $('#ignore-note');
 let editing = null;
@@ -213,6 +288,7 @@ $('#ignore-save').addEventListener('click', async () => {
   } catch (err) { note.textContent = `Could not save it (${err.message}).`; }
 });
 
+detectVisitor().then(rid => { visitor = rid; refresh(); });
 refresh();
 setInterval(refresh, 2000);
 </script>

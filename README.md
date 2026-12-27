@@ -50,7 +50,15 @@ they open the downloader.
 
 ## Upload a build (instead of copying)
 
-From your build machine, with `deveupdater` from the [latest release](https://github.com/devedse/DeveUpdater/releases/latest):
+From your build machine, with `deveupdater`: one program, for Windows and Linux (x64 and ARM). Download it from the
+dashboard (**Uploader for Windows** / **Linux**), on Linux with
+
+```bash
+curl -fLo deveupdater http://server:8080/uploader/linux-$(uname -m) && chmod +x deveupdater
+```
+
+or from the [latest release](https://github.com/devedse/DeveUpdater/releases/latest). The server hands out the version
+it is itself. Then:
 
 ```bash
 deveupdater upload --server https://updates.example.com --app mygame --dir path/to/build --password <ADMIN_PASSWORD>
@@ -118,7 +126,7 @@ Environment variables (all optional):
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
-| `DOWNLOADER_RIDS` | `win-x64,linux-x64` | Systems to build downloaders for. |
+| `DOWNLOADER_RIDS` | `win-x64,linux-x64` | Systems to build downloaders for; `win-arm64` and `linux-arm64` work too. |
 
 Per game, in `data/apps/<game>/` (also optional):
 

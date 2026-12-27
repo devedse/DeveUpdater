@@ -19,7 +19,7 @@ internal sealed class TestServerHost : IDisposable
 {
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    public TestServerHost(string? password = null, string? downloaderProject = null)
+    public TestServerHost(string? password = null, string? downloaderProject = null, string? uploaderDirectory = null)
     {
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -28,6 +28,7 @@ internal sealed class TestServerHost : IDisposable
             b.UseSetting("BLOCK_SIZE", "4KiB");
             b.UseSetting("SETTLE_SECONDS", "30");
             b.UseSetting("DOWNLOADER_PROJECT", downloaderProject ?? Path.Combine(Data.Path, "no-such.csproj"));
+            b.UseSetting("UPLOADER_DIR", uploaderDirectory ?? Path.Combine(Data.Path, "no-uploader"));
             if (password != null)
             {
                 b.UseSetting("ADMIN_PASSWORD", password);
@@ -231,7 +232,64 @@ public sealed class ServerTests
         Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/index")).StatusCode);
         string get = await host.Client.GetStringAsync("get/g");
         StringAssert.Contains(get, "Download for Windows");
+        StringAssert.Contains(get, "data-rid=\"linux-x64\"", "the page puts the player's own system first");
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("get/nope")).StatusCode);
+    }
+
+    [TestMethod]
+    public async Task Uploader_IsOfferedPerSystem_WithoutThePassword()
+    {
+        using var tools = new TestFolder();
+        tools.Write("win-x64/deveupdater.exe", [1, 1]);
+        tools.Write("linux-arm64/deveupdater", [3, 3, 3]);
+        tools.Write("linux-x64/deveupdater", [2]);
+        tools.Write("win-arm64/deveupdater", [4]); // the wrong name for Windows: not offered
+        tools.Sub("osx-arm64");
+        using var host = new TestServerHost(password: "s3cret", uploaderDirectory: tools.Path);
+
+        var win = await host.Client.GetAsync("uploader/win-x64");
+        Assert.AreEqual(HttpStatusCode.OK, win.StatusCode, "public, like the downloaders");
+        Assert.AreEqual("deveupdater.exe", win.Content.Headers.ContentDisposition!.FileName);
+        CollectionAssert.AreEqual(new byte[] { 1, 1 }, await win.Content.ReadAsByteArrayAsync());
+        var arm = await host.Client.GetAsync("uploader/linux-aarch64");
+        Assert.AreEqual("deveupdater", arm.Content.Headers.ContentDisposition!.FileName, "what uname -m says");
+        CollectionAssert.AreEqual(new byte[] { 3, 3, 3 }, await arm.Content.ReadAsByteArrayAsync());
+        CollectionAssert.AreEqual(new byte[] { 2 }, await host.Client.GetByteArrayAsync("uploader/linux-x86_64"));
+
+        var missing = await host.Client.GetAsync("uploader/osx-arm64");
+        Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.AreEqual("There is no uploader for osx-arm64; this server has it for win-x64, linux-x64, linux-arm64.", await missing.Content.ReadAsStringAsync());
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("uploader/..%2F..%2Fsecret")).StatusCode);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "api/dashboard");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
+        var model = (await (await host.Client.SendAsync(request)).Content.ReadFromJsonAsync(ServerJsonFor.Dashboard))!;
+        Assert.IsTrue(model.UploadsEnabled);
+        CollectionAssert.AreEqual(
+            new[] { "win-x64 Windows uploader/win-x64 deveupdater.exe 2", "linux-x64 Linux uploader/linux-x64 deveupdater 1", "linux-arm64 Linux (ARM) uploader/linux-arm64 deveupdater 3" },
+            model.Uploaders.Select(u => $"{u.Rid} {u.Label} {u.Url} {u.FileName} {u.Size}").ToArray(),
+            "x64 first, Windows before Linux");
+    }
+
+    [TestMethod]
+    public async Task Uploader_WithoutTheFiles_PointsToTheReleases()
+    {
+        using var host = new TestServerHost();
+        var response = await host.Client.GetAsync("uploader/win-x64");
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+        StringAssert.Contains(await response.Content.ReadAsStringAsync(), UploaderFiles.ReleasesUrl);
+        var model = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
+        Assert.IsEmpty(model.Uploaders);
+        Assert.IsFalse(model.UploadsEnabled, "no ADMIN_PASSWORD");
+
+        Assert.AreEqual("linux-x64", UploaderFiles.Normalize("linux-x86_64"));
+        Assert.AreEqual("linux-x64", UploaderFiles.Normalize("Linux-AMD64"));
+        Assert.AreEqual("linux-arm64", UploaderFiles.Normalize("linux-aarch64"));
+        Assert.AreEqual("linux-armv7l", UploaderFiles.Normalize("linux-armv7l"));
+        Assert.AreEqual("win-arm64", UploaderFiles.Normalize("win-arm64"));
+        Assert.AreEqual("nodash", UploaderFiles.Normalize("nodash"));
+        Assert.AreEqual("deveupdater.exe", UploaderFiles.FileNameFor("win-arm64"));
+        Assert.AreEqual("deveupdater", UploaderFiles.FileNameFor("linux-arm64"));
     }
 
     [TestMethod]

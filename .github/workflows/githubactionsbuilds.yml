@@ -72,10 +72,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The ARM ones are built on the same (x64) runners: a self-contained, trimmed single file needs no ARM machine.
         include:
         - rid: win-x64
           os: windows-latest
+        - rid: win-arm64
+          os: windows-latest
         - rid: linux-x64
+          os: ubuntu-latest
+        - rid: linux-arm64
           os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     steps:
