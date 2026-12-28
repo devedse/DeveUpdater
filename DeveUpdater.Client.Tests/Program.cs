@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -15,7 +17,8 @@ using DeveUpdater.Core.Tests;
 using DeveUpdater.Tests;
 
 // Headless checks of the downloader against an in-memory server: install, a download paused half-way, up to date, an
-// automatic update, offline, no build yet, and the "unknown server" message, each rendered (light, and some dark).
+// automatic update, offline, no build yet, unexpected errors, the downloader updating itself, and the "unknown server"
+// message, each rendered (light, and some dark).
 // Screenshots go to the output folder (default artifacts/ui-tests).
 
 AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
@@ -109,8 +112,16 @@ Check(fake.BytesServed - served == 4096, $"one block downloaded ({fake.BytesServ
 Check(model.Detail!.Contains("came from files you already had", StringComparison.Ordinal), "the result says what was reused: " + model.Detail);
 Save(window, output, "updated");
 
-// 3b. A new build is being uploaded: the downloader waits for it (Play still works), then updates by itself.
+// 3b. A new build is being uploaded: the downloader waits for it (Play still works), then updates by itself. Another
+// window, where nothing is installed yet, changes its folder meanwhile: it waits too, then downloads it there.
 var receiver = new DeveUpdater.Core.Uploading.UploadReceiver(catalog, signer);
+var elsewhere = new MainViewModel(context with { InstallDirectoryOverride = Path.Combine(install.Path, "first"), SettingsPath = Path.Combine(install.Path, "elsewhere-settings.json") })
+{
+    View = new ClosingView { Folder = Path.Combine(install.Path, "second") },
+    Handler = fake,
+    WaitInterval = TimeSpan.FromMilliseconds(100),
+};
+Await(elsewhere.CheckAsync());
 using (var next = new TestFolder())
 {
     foreach (var f in Directory.EnumerateFiles(server["incoming/game1/win-x64"], "*", SearchOption.AllDirectories))
@@ -130,6 +141,14 @@ using (var next = new TestFolder())
     Check(model.State == ScreenState.WaitingForBuild && model.ButtonText == "Play" && model.MainActionCommand.CanExecute(null), $"while a build is uploaded the downloader waits, and Play still works: {model.State}, {model.ButtonText}");
     Check(model.Status.Contains("being uploaded", StringComparison.Ordinal), "it says why it waits: " + model.Status);
     Save(window, output, "waiting-for-upload");
+    var moving = elsewhere.ChangeFolderCommand.ExecuteAsync(null);
+    until = DateTime.UtcNow.AddSeconds(30);
+    while (elsewhere.State != ScreenState.WaitingForBuild && DateTime.UtcNow < until)
+    {
+        Pump();
+    }
+
+    Check(elsewhere.State == ScreenState.WaitingForBuild && elsewhere.ButtonText == "Waiting…" && !moving.IsCompleted, $"a folder changed while a build is uploaded waits for it: {elsewhere.State}, {elsewhere.ButtonText}");
     foreach (var range in upload.Missing())
     {
         using var blocks = new MemoryStream(DeveUpdater.Core.Uploading.BlockCompression.ReadBlocks(next.Path, upload.Index.Find(range.Path)!, 4096, range.First, range.Count));
@@ -139,6 +158,8 @@ using (var next = new TestFolder())
     receiver.Finish(upload);
     Await(waiting);
     Check(model.State == ScreenState.UpToDate && File.ReadAllText(Path.Combine(install.Path, "Unreal Game 1", "Game", "Config", "DefaultGame.ini")).Contains("New=1", StringComparison.Ordinal), "after the upload it updated by itself");
+    Await(moving);
+    Check(elsewhere.State == ScreenState.UpToDate && File.Exists(Path.Combine(install.Path, "second", "Game", "Config", "DefaultGame.ini")), "and the window whose folder changed downloaded it into the new folder: " + elsewhere.State);
     pak = File.ReadAllBytes(Path.Combine(install.Path, "Unreal Game 1", "Game", "Content", "Paks", "pakchunk0-Windows.pak"));
 }
 
@@ -192,6 +213,11 @@ fake.Intercept = _ => throw new HttpRequestException("No such host is known.");
 Await(model.CheckAsync());
 Check(model.State == ScreenState.UpToDate && model.Error!.Contains("Could not reach the server", StringComparison.Ordinal), "offline with an installed game: Play, and why it could not check");
 Save(window, output, "offline");
+
+// 6b. A server that answers with an error is not "offline": that is said as it is, without offering Play.
+fake.Intercept = _ => new HttpResponseMessage(HttpStatusCode.InternalServerError);
+Await(model.CheckAsync());
+Check(model.State == ScreenState.Failed && model.ButtonText == "Try again" && model.Error!.Contains("500", StringComparison.Ordinal), $"a server error is shown as it is: {model.State}, {model.Error}");
 fake.Intercept = null;
 
 // 7. The server has no build yet.
@@ -226,11 +252,60 @@ var switching = new MainViewModel(context with { SettingsPath = Path.Combine(ins
     View = closed,
     Handler = fake,
     FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm),
-    SwitchTo = (_, native, _) => Task.FromResult(++switches == 1 && native.Rid == "win-arm64"),
+    SwitchTo = (_, native, _, _) => Task.FromResult(++switches == 1 && native.Rid == "win-arm64"),
 };
 Await(switching.StartAsync());
 Await(switching.SwitchDownloaderCommand.ExecuteAsync(null));
 Check(switches == 1 && closed.Closed, "Switch to it: gets the ARM downloader and closes, so that one takes over");
+
+// Switching takes a while: meanwhile the window is busy (the big button stops it), and when it does not work out this
+// one carries on where it was.
+var slow = new TaskCompletionSource<bool>();
+Func<CancellationToken, Task<bool>> answer = token => slow.Task.WaitAsync(token);
+var busy = new MainViewModel(context with { SettingsPath = Path.Combine(install.Path, "arm3-settings.json") })
+{
+    View = window,
+    Handler = fake,
+    FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm),
+    SwitchTo = (_, _, progress, token) =>
+    {
+        progress.Report(new UpdateProgress(UpdateStage.Downloading, 12_000_000, 30_000_000, "Updating the downloader"));
+        return answer(token);
+    },
+};
+window.Content = busy;
+Await(busy.StartAsync());
+var before = (busy.State, busy.Status);
+var switchingNow = busy.SwitchDownloaderCommand.ExecuteAsync(null);
+until = DateTime.UtcNow.AddSeconds(10);
+while (busy.Detail == null && DateTime.UtcNow < until)
+{
+    Pump();
+}
+
+Check(busy.State == ScreenState.Working && busy.ButtonText == "Cancel" && busy.MainActionCommand.CanExecute(null) && !busy.ChangeFolderCommand.CanExecute(null)
+    && !busy.KeepDownloaderCommand.CanExecute(null) && !busy.SwitchDownloaderCommand.CanExecute(null), $"while switching the window is busy, and only Cancel can be clicked: {busy.State}, {busy.ButtonText}");
+Check(busy.Status.Contains("Getting the Windows ARM64 version", StringComparison.Ordinal) && busy.Detail!.Contains(" of ", StringComparison.Ordinal), $"it says what it downloads, and how far: {busy.Status} {busy.Detail}");
+Save(window, output, "switching");
+Await(busy.MainActionCommand.ExecuteAsync(null));
+Await(switchingNow);
+Check((busy.State, busy.Status) == before && busy.HasNativeQuestion && busy.Error == null, $"Cancel stops switching: back where it was, and the question stays ({busy.State}, {busy.Status})");
+answer = _ => Task.FromException<bool>(new InvalidOperationException("The new file is damaged."));
+Await(busy.SwitchDownloaderCommand.ExecuteAsync(null));
+Check((busy.State, busy.Status) == before && !busy.HasNativeQuestion && busy.Error!.Contains("The new file is damaged.", StringComparison.Ordinal), $"when switching fails this one carries on, saying why ({busy.State}, {busy.Status}): {busy.Error}");
+
+// A downloader started again because its new version could not take its place: it does not try again in this run
+// (no endless download and restart), and says why.
+var failedSelf = new MainViewModel(context with { SelfUpdateFailed = "Access to the path 'Game Downloader.exe.old' is denied.", SettingsPath = Path.Combine(install.Path, "arm4-settings.json") })
+{
+    View = window,
+    Handler = fake,
+    FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm),
+};
+window.Content = failedSelf;
+Await(failedSelf.StartAsync());
+Check(failedSelf.State == ScreenState.UpToDate && failedSelf.Notice!.Contains("is denied", StringComparison.Ordinal) && !failedSelf.HasNativeQuestion, "after its update failed, the downloader says why and does not update or switch in this run: " + failedSelf.Notice);
+Save(window, output, "self-update-failed");
 
 // 7c. A Linux PC, and the game only has a Windows build: the downloader says so and offers it (with Proton or Wine);
 // the answer is kept, and once there is a Linux build it switches to that one by itself.
@@ -263,6 +338,57 @@ Await(native.StartAsync());
 Check(native.State == ScreenState.UpToDate && File.Exists(Path.Combine(install.Path, "wingame", "WinGame.x86_64")) && !File.Exists(Path.Combine(install.Path, "wingame", "WinGame.exe")), "once there is a Linux build it switches to that one: " + native.State);
 Check(fake.BytesServed - servedBefore < 300_000, $"the data both builds share is not downloaded again ({fake.BytesServed - servedBefore} bytes)");
 fake.HonorPlatform = false;
+
+// 7d. An error nobody expected is shown instead of closing the downloader: here the AggregateException a parallel loop
+// gives when a disk cannot be read.
+var broken = new MainViewModel(context, _ => throw new AggregateException(new IOException("The disk could not be read."))) { View = window, Handler = fake };
+window.Content = broken;
+Await(broken.StartAsync());
+Check(broken.State == ScreenState.Failed && broken.Error == "The disk could not be read.", "an unexpected error is shown, with the real reason: " + broken.Error);
+Save(window, output, "unexpected-error");
+Await(broken.MainActionCommand.ExecuteAsync(null));
+Check(broken.State == ScreenState.Failed, "Try again with the same error: still shown, still running");
+int engines = 0;
+var flaky = new MainViewModel(context, o => ++engines > 1 ? throw new AggregateException(new InvalidOperationException("Something unexpected.")) : new UpdateEngine(o)) { View = window, Handler = fake };
+Await(flaky.CheckAsync());
+Check(flaky.State == ScreenState.UpToDate, "(the game is installed and current)");
+Await(flaky.MainActionCommand.ExecuteAsync(null));
+Check(flaky.Error == "The game could not be started: Something unexpected.", "an unexpected error on Play is shown: " + flaky.Error);
+Await(flaky.CheckAllFilesCommand.ExecuteAsync(null));
+Check(flaky.State == ScreenState.Failed && flaky.Error == "Something unexpected.", "an unexpected error while updating is shown: " + flaky.Error);
+
+// 7e. The downloader updating itself: which versions it takes, the download giving up when nothing arrives, and the
+// new version taking the old one's place.
+var offered = new DeveUpdater.Core.DownloaderInfo { Version = "2.0.0", Size = 1, Sha256 = "aa", Signature = "" };
+Check(SelfUpdate.Wanted(offered, "1.0.0", () => "aa") && !SelfUpdate.Wanted(offered with { Version = "0.9.0" }, "1.0.0", () => "bb"), "a newer downloader is taken, an older one not");
+Check(SelfUpdate.Wanted(offered with { Version = "1.0.0" }, "1.0.0", () => "bb"), "the same version with another file (a new icon or name) is taken");
+Check(!SelfUpdate.Wanted(offered with { Version = "1.0.0" }, "1.0.0", () => "AA") && !SelfUpdate.Wanted(offered with { Version = "1.0.0" }, "1.0.0", () => null), "the same version and file (as after updating) is not, so it cannot loop; nor when the file cannot be read");
+using (var self = new TestFolder())
+using (var client = new ServerClient(FakeServer.Address, "game1", "1.0.0", fake))
+{
+    string downloaded = Path.Combine(self.Path, "downloaded");
+    var reports = new Reports();
+    fake.Intercept = r => r.RequestUri!.AbsolutePath.StartsWith("/download/", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallingStream(1000)) } : null;
+    var clock = Stopwatch.StartNew();
+    var download = SelfUpdate.DownloadAsync(client, "win-x64", downloaded, 5000, reports, TimeSpan.FromMilliseconds(300), CancellationToken.None);
+    Await(download);
+    Check(!download.Result && clock.Elapsed < TimeSpan.FromSeconds(20) && reports.Done == 1000, $"a new downloader that stops arriving is given up on, so this one carries on (after {clock.Elapsed.TotalSeconds:0.0} s, {reports.Done} bytes shown)");
+    fake.Intercept = r => r.RequestUri!.AbsolutePath.StartsWith("/download/", StringComparison.Ordinal) ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[5000]) } : null;
+    download = SelfUpdate.DownloadAsync(client, "win-x64", downloaded, 5000, reports, TimeSpan.FromMilliseconds(300), CancellationToken.None);
+    Await(download);
+    Check(download.Result && new FileInfo(downloaded).Length == 5000 && reports.Done == 5000, "a new downloader that arrives is downloaded, showing its progress");
+    fake.Intercept = null;
+
+    string program = Path.Combine(self.Path, "Game Downloader.exe"), fresh = Path.Combine(self.Path, ".Game Downloader.exe.new");
+    File.WriteAllText(program, "old");
+    File.WriteAllText(fresh, "new");
+    File.WriteAllText(program + ".old", "older");
+    File.SetAttributes(program + ".old", FileAttributes.ReadOnly); // on Windows this used to make every update fail
+    Check(SelfUpdate.Replace(fresh, program) == null && File.ReadAllText(program) == "new" && File.ReadAllText(program + ".old") == "old" && !File.Exists(SelfUpdate.Incoming(program)),
+        "the new version takes the program's place, also when an earlier update left a read-only .old behind");
+    File.Delete(fresh);
+    Check(SelfUpdate.Replace(fresh, program) is { } why && File.ReadAllText(program) == "new" && !File.Exists(SelfUpdate.Incoming(program)), "when it cannot, the program stays as it was and the reason is known");
+}
 
 // 8. A downloader that does not know its server.
 window.Content = new ProblemViewModel(ClientContext.Create([], out var problem) == null ? problem! : "?");
@@ -334,12 +460,70 @@ static void Save(Window window, string output, string name)
     Console.WriteLine("  " + name + ".png");
 }
 
-/// <summary>A window stand-in that only notes that the downloader closed itself.</summary>
+/// <summary>A window stand-in that notes that the downloader closed itself, and picks <see cref="Folder"/> when asked.</summary>
 sealed class ClosingView : IViewServices
 {
     public bool Closed { get; private set; }
 
-    public Task<string?> PickFolderAsync(string title, string start) => Task.FromResult<string?>(null);
+    public string? Folder { get; init; }
+
+    public Task<string?> PickFolderAsync(string title, string start) => Task.FromResult(Folder);
 
     public void Close() => Closed = true;
+}
+
+/// <summary>Keeps the last progress report (right away, unlike <see cref="Progress{T}"/>).</summary>
+sealed class Reports : IProgress<UpdateProgress>
+{
+    private long _done;
+
+    public long Done => Interlocked.Read(ref _done);
+
+    public void Report(UpdateProgress value) => Interlocked.Exchange(ref _done, value.Done);
+}
+
+/// <summary>A response that sends a few bytes and then nothing more, like a dropped connection.</summary>
+sealed class StallingStream(int first) : Stream
+{
+    private bool _sent;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (!_sent)
+        {
+            _sent = true;
+            return Math.Min(first, buffer.Length);
+        }
+
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+        return 0;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

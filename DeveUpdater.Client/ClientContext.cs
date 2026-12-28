@@ -27,6 +27,19 @@ public sealed record ClientContext
     /// <summary>An install folder given on the command line, which wins over the saved one.</summary>
     public string? InstallDirectoryOverride { get; init; }
 
+    /// <summary>
+    /// The command line this downloader was started with. Its new version is started with it too, so a first run with
+    /// --dir E:\Game still uses that folder after updating itself.
+    /// </summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
+
+    /// <summary>
+    /// Why this downloader's new version could not take its place, when it was started again because of that (see
+    /// <see cref="SelfUpdate.FailedSwitch"/>). It then does not update itself in this run, so it cannot download and
+    /// restart forever.
+    /// </summary>
+    public string? SelfUpdateFailed { get; init; }
+
     /// <summary>This program's version (the server's version when it built it; 1.0.0 in development).</summary>
     public static string Version { get; } = typeof(ClientContext).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
 
@@ -136,6 +149,7 @@ public sealed record ClientContext
                 PublicKey = Convert.FromBase64String(branding.PublicKey),
                 Branded = true,
                 InstallDirectoryOverride = dir,
+                Arguments = args,
             };
         }
 
@@ -152,6 +166,7 @@ public sealed record ClientContext
             Server = new Uri(server),
             PublicKey = Arg("--key") is { } key ? Convert.FromBase64String(key) : null,
             InstallDirectoryOverride = dir,
+            Arguments = args,
         };
     }
 

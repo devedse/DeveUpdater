@@ -70,6 +70,10 @@ public sealed partial class MainViewModel : ObservableObject
         _context = context;
         _newEngine = newEngine ?? (o => new UpdateEngine(o));
         InstallDirectory = context.InstallDirectory;
+        if (context.SelfUpdateFailed is { } why)
+        {
+            Notice = $"This downloader could not replace itself with its new version ({why.TrimEnd('.')}). It carries on as it is; if this keeps happening, download the downloader again from the game's download page.";
+        }
     }
 
     public IViewServices? View { get; set; }
@@ -88,7 +92,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ButtonText), nameof(ButtonTip), nameof(IsWorking), nameof(CanChangeFolder), nameof(ShowCheckAll))]
-    [NotifyCanExecuteChangedFor(nameof(MainActionCommand), nameof(ChangeFolderCommand), nameof(CheckAllFilesCommand), nameof(SwitchDownloaderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(MainActionCommand), nameof(ChangeFolderCommand), nameof(CheckAllFilesCommand), nameof(SwitchDownloaderCommand), nameof(KeepDownloaderCommand))]
     private ScreenState _state;
 
     /// <summary>One line on what is going on: "Update available: 412 MB to download".</summary>
@@ -112,6 +116,10 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private string? _error;
 
+    /// <summary>Something to know about this downloader itself: why it could not update itself (see <see cref="ClientContext.SelfUpdateFailed"/>).</summary>
+    [ObservableProperty]
+    private string? _notice;
+
     [ObservableProperty]
     private string _installDirectory;
 
@@ -131,11 +139,17 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Finds the downloader made for this PC's processor (see <see cref="SelfUpdate.FindNativeAsync"/>); tests replace it.</summary>
     public Func<ServerClient, CancellationToken, Task<SelfUpdate.NativeDownloader?>>? FindNative { get; init; }
 
-    /// <summary>Switches to it (see <see cref="SelfUpdate.SwitchAsync"/>); true when this process should exit. Tests replace it.</summary>
-    public Func<ServerClient, SelfUpdate.NativeDownloader, CancellationToken, Task<bool>>? SwitchTo { get; init; }
+    /// <summary>Switches to it (see <see cref="SelfUpdate.SwitchAsync"/>), reporting the download; true when this process should exit. Tests replace it.</summary>
+    public Func<ServerClient, SelfUpdate.NativeDownloader, IProgress<UpdateProgress>, CancellationToken, Task<bool>>? SwitchTo { get; init; }
 
     private SelfUpdate.NativeDownloader? _native;
     private bool _askedNative;
+
+    /// <summary>Whether a new version of this downloader is being downloaded (its progress is shown only then).</summary>
+    private bool _updatingSelf;
+
+    /// <summary>Whether <see cref="SwitchDownloaderCommand"/> is running (the big button then stops it).</summary>
+    private bool _switching;
 
     /// <summary>The system whose build is installed when the game has none for this PC (see <see cref="ClientSettings.OtherBuild"/>); null: this PC's.</summary>
     private string? _platform;
@@ -149,6 +163,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasNativeQuestion))]
+    [NotifyCanExecuteChangedFor(nameof(SwitchDownloaderCommand), nameof(KeepDownloaderCommand))]
     private string? _nativeQuestion;
 
     public bool HasNativeQuestion => NativeQuestion != null;
@@ -178,6 +193,7 @@ public sealed partial class MainViewModel : ObservableObject
         ScreenState.UpdateAvailable => "Downloads only what changed since your version, then you can play.",
         ScreenState.NeedsRepair => "Some installed files were changed or removed; this puts them back (downloading only what is needed).",
         ScreenState.UpToDate => $"Starts {DisplayName} and closes this window.",
+        ScreenState.Working when _switching => "Stops getting the other version of this downloader; this one carries on.",
         ScreenState.Working => "Stops now. What was downloaded so far is kept and used next time.",
         ScreenState.Checking => "Asking the server for the newest build.",
         ScreenState.WaitingForBuild => Installed ? $"Starts the version of {DisplayName} you have now. The new build is downloaded when it is ready (next time you open this, or right away if you leave this window open)." : "The new build is being uploaded to the server; the download starts by itself when it is ready.",
@@ -199,11 +215,41 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>
     /// When the window opens: update the downloader itself if needed, then compare with the server; wait while a new
     /// build is being uploaded; update right away when an update is available (unless the player is being asked
-    /// whether to switch to the downloader made for their processor: that waits for the answer).
+    /// whether to switch to the downloader made for their processor: that waits for the answer). Never throws: what
+    /// goes wrong is shown.
     /// </summary>
     public async Task StartAsync()
     {
-        if (!await CheckAsync(selfUpdate: true))
+        try
+        {
+            if (!await CheckAsync(selfUpdate: true))
+            {
+                return;
+            }
+
+            if (State == ScreenState.WaitingForBuild)
+            {
+                await WaitForBuildAsync();
+            }
+            else if (State == ScreenState.UpdateAvailable && !HasNativeQuestion)
+            {
+                await UpdateAsync(checkAll: false);
+            }
+        }
+        catch (Exception e)
+        {
+            Fail(e);
+        }
+    }
+
+    /// <summary>
+    /// While a new build is being uploaded: asks the server again every <see cref="WaitInterval"/> until it is ready,
+    /// then downloads it, as the window said it would (whether the window opened this way or the folder was changed
+    /// meanwhile).
+    /// </summary>
+    private async Task WaitForBuildAsync()
+    {
+        if (State != ScreenState.WaitingForBuild)
         {
             return;
         }
@@ -217,16 +263,19 @@ public sealed partial class MainViewModel : ObservableObject
             }
         }
 
-        if (State == ScreenState.UpdateAvailable && !HasNativeQuestion)
+        if (State is ScreenState.NotInstalled or ScreenState.UpdateAvailable && !HasNativeQuestion)
         {
             await UpdateAsync(checkAll: false);
         }
     }
 
-    private bool CanSwitch => HasNativeQuestion && !IsWorking;
+    private bool CanAnswerNative => HasNativeQuestion && !IsWorking;
 
-    /// <summary>Replaces this downloader with the one made for this PC's processor, and starts that one.</summary>
-    [RelayCommand(CanExecute = nameof(CanSwitch))]
+    /// <summary>
+    /// Replaces this downloader with the one made for this PC's processor, and starts that one. Meanwhile the window is
+    /// busy (the big button stops it); when it does not work out, this one carries on where it was.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanAnswerNative))]
     private async Task SwitchDownloaderAsync()
     {
         if (_native is not { } native)
@@ -235,12 +284,22 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         string label = Platforms.Label(native.Rid);
+        var (state, status, detail) = (State, Status, Detail);
+        _switching = true;
+        State = ScreenState.Working;
         Status = $"Getting the {label} version of this downloader…";
         Error = null;
+        Detail = null;
+        StepText = null;
+        IsIndeterminate = true;
+        bool stopped = false;
+        using var cancel = _cancel = new CancellationTokenSource();
         try
         {
-            using var engine = NewEngine(await _context.PublicKeyAsync(CancellationToken.None));
-            if (await (SwitchTo ?? SelfUpdate.SwitchAsync)(engine.Server, native, CancellationToken.None))
+            using var engine = NewEngine(await _context.PublicKeyAsync(cancel.Token));
+            _updatingSelf = true;
+            var progress = new Progress<UpdateProgress>(p => ShowSelfUpdate(p, $"Getting the {label} version of this downloader…"));
+            if (await (SwitchTo ?? ((server, n, p, token) => SelfUpdate.SwitchAsync(_context, server, n, p, token)))(engine.Server, native, progress, cancel.Token))
             {
                 Status = $"Starting the {label} version of this downloader…";
                 View?.Close();
@@ -249,9 +308,25 @@ public sealed partial class MainViewModel : ObservableObject
 
             Error = $"The {label} version could not be downloaded; this one carries on.";
         }
-        catch (Exception e) when (e is UpdateException or HttpRequestException or IOException or UnauthorizedAccessException)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            Error = $"The {label} version could not be downloaded ({e.Message}); this one carries on.";
+            stopped = true; // the player stopped it: the question stays, so they can still choose
+        }
+        catch (Exception e)
+        {
+            Error = $"The {label} version could not be downloaded ({Message(e)}); this one carries on.";
+        }
+        finally
+        {
+            _updatingSelf = false;
+            _switching = false;
+            _cancel = null;
+        }
+
+        (State, Status, Detail) = (state, status, detail);
+        if (stopped)
+        {
+            return;
         }
 
         NativeQuestion = null;
@@ -262,8 +337,10 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    private bool CanKeep => HasNativeQuestion && !_switching;
+
     /// <summary>Keeps this downloader and remembers it (no more asking); a pending update starts now.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanKeep))]
     private async Task KeepDownloaderAsync()
     {
         _context.RememberKeepThisDownloader();
@@ -273,6 +350,20 @@ public sealed partial class MainViewModel : ObservableObject
         {
             await UpdateAsync(checkAll: false);
         }
+    }
+
+    /// <summary>Shows the download of a new version of this downloader (<see cref="SelfUpdate"/>) on the bar.</summary>
+    private void ShowSelfUpdate(UpdateProgress p, string text)
+    {
+        if (!_updatingSelf)
+        {
+            return; // a late report, after it finished
+        }
+
+        Status = text;
+        IsIndeterminate = p.Total <= 0;
+        Progress = p.Fraction * 100;
+        Detail = p.Total > 0 ? $"{Format.Bytes(p.Done)} of {Format.Bytes(p.Total)}" : null;
     }
 
     /// <summary>Asks the server and shows the result; returns false when it failed.</summary>
@@ -294,7 +385,10 @@ public sealed partial class MainViewModel : ObservableObject
             _offer = null;
             byte[] key = await _context.PublicKeyAsync(CancellationToken.None);
             using var engine = NewEngine(key);
-            if (selfUpdate && await SelfUpdate.TryUpdateAsync(_context, engine.Server, CancellationToken.None))
+
+            // Not after its new version could not take its place: that would only download and restart again.
+            selfUpdate &= _context.SelfUpdateFailed == null;
+            if (selfUpdate && await UpdateSelfAsync(engine.Server))
             {
                 Status = "Starting the new version of this downloader…";
                 View?.Close();
@@ -307,7 +401,6 @@ public sealed partial class MainViewModel : ObservableObject
                 _native = native;
                 _askedNative = true;
                 NativeQuestion = $"This PC has an ARM processor, and there is a {Platforms.Label(native.Rid)} version of this downloader: it checks and installs {DisplayName} faster. You get the same game either way.";
-                SwitchDownloaderCommand.NotifyCanExecuteChanged();
             }
 
             var check = await engine.CheckAsync();
@@ -363,15 +456,70 @@ public sealed partial class MainViewModel : ObservableObject
 
             return true;
         }
-        catch (Exception e) when (e is UpdateException or HttpRequestException or IOException or UnauthorizedAccessException or FormatException or TaskCanceledException)
+        catch (Exception e)
         {
             Fail(e);
-            if (File.Exists(Path.Combine(InstallDirectory, ".deveupdater", "installed.json")))
+
+            // Only when the server could not be reached: an answer such as "unknown app" or a server error is shown as it is.
+            if (IsOffline(e) && CanPlayOffline())
             {
                 Status = "Could not reach the server. You can still play the version you have.";
                 State = ScreenState.UpToDate;
             }
 
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Updates this downloader itself when the server has a newer one (see <see cref="SelfUpdate.TryUpdateAsync"/>),
+    /// showing "Updating the downloader…" and a bar while the new one downloads; true when this process should exit.
+    /// </summary>
+    private async Task<bool> UpdateSelfAsync(ServerClient server)
+    {
+        _updatingSelf = true;
+        try
+        {
+            return await SelfUpdate.TryUpdateAsync(_context, server, new Progress<UpdateProgress>(p => ShowSelfUpdate(p, "Updating the downloader…")), CancellationToken.None);
+        }
+        finally
+        {
+            _updatingSelf = false;
+            if (State == ScreenState.Checking)
+            {
+                Status = "Connecting to the server…"; // this one carries on (no newer one, or its download stopped)
+                IsIndeterminate = true;
+                Detail = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> means the server could not be reached (no network, no answer in time), rather than
+    /// that it answered with an error.
+    /// </summary>
+    private static bool IsOffline(Exception e) => e switch
+    {
+        HttpRequestException http => http.StatusCode == null,
+        OperationCanceledException or TimeoutException or System.Net.Sockets.SocketException => true,
+        UpdateException { InnerException: { } inner } => inner is IOException || IsOffline(inner), // ServerClient wraps network problems
+        _ => false,
+    };
+
+    /// <summary>
+    /// Whether the installed game can be played without the server: something is installed, and an install that was
+    /// interrupted while its files were moved into place could be finished first (else Play would start a half-installed game).
+    /// </summary>
+    private bool CanPlayOffline()
+    {
+        try
+        {
+            using var engine = NewEngine(_context.PublicKey ?? []);
+            engine.FinishInterruptedInstall();
+            return engine.State.Fingerprint != null;
+        }
+        catch (Exception)
+        {
             return false;
         }
     }
@@ -395,9 +543,16 @@ public sealed partial class MainViewModel : ObservableObject
                 break;
             case ScreenState.OtherBuildOffered when _offer is { } offer:
                 _context.RememberOtherBuild(offer.Platform);
-                if (await CheckAsync() && State is ScreenState.NotInstalled or ScreenState.UpdateAvailable)
+                if (await CheckAsync())
                 {
-                    await UpdateAsync(checkAll: false);
+                    if (State is ScreenState.NotInstalled or ScreenState.UpdateAvailable)
+                    {
+                        await UpdateAsync(checkAll: false);
+                    }
+                    else
+                    {
+                        await WaitForBuildAsync();
+                    }
                 }
 
                 break;
@@ -423,7 +578,10 @@ public sealed partial class MainViewModel : ObservableObject
 
         InstallDirectory = folder;
         _context.RememberInstallDirectory(folder);
-        await CheckAsync();
+        if (await CheckAsync())
+        {
+            await WaitForBuildAsync(); // a new build being uploaded right now: wait for it there too
+        }
     }
 
     /// <summary>Plans, downloads, builds and installs; starts over by itself when the server gets a newer build meanwhile.</summary>
@@ -447,16 +605,16 @@ public sealed partial class MainViewModel : ObservableObject
             Status = "Up to date. Ready to play.";
             _context.RememberInstallDirectory(InstallDirectory);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
             State = ScreenState.Failed;
             Status = "Stopped. What was downloaded so far is kept and used next time.";
             StepText = null;
             Detail = null;
         }
-        catch (Exception e) when (e is UpdateException or IOException or UnauthorizedAccessException or HttpRequestException or FormatException)
+        catch (Exception e)
         {
-            Fail(e);
+            Fail(e); // also what nobody expected (a parallel loop's AggregateException when a disk cannot be read)
         }
         finally
         {
@@ -517,6 +675,7 @@ public sealed partial class MainViewModel : ObservableObject
         try
         {
             using var engine = NewEngine(_context.PublicKey ?? []);
+            engine.FinishInterruptedInstall(); // an install that was interrupted half-way is finished before the game starts
             if (engine.Launch() == null)
             {
                 Error = "The server does not say which program starts the game. Ask the server owner to set \"launch\" in the app's settings.json.";
@@ -529,19 +688,33 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Error = e.Message;
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidDataException)
+        catch (Exception e)
         {
-            Error = $"The game could not be started: {e.Message}";
+            Error = $"The game could not be started: {Message(e)}";
         }
     }
+
+    /// <summary>Shows an error nobody expected (the app's last resort) instead of the downloader closing without a word.</summary>
+    public void ShowError(Exception e) => Fail(e);
 
     private void Fail(Exception e)
     {
         State = ScreenState.Failed;
         Status = "Something went wrong.";
-        Error = e.Message;
+        Error = Message(e);
         StepText = null;
         Detail = null;
         IsIndeterminate = false;
     }
+
+    /// <summary>
+    /// The words for <paramref name="e"/>. A parallel loop wraps the real problem (a disk that cannot be read) in an
+    /// AggregateException, whose own message says nothing useful; a request that timed out only says "canceled".
+    /// </summary>
+    internal static string Message(Exception e) => e switch
+    {
+        AggregateException { InnerExceptions.Count: > 0 } all => Message(all.InnerExceptions[0]),
+        OperationCanceledException => "The server did not answer in time.",
+        _ => e.Message,
+    };
 }

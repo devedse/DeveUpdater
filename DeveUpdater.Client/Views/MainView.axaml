@@ -45,6 +45,9 @@
       <TextBlock Text="{Binding Error}" Foreground="#C0392B" TextWrapping="Wrap"
                  IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
                  ToolTip.Tip="Why the last attempt did not work." />
+      <TextBlock Text="{Binding Notice}" Opacity="0.75" TextWrapping="Wrap"
+                 IsVisible="{Binding Notice, Converter={x:Static ObjectConverters.IsNotNull}}"
+                 ToolTip.Tip="Why this downloader is not its newest version. The game itself is not affected." />
     </StackPanel>
 
     <!-- Where the game goes. -->
