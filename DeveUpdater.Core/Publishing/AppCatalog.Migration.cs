@@ -119,7 +119,7 @@ public sealed partial class AppCatalog
         Migrated = notes;
     }
 
-    /// <summary>The system of an old default build: the one its program is for (by the file's header, else its name).</summary>
+    /// <summary>The system of an old default build: the one its programs are for (by their headers), else its program's name.</summary>
     private static string SystemOfOldDefault(string appDirectory)
     {
         try
@@ -127,6 +127,11 @@ public sealed partial class AppCatalog
             var record = JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(appDirectory, "current.json")), DeveUpdaterJson.Default.CurrentBuildRecord);
             string build = Path.Combine(appDirectory, "builds", record!.BuildId);
             var index = BuildIndex.Parse(File.ReadAllBytes(Path.Combine(build, "index.bin")));
+            if (Platforms.OfBuild(Path.Combine(build, "files")) is { } fromPrograms)
+            {
+                return fromPrograms; // also when the old server could not tell which program to start
+            }
+
             if (index.Launch is { } launch)
             {
                 return Platforms.OfProgram(BuildPaths.Combine(Path.Combine(build, "files"), launch))
