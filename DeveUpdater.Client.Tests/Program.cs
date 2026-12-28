@@ -393,6 +393,8 @@ Check(flaky.State == ScreenState.UpToDate, "(the game is installed and current)"
 Await(flaky.MainActionCommand.ExecuteAsync(null));
 Check(flaky.Error == "The game could not be started: Something unexpected.", "an unexpected error on Play is shown: " + flaky.Error);
 Await(flaky.CheckAllFilesCommand.ExecuteAsync(null));
+Check(flaky.State == ScreenState.UpToDate && engines == 2, $"the update after a check uses the check's engine (its connection is open, its file list may be there already): {flaky.State}, {engines} engines");
+Await(flaky.CheckAllFilesCommand.ExecuteAsync(null));
 Check(flaky.State == ScreenState.Failed && flaky.Error == "Something unexpected.", "an unexpected error while updating is shown: " + flaky.Error);
 
 // 7e. The downloader updating itself: which versions it takes, the download giving up when nothing arrives, and the

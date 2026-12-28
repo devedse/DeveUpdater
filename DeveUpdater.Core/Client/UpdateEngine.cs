@@ -125,6 +125,12 @@ public sealed record UpdateEngineOptions
 
     /// <summary>Let the server send files that shrink noticeably (an .exe, DLLs) compressed.</summary>
     public bool Compression { get; init; } = true;
+
+    /// <summary>
+    /// When <see cref="UpdateEngine.CheckAsync"/> finds that an update (or repair) is needed, start fetching the build's
+    /// file list right away, for the update that follows on the same engine.
+    /// </summary>
+    public bool PrefetchIndex { get; init; }
 }
 
 /// <summary>
@@ -205,19 +211,73 @@ public sealed class UpdateEngine : IDisposable
             return new UpdateCheck(InstallStatus.NoBuild, app, state.Fingerprint);
         }
 
+        // A build that is about to be replaced (a new one is being uploaded) is not installed: nothing to fetch yet.
         if (state.Fingerprint == null)
         {
+            if (!app.NewBuildComing)
+            {
+                Prefetch(app.Fingerprint);
+            }
+
             return new UpdateCheck(InstallStatus.NotInstalled, app, null);
         }
 
         if (state.Fingerprint != app.Fingerprint)
         {
+            if (!app.NewBuildComing)
+            {
+                Prefetch(app.Fingerprint);
+            }
+
             return new UpdateCheck(InstallStatus.UpdateAvailable, app, state.Fingerprint);
         }
 
         var keep = IgnoreList.Parse(app.Ignore);
         bool intact = state.Files.Where(f => !keep.IsIgnored(f.Path)).All(f => UpdatePlanner.StillAsInstalled(f, BuildPaths.Combine(InstallDirectory, f.Path)));
+        if (!intact && !app.NewBuildComing)
+        {
+            Prefetch(app.Fingerprint);
+        }
+
         return new UpdateCheck(intact ? InstallStatus.UpToDate : InstallStatus.NeedsRepair, app, state.Fingerprint);
+    }
+
+    /// <summary>The build's file list, being fetched since a check found that an update (or repair) needs it.</summary>
+    private (string Fingerprint, Task<(byte[] Index, byte[] Signature)> Download)? _prefetched;
+
+    /// <summary>
+    /// Starts fetching the file list of <paramref name="fingerprint"/> right after a check that needs it: the update
+    /// that usually follows (on this engine) then does not wait for it. A failure only means it is fetched again.
+    /// </summary>
+    private void Prefetch(string fingerprint)
+    {
+        if (!_options.PrefetchIndex || _prefetched?.Fingerprint == fingerprint)
+        {
+            return;
+        }
+
+        var download = _server.GetIndexAsync(fingerprint, CancellationToken.None);
+        _ = download.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        _prefetched = (fingerprint, download);
+    }
+
+    /// <summary>The file list of <paramref name="fingerprint"/>: the one a check already started fetching, or a new request.</summary>
+    private async Task<(byte[] Index, byte[] Signature)> GetIndexAsync(string fingerprint, CancellationToken token)
+    {
+        if (_prefetched is { } early && early.Fingerprint == fingerprint)
+        {
+            _prefetched = null;
+            try
+            {
+                return await early.Download.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                // Fetched again below.
+            }
+        }
+
+        return await _server.GetIndexAsync(fingerprint, token).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -243,7 +303,7 @@ public sealed class UpdateEngine : IDisposable
             throw new UpdateException($"The server has no build of {app.DisplayName} yet.");
         }
 
-        var (bytes, signature) = await _server.GetIndexAsync(app.Fingerprint, token).ConfigureAwait(false);
+        var (bytes, signature) = await GetIndexAsync(app.Fingerprint, token).ConfigureAwait(false);
         if (!BuildSigner.Verify(_options.PublicKey, bytes, signature))
         {
             throw new UpdateException("The file list from the server is not signed by the server this downloader belongs to, so it was not used. Nothing was changed.");
@@ -509,12 +569,43 @@ public sealed class UpdateEngine : IDisposable
 
     private async Task BuildAsync(UpdatePlan plan, Action<UpdateProgress> progress, SessionReporter session, CancellationToken token)
     {
-        int blockSize = plan.Index.BlockSize;
         Directory.CreateDirectory(StagingDirectory);
 
         // Staged files left by an interrupted run (with the right size) are finished where they are: they take no more space.
         CheckFreeSpace(plan.Files.Where(f => new FileInfo(BuildPaths.Combine(StagingDirectory, f.File.Path)) is not { Exists: true } staged || staged.Length != f.File.Size).Sum(f => f.File.Size));
         using var handles = StagedFiles.Create(plan, StagingDirectory, keepExisting: true);
+
+        // Each new file is written through to the disk as soon as it is complete, by one worker on the side, so that
+        // little is left to wait for at the end (see StagedFiles.FlushToDisk).
+        var flushed = new bool[plan.Files.Count];
+        var complete = System.Threading.Channels.Channel.CreateUnbounded<int>();
+        handles.WhenComplete(plan, file => complete.Writer.TryWrite(file));
+        var flusher = Task.Run(async () =>
+        {
+            await foreach (int file in complete.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                RandomAccess.FlushToDisk(handles[file]);
+                flushed[file] = true;
+            }
+        });
+        try
+        {
+            await BuildFilesAsync(plan, progress, session, handles, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            complete.Writer.TryComplete();
+            await flusher.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).ConfigureAwait(false);
+        }
+
+        await flusher.ConfigureAwait(false); // its error, if writing to the disk failed
+        handles.FlushToDisk(file => flushed[file]);
+    }
+
+    /// <summary>Downloads and copies the blocks of the new files into the staged files (see <see cref="BuildAsync"/>).</summary>
+    private async Task BuildFilesAsync(UpdatePlan plan, Action<UpdateProgress> progress, SessionReporter session, StagedFiles handles, CancellationToken token)
+    {
+        int blockSize = plan.Index.BlockSize;
 
         // 1 and 2 at the same time: download what nobody has, and copy what the player already has into the new files.
         // They write different blocks, so neither waits for the other; the update takes as long as the slower one.
@@ -576,7 +667,6 @@ public sealed class UpdateEngine : IDisposable
 
         // 3. Blocks that occur more than once: copy them from where they were downloaded.
         BlockAssembly.CopyRepeatedBlocks(plan, handles);
-        handles.FlushToDisk();
     }
 
     private async Task DownloadAsync(UpdatePlan plan, List<(int File, int First, int Count)> ranges, StagedFiles handles, Action<long> progress, CancellationToken token)
@@ -584,7 +674,7 @@ public sealed class UpdateEngine : IDisposable
         try
         {
             await Parallel.ForEachAsync(ranges, new ParallelOptions { MaxDegreeOfParallelism = _options.ParallelDownloads, CancellationToken = token }, async (range, ct) =>
-                await DownloadRangeAsync(plan, range, handles[range.File], progress, ct).ConfigureAwait(false)).ConfigureAwait(false);
+                await DownloadRangeAsync(plan, range, handles, progress, ct).ConfigureAwait(false)).ConfigureAwait(false);
         }
         catch (AggregateException e) when (e.InnerExceptions.Count > 0)
         {
@@ -596,8 +686,9 @@ public sealed class UpdateEngine : IDisposable
     /// Downloads blocks <paramref name="range"/> of a file with one Range request, checks each block's hash and writes
     /// it to the staging file. A broken connection or a damaged block is retried (from the block where it stopped).
     /// </summary>
-    private async Task DownloadRangeAsync(UpdatePlan plan, (int File, int First, int Count) range, SafeFileHandle target, Action<long> progress, CancellationToken token)
+    private async Task DownloadRangeAsync(UpdatePlan plan, (int File, int First, int Count) range, StagedFiles handles, Action<long> progress, CancellationToken token)
     {
+        var target = handles[range.File];
         var file = plan.Files[range.File].File;
         int blockSize = plan.Index.BlockSize;
         int next = range.First, end = range.First + range.Count;
@@ -626,6 +717,7 @@ public sealed class UpdateEngine : IDisposable
                     }
 
                     await RandomAccess.WriteAsync(target, buffer.AsMemory(0, length), (long)next * blockSize, token).ConfigureAwait(false);
+                    handles.BlockReady(range.File, next);
                     progress(length);
                     next++;
                     attempt = 0;

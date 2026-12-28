@@ -87,7 +87,16 @@ public sealed class ServerClient : IDisposable
     public async Task<(byte[] Index, byte[] Signature)> GetIndexAsync(string fingerprint, CancellationToken token)
     {
         string path = $"{AppPath}/builds/{fingerprint}/index";
-        return (await GetBytesAsync(path, token).ConfigureAwait(false), await GetBytesAsync(path + ".sig", token).ConfigureAwait(false));
+        var index = GetBytesAsync(path, token);
+        var signature = GetBytesAsync(path + ".sig", token); // both at once
+        try
+        {
+            return (await index.ConfigureAwait(false), await signature.ConfigureAwait(false));
+        }
+        finally
+        {
+            _ = signature.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default); // not waited for when the index failed
+        }
     }
 
     /// <summary>

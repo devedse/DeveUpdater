@@ -13,6 +13,9 @@ namespace DeveUpdater.Core.Client;
 public sealed class StagedFiles : IDisposable
 {
     private readonly SafeFileHandle?[] _handles;
+    private int[]? _remaining;
+    private int[][]? _ready;
+    private Action<int>? _complete;
 
     private StagedFiles(string[] paths)
     {
@@ -57,14 +60,44 @@ public sealed class StagedFiles : IDisposable
     }
 
     /// <summary>
-    /// Writes every staged file through to the disk. Done before they are installed: after a power cut, a file that was
-    /// only in the disk cache could otherwise have the right size and time but zeros in it, and be trusted.
+    /// Writes every staged file through to the disk (except those <paramref name="done"/> says were already). Done
+    /// before they are installed: after a power cut, a file that was only in the disk cache could otherwise have the
+    /// right size and time but zeros in it, and be trusted.
     /// </summary>
-    public void FlushToDisk()
+    public void FlushToDisk(Func<int, bool>? done = null)
     {
         for (int i = 0; i < Paths.Count; i++)
         {
-            RandomAccess.FlushToDisk(this[i]);
+            if (done?.Invoke(i) != true)
+            {
+                RandomAccess.FlushToDisk(this[i]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Calls <paramref name="complete"/> (from the thread that wrote the last block) once all blocks of a file are in
+    /// place: downloaded, copied, or found already there. Files with blocks that repeat others (copied at the very end)
+    /// and empty files are not reported.
+    /// </summary>
+    public void WhenComplete(UpdatePlan plan, Action<int> complete)
+    {
+        _ready = plan.Files.Select(f => new int[f.Blocks.Length]).ToArray();
+        _remaining = plan.Files.Select(f => f.Blocks.Any(b => b.Kind == BlockSourceKind.Copy) ? -1 : f.Blocks.Length).ToArray();
+        _complete = complete;
+    }
+
+    /// <summary>Notes that block <paramref name="block"/> of file <paramref name="file"/> is in place (see <see cref="WhenComplete"/>).</summary>
+    public void BlockReady(int file, int block)
+    {
+        if (_remaining is not { } remaining || remaining[file] < 0 || Interlocked.Exchange(ref _ready![file][block], 1) == 1)
+        {
+            return;
+        }
+
+        if (Interlocked.Decrement(ref remaining[file]) == 0)
+        {
+            _complete!(file);
         }
     }
 
@@ -98,6 +131,7 @@ public static class BlockAssembly
         }
 
         RandomAccess.Write(staged[file], data, (long)block * plan.Index.BlockSize);
+        staged.BlockReady(file, block);
         return true;
     }
 
@@ -143,6 +177,10 @@ public static class BlockAssembly
                     if (read != length || !(alreadyThere ? IsBlock(plan, x.i, x.k, data) : WriteVerified(plan, staged, x.i, x.k, data)))
                     {
                         failed.Add((x.i, x.k));
+                    }
+                    else if (alreadyThere)
+                    {
+                        staged.BlockReady(x.i, x.k);
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)

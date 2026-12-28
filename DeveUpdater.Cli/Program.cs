@@ -286,7 +286,7 @@ public static class Program
             }
         }
 
-        using var engine = new UpdateEngine(new UpdateEngineOptions { Server = serverUri, App = app, PublicKey = key, InstallDirectory = dir, Platform = platform, ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0" });
+        using var engine = new UpdateEngine(new UpdateEngineOptions { Server = serverUri, App = app, PublicKey = key, InstallDirectory = dir, Platform = platform, ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0", PrefetchIndex = command == "update" });
         if (command == "check")
         {
             var check = await engine.CheckAsync(token);

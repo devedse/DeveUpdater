@@ -87,6 +87,46 @@ internal sealed class World : IDisposable
 public sealed class EngineTests
 {
     [TestMethod]
+    public async Task TheFileList_IsFetchedRightAfterACheckThatNeedsIt_AndOnlyOnce()
+    {
+        using var w = new World();
+        w.Put("Game.exe", TestFolder.Random(50_000, 1));
+        w.Publish();
+        int lists = 0, signatures = 0;
+        w.Server.Intercept = r =>
+        {
+            string path = r.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/index", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref lists);
+            }
+            else if (path.EndsWith("/index.sig", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref signatures);
+            }
+
+            return null;
+        };
+
+        using (var engine = new UpdateEngine(new UpdateEngineOptions { Server = FakeServer.Address, App = "game", PublicKey = w.Signer.PublicKey, InstallDirectory = w.Install, Handler = w.Server, PrefetchIndex = true }))
+        {
+            Assert.AreEqual(InstallStatus.NotInstalled, (await engine.CheckAsync()).Status);
+            await engine.UpdateAsync();
+        }
+
+        Assert.AreEqual((1, 1), (lists, signatures), "the update used it, instead of fetching it again");
+        w.AssertInstalled();
+
+        // Without PrefetchIndex (the command line's check), a check fetches nothing more.
+        using (var engine = w.Engine())
+        {
+            Assert.AreEqual(InstallStatus.UpToDate, (await engine.CheckAsync()).Status);
+        }
+
+        Assert.AreEqual(1, lists);
+    }
+
+    [TestMethod]
     public async Task FreshInstall_DownloadsEverything()
     {
         using var w = new World();

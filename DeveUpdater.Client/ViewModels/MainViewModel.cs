@@ -223,7 +223,34 @@ public sealed partial class MainViewModel : ObservableObject
         ClientVersion = ClientContext.Version,
         Handler = Handler,
         Platform = _platform ?? ThisPc,
+        PrefetchIndex = true,
     });
+
+    /// <summary>
+    /// The engine of the last check, kept for the update that usually follows: its connection to the server is open,
+    /// and it is already fetching the build's file list when an update is needed. Taken by <see cref="UpdateAsync"/>.
+    /// </summary>
+    private (UpdateEngine Engine, string Directory, string Platform)? _checked;
+
+    private void KeepChecked(UpdateEngine engine)
+    {
+        _checked?.Engine.Dispose();
+        _checked = (engine, InstallDirectory, _platform ?? ThisPc);
+    }
+
+    /// <summary>The engine of the last check when it is for the same folder and system; otherwise a new one.</summary>
+    private UpdateEngine TakeEngine(byte[] key)
+    {
+        var kept = _checked;
+        _checked = null;
+        if (kept is { } k && k.Directory == InstallDirectory && k.Platform == (_platform ?? ThisPc))
+        {
+            return k.Engine;
+        }
+
+        kept?.Engine.Dispose();
+        return NewEngine(key);
+    }
 
     /// <summary>
     /// When the window opens: update the downloader itself if needed, then compare with the server; wait while a new
@@ -392,15 +419,25 @@ public sealed partial class MainViewModel : ObservableObject
             StepText = null;
             IsIndeterminate = true;
         }
+
+        UpdateEngine? engine = null;
+        bool keep = false;
         try
         {
             _platform = null; // this PC's build first: once there is one, it replaces another system's
             _offer = null;
             byte[] key = await _context.PublicKeyAsync(CancellationToken.None);
-            using var engine = NewEngine(key);
+            engine = NewEngine(key);
+
+            // The game's build is asked for at the same time as the downloader's own questions (a newer downloader? one
+            // for this PC's processor?), not after them.
+            var checking = engine.CheckAsync();
+            _ = checking.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default); // awaited below, unless this closes first
 
             // Not after its new version could not take its place: that would only download and restart again.
             selfUpdate &= _context.SelfUpdateFailed == null;
+            bool askNative = selfUpdate && !_askedNative && !_context.KeepsThisDownloader;
+            var findingNative = askNative ? (FindNative ?? ((server, token) => SelfUpdate.FindNativeAsync(_context, server, token)))(engine.Server, CancellationToken.None) : Task.FromResult<SelfUpdate.NativeDownloader?>(null);
             if (selfUpdate && await UpdateSelfAsync(engine.Server))
             {
                 Status = "Starting the new version of this downloader…";
@@ -408,15 +445,14 @@ public sealed partial class MainViewModel : ObservableObject
                 return false;
             }
 
-            if (selfUpdate && !_askedNative && !_context.KeepsThisDownloader
-                && await (FindNative ?? ((server, token) => SelfUpdate.FindNativeAsync(_context, server, token)))(engine.Server, CancellationToken.None) is { } native)
+            if (askNative && await findingNative is { } native)
             {
                 _native = native;
                 _askedNative = true;
                 NativeQuestion = $"This PC has an ARM processor, and there is a {Platforms.Label(native.Rid)} version of this downloader: it checks and installs {DisplayName} faster. You get the same game either way.";
             }
 
-            var check = await engine.CheckAsync();
+            var check = await checking;
 
             // No build for this PC: the other one the player chose before, or offer one that runs here with help.
             if (check.Status == InstallStatus.NoBuild && check.App.Systems is { Count: > 0 } systems && Platforms.Alternative(ThisPc, systems) is { } other)
@@ -424,8 +460,9 @@ public sealed partial class MainViewModel : ObservableObject
                 if (_context.OtherBuild == other.Platform)
                 {
                     _platform = other.Platform;
-                    using var otherEngine = NewEngine(key);
-                    check = await otherEngine.CheckAsync();
+                    engine.Dispose();
+                    engine = NewEngine(key);
+                    check = await engine.CheckAsync();
                 }
                 else
                 {
@@ -467,6 +504,8 @@ public sealed partial class MainViewModel : ObservableObject
                 Detail = "On the server: " + activity;
             }
 
+            KeepChecked(engine);
+            keep = true;
             return true;
         }
         catch (Exception e)
@@ -481,6 +520,13 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             return false;
+        }
+        finally
+        {
+            if (!keep)
+            {
+                engine?.Dispose();
+            }
         }
     }
 
@@ -606,7 +652,7 @@ public sealed partial class MainViewModel : ObservableObject
         using var cancel = _cancel = new CancellationTokenSource();
         try
         {
-            using var engine = NewEngine(await _context.PublicKeyAsync(cancel.Token));
+            using var engine = TakeEngine(await _context.PublicKeyAsync(cancel.Token));
             Directory.CreateDirectory(InstallDirectory);
             var progress = new Progress<UpdateProgress>(OnProgress);
             var plan = await engine.UpdateAsync(checkAll, progress, cancel.Token);
