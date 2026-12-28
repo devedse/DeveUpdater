@@ -39,6 +39,7 @@ public sealed class UploadTests
     {
         Server = host.Factory.Server.BaseAddress,
         App = app,
+        Platform = "win-x64",
         Password = password,
         Folder = folder,
         Handler = handler ?? host.Factory.Server.CreateHandler(),
@@ -84,7 +85,7 @@ public sealed class UploadTests
         Assert.AreEqual(1_500_009, first.BuildBytes);
         Assert.AreEqual(first.BuildBytes, first.NeededBytes, "a new app: everything is sent");
         Assert.IsLessThan(1_300_000, counting.Sent, "the exe (text) is sent compressed");
-        var app = host.Catalog.Find("upgame")!;
+        var app = host.Catalog.Find("upgame@win-x64")!;
         Assert.AreEqual(first.Fingerprint, app.Store.Current!.Fingerprint);
         Assert.AreEqual("Game.exe", app.Store.Current.Index.Launch);
         CollectionAssert.AreEqual(pak, File.ReadAllBytes(BuildPaths.Combine(app.Store.Current.FilesDirectory, "Game/Content/Paks/pak0.pak")));
@@ -161,7 +162,7 @@ public sealed class UploadTests
         Assert.IsGreaterThanOrEqualTo(500_000, served);
 
         // Without "?compress=br" (older downloaders): plain ranges.
-        var fingerprint = host.Catalog.Find("zipped")!.Store.Current!.Fingerprint;
+        var fingerprint = host.Catalog.Find("zipped@win-x64")!.Store.Current!.Fingerprint;
         using var request = new HttpRequestMessage(HttpMethod.Get, $"api/apps/zipped/builds/{fingerprint}/files/Game.exe");
         request.Headers.Range = new RangeHeaderValue(0, 99);
         using var plain = await host.Client.SendAsync(request);
@@ -182,7 +183,7 @@ public sealed class UploadTests
         using var uploader = Uploader(host, "self", build.Path, program: build["deveupdater.exe"]);
         CollectionAssert.AreEqual(new[] { ".deveupdater/installed.json", ".deveupdater/staging/x.bin", "deveupdater.exe" }, uploader.LeftOut.ToArray());
         await uploader.UploadAsync();
-        var current = host.Catalog.Find("self")!.Store.Current!;
+        var current = host.Catalog.Find("self@win-x64")!.Store.Current!;
         CollectionAssert.AreEqual(new[] { "Game.exe", "Game/Content/a.pak" }, current.Index.Files.Select(f => f.Path).ToArray());
         Assert.AreEqual("Game.exe", current.Index.Launch, "one program at the top again, so it knows what to start");
 
@@ -190,7 +191,7 @@ public sealed class UploadTests
         host.Put("copied", "Game.exe", [1]);
         host.Put("copied", ".deveupdater/installed.json", [2]);
         host.Publish("copied");
-        Assert.AreEqual(1, host.Catalog.Find("copied")!.Store.Current!.Index.Files.Count);
+        Assert.AreEqual(1, host.Catalog.Find("copied@win-x64")!.Store.Current!.Index.Files.Count);
     }
 
     [TestMethod]
@@ -212,12 +213,12 @@ public sealed class UploadTests
             Assert.IsTrue(first.Files.All(f => f.Change == FileChange.New && f.TransferBytes == f.Size));
             Assert.AreEqual(first.BuildBytes, first.NeededBytes);
             Assert.AreEqual("Game.exe", first.Launch);
-            Assert.IsNull(host.Catalog.Find("drygame"), "a dry run creates nothing");
+            Assert.IsNull(host.Catalog.Find("drygame@win-x64"), "a dry run creates nothing");
             Assert.IsFalse(Directory.Exists(Path.Combine(host.Catalog.AppsDirectory, "drygame")));
             await uploader.UploadAsync();
         }
 
-        var app = host.Catalog.Find("drygame")!;
+        var app = host.Catalog.Find("drygame@win-x64")!;
         string fingerprint = app.Store.Current!.Fingerprint;
 
         // v2: 20 KB inserted into pak0, a file added, a file deleted, pak1 and the exe unchanged.
@@ -275,7 +276,7 @@ public sealed class UploadTests
         host.Put("ig", "Game/Saved/Logs/Game.log", Encoding.UTF8.GetBytes("log"));
         host.Put("ig", "Game/Saved/Config/Windows/GameUserSettings.ini", Encoding.UTF8.GetBytes("[x]"));
         string first = host.Publish("ig");
-        var app = host.Catalog.Find("ig")!;
+        var app = host.Catalog.Find("ig@win-x64")!;
         Assert.AreEqual(4, app.Store.Current!.Index.Files.Count);
 
         // Saving the list in the dashboard applies it to the current build right away.
@@ -314,7 +315,7 @@ public sealed class UploadTests
 
         // An older uploader that sends them anyway: the server leaves them out itself.
         var index = new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096));
-        var raw = (await (await client.PostAsync("api/admin/apps/ig/uploads/preview", new ByteArrayContent(index.ToBytes()))).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadPreview))!;
+        var raw = (await (await client.PostAsync("api/admin/apps/ig@win-x64/uploads/preview", new ByteArrayContent(index.ToBytes()))).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadPreview))!;
         Assert.AreEqual(FileChange.Ignored, raw.Files.Single(f => f.Path == "Game/Saved/Logs/Game.log").Change);
         Assert.IsTrue(raw.Identical, "without the ignored file it is the current build");
 
@@ -363,14 +364,14 @@ public sealed class UploadTests
         var info = (await client.GetFromJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo))!;
         Assert.AreEqual(4096, info.BlockSize);
         var index = new BuildIndex(info.BlockSize, BuildIndexer.HashFolder(build.Path, null, info.BlockSize));
-        var start = await client.PostAsync("api/admin/apps/resumed/uploads", new ByteArrayContent(index.ToBytes()));
+        var start = await client.PostAsync("api/admin/apps/resumed@win-x64/uploads", new ByteArrayContent(index.ToBytes()));
         var status = (await start.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadStatus))!;
         Assert.AreEqual(UploadState.Receiving, status.State);
         Assert.AreEqual(2_000_000, status.NeededBytes);
         var range = status.Missing.Single();
         int half = range.Count / 2;
         byte[] data = BlockCompression.ReadBlocks(build.Path, index.Find(range.Path)!, info.BlockSize, range.First, half);
-        Assert.AreEqual(HttpStatusCode.NoContent, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/{range.File}/blocks/{range.First}", new ByteArrayContent(data))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.NoContent, (await client.PutAsync($"api/admin/apps/resumed@win-x64/uploads/{status.Id}/files/{range.File}/blocks/{range.First}", new ByteArrayContent(data))).StatusCode);
 
         // Meanwhile: players are told a new build is coming, and the dashboard shows the upload.
         var appInfo = (await host.Client.GetFromJsonAsync("api/apps/resumed", DeveUpdaterJson.Default.AppInfo))!;
@@ -382,11 +383,11 @@ public sealed class UploadTests
         Assert.IsNotNull(row.PublishProgress);
 
         // Wrong requests are refused without harm.
-        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/0/blocks/{half + 1}", new ByteArrayContent(new byte[4096]))).StatusCode, "a block that does not match its hash");
-        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed/uploads/{status.Id}/files/9/blocks/0", new ByteArrayContent([1]))).StatusCode, "no such file");
-        Assert.AreEqual(HttpStatusCode.NotFound, (await client.PutAsync("api/admin/apps/resumed/uploads/nope/files/0/blocks/0", new ByteArrayContent([1]))).StatusCode);
-        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PostAsync("api/admin/apps/resumed/uploads", new ByteArrayContent([1, 2, 3]))).StatusCode, "not a file list");
-        var early = (await (await client.PostAsync($"api/admin/apps/resumed/uploads/{status.Id}/finish", null)).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadStatus))!;
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed@win-x64/uploads/{status.Id}/files/0/blocks/{half + 1}", new ByteArrayContent(new byte[4096]))).StatusCode, "a block that does not match its hash");
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PutAsync($"api/admin/apps/resumed@win-x64/uploads/{status.Id}/files/9/blocks/0", new ByteArrayContent([1]))).StatusCode, "no such file");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.PutAsync("api/admin/apps/resumed@win-x64/uploads/nope/files/0/blocks/0", new ByteArrayContent([1]))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await client.PostAsync("api/admin/apps/resumed@win-x64/uploads", new ByteArrayContent([1, 2, 3]))).StatusCode, "not a file list");
+        var early = (await (await client.PostAsync($"api/admin/apps/resumed@win-x64/uploads/{status.Id}/finish", null)).Content.ReadFromJsonAsync(DeveUpdaterJson.Default.UploadStatus))!;
         Assert.AreEqual(UploadState.Receiving, early.State, "finishing with blocks missing only says what is missing");
 
         // Running the uploader resumes: only the rest is sent.
@@ -412,13 +413,13 @@ public sealed class UploadTests
 
         // While an upload runs, incoming/ is left alone.
         var receiver = host.Factory.Services.GetRequiredService<UploadReceiver>();
-        var session = receiver.Start("both", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
+        var session = receiver.Start("both@win-x64", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
         host.Put("both", "extra.txt", Encoding.UTF8.GetBytes("copied during the upload"));
         Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(1)).Count);
         receiver.Cancel(session);
-        File.Delete(host.Data["incoming/both/extra.txt"]);
+        File.Delete(host.Data["incoming/both/win-x64/extra.txt"]);
         Assert.IsFalse(Directory.Exists(session.Directory), "set aside");
-        Assert.IsTrue(Directory.Exists(Path.Combine(host.Catalog.Find("both")!.Store.Directory, "uploads", "interrupted", session.Id)));
+        Assert.IsTrue(Directory.Exists(Path.Combine(host.Catalog.Find("both@win-x64")!.Store.Directory, "uploads", "interrupted", session.Id)));
 
         using (var uploader = Uploader(host, "both", build.Path))
         {
@@ -427,7 +428,7 @@ public sealed class UploadTests
         }
 
         Assert.AreEqual(0, host.Catalog.Tick(DateTimeOffset.UtcNow.AddDays(2)).Count, "incoming/ (the old build) is not published over the upload");
-        CollectionAssert.AreEqual(new byte[] { 4, 5, 6 }, File.ReadAllBytes(BuildPaths.Combine(host.Catalog.Find("both")!.Store.Current!.FilesDirectory, "Game.exe")));
+        CollectionAssert.AreEqual(new byte[] { 4, 5, 6 }, File.ReadAllBytes(BuildPaths.Combine(host.Catalog.Find("both@win-x64")!.Store.Current!.FilesDirectory, "Game.exe")));
     }
 
     [TestMethod]
@@ -437,13 +438,13 @@ public sealed class UploadTests
         var receiver = new UploadReceiver(host.Catalog, host.Signer) { IdleTimeout = TimeSpan.FromMinutes(1) };
         using var build = new TestFolder();
         build.Write("a.bin", TestFolder.Random(10_000, 6));
-        var session = receiver.Start("idle", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
+        var session = receiver.Start("idle@win-x64", new BuildIndex(4096, BuildIndexer.HashFolder(build.Path, null, 4096)).ToBytes());
         receiver.ExpireIdle(DateTimeOffset.UtcNow);
         Assert.AreEqual(UploadState.Receiving, session.State);
         receiver.ExpireIdle(DateTimeOffset.UtcNow.AddMinutes(5));
         Assert.AreEqual(UploadState.Failed, session.State);
-        Assert.IsNull(host.Catalog.Find("idle")!.Upload);
-        StringAssert.Contains(host.Catalog.Find("idle")!.ActivityText, "did not finish");
+        Assert.IsNull(host.Catalog.Find("idle@win-x64")!.Upload);
+        StringAssert.Contains(host.Catalog.Find("idle@win-x64")!.ActivityText, "did not finish");
     }
 
     [TestMethod]

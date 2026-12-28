@@ -23,8 +23,8 @@ public enum AppActivity
 }
 
 /// <summary>
-/// One build of an app as the server sees it (its default build, or the build of one system): its folders, its
-/// current build and what is happening to it. <see cref="GameView"/> puts an app's builds together.
+/// One build of an app as the server sees it (the build of one system): its folders, its current build and what is
+/// happening to it. <see cref="GameView"/> puts an app's builds together.
 /// </summary>
 public sealed class AppState
 {
@@ -33,21 +33,22 @@ public sealed class AppState
     internal AppState(string name, string incoming, AppBuildStore store)
     {
         Name = name;
-        (Game, Platform) = Platforms.SplitSlotKey(name);
+        (Game, var platform) = Platforms.SplitSlotKey(name);
+        Platform = platform ?? throw new ArgumentException($"'{name}' does not name a system.", nameof(name));
         IncomingDirectory = incoming;
         Store = store;
     }
 
-    /// <summary>The app for its default build, "{app}@{system}" for the build of one system (see <see cref="Platforms.SlotKey"/>).</summary>
+    /// <summary>"{app}@{system}" (see <see cref="Platforms.SlotKey"/>).</summary>
     public string Name { get; }
 
     /// <summary>The app (game) this is a build of.</summary>
     public string Game { get; }
 
-    /// <summary>The system this is the build of; null for the default build.</summary>
-    public string? Platform { get; }
+    /// <summary>The system this is the build of: "win-x64", "win-arm64", "linux-x64" or "linux-arm64".</summary>
+    public string Platform { get; }
 
-    /// <summary>incoming/{app} (or incoming/{app}@{system}): where you copy new builds.</summary>
+    /// <summary>incoming/{app}/{system}: where you copy new builds.</summary>
     public string IncomingDirectory { get; }
 
     public AppBuildStore Store { get; }
@@ -90,28 +91,34 @@ public sealed class AppState
 }
 
 /// <summary>
-/// An app (game) with its builds: the default one and one per system that has its own (see <see cref="Platforms"/>).
-/// A snapshot: get a new one for changes.
+/// An app (game) with its builds, one per system (see <see cref="Platforms"/>). A snapshot: get a new one for changes.
 /// </summary>
 public sealed class GameView
 {
-    internal GameView(string name, IReadOnlyList<AppState> slots)
+    internal GameView(string name, IReadOnlyList<AppState> slots, string? problem = null)
     {
         Name = name;
         Slots = slots;
+        Problem = problem;
     }
 
     public string Name { get; }
 
-    /// <summary>The app's builds as the server knows them (also without a published build): default first, then by system.</summary>
+    /// <summary>The app's builds as the server knows them (also without a published build), by system.</summary>
     public IReadOnlyList<AppState> Slots { get; }
 
-    /// <summary>The default build's slot when there is one (it holds the app's settings), otherwise the first.</summary>
-    public AppState Main => Slots.FirstOrDefault(s => s.Platform == null) ?? Slots[0];
+    /// <summary>The first build (the settings, icon and ignore list in apps/{app}/ are the same for all of them).</summary>
+    public AppState Main => Slots.FirstOrDefault(s => s.Store.Current != null) ?? Slots[0];
 
     public string DisplayName => Main.DisplayName;
 
-    /// <summary>The builds that are published, default first.</summary>
+    /// <summary>Something wrong with the app's incoming folder (files outside the system folders), or null.</summary>
+    public string? Problem { get; }
+
+    /// <summary>The systems the app has a published build for.</summary>
+    public IReadOnlyList<string> Systems => Published.Select(s => s.Platform).ToList();
+
+    /// <summary>The builds that are published, by system.</summary>
     public IReadOnlyList<AppState> Published => Slots.Where(s => s.Store.Current != null).ToList();
 
     /// <summary>The build a PC of <paramref name="platform"/> gets (see <see cref="Platforms.TryChoose"/>), or null when none runs on it.</summary>
@@ -131,16 +138,16 @@ public sealed class GameView
 
     /// <summary>
     /// The build that a new build of <paramref name="platform"/> is compared with when it is uploaded: its own current
-    /// one, else another system's (the default, then the same operating system, then any), so that what the systems
+    /// one, else another system's (the same operating system, then Windows x64, then any), so that what the systems
     /// share (most of a game's data) is not sent again.
     /// </summary>
-    public PublishedBuild? BaseFor(string? platform)
+    public PublishedBuild? BaseFor(string platform)
     {
         var published = Published;
-        string os = platform?.Split('-')[0] ?? "win";
+        string os = platform.Split('-')[0];
         return (published.FirstOrDefault(s => s.Platform == platform)
-            ?? published.FirstOrDefault(s => s.Platform == null)
-            ?? published.FirstOrDefault(s => s.Platform?.StartsWith(os + "-", StringComparison.Ordinal) == true)
+            ?? published.FirstOrDefault(s => s.Platform.StartsWith(os + "-", StringComparison.Ordinal))
+            ?? published.FirstOrDefault(s => s.Platform == "win-x64")
             ?? published.FirstOrDefault())?.Store.Current;
     }
 }
@@ -153,13 +160,13 @@ public sealed class GameView
 /// <remarks>
 /// <code>
 /// data/
-///   incoming/{app}/            you copy the complete build here (create the folder once per app)
-///   incoming/{app}@{system}/   the build of one system (see Platforms), e.g. incoming/mygame@win-arm64
-///   apps/{app}/                the server's copy of the current build (see <see cref="AppBuildStore"/>)
-///   apps/{app}/platforms/{system}/   the server's copy of a system's build
+///   incoming/{app}/{system}/   you copy a complete build here, e.g. incoming/mygame/win-x64/ (create incoming/mygame/
+///                              and the server makes a folder for each system in it)
+///   apps/{app}/                the app's settings.json, icon.ico and .dupignore (the same for all its builds)
+///   apps/{app}/{system}/       the server's copy of that system's current build (see <see cref="AppBuildStore"/>)
 /// </code>
 /// <para>An app (or one system's build) whose folders are all gone is forgotten: delete apps/{app} (and
-/// incoming/{app}) to remove an app.</para>
+/// incoming/{app}) to remove an app, apps/{app}/{system} (and empty incoming/{app}/{system}) to remove one build.</para>
 /// <para>"Changed" means a file was added, removed, or got another size or last write time. A copy over the network
 /// keeps changing at least one file (it grows), so a folder that has been quiet for the whole settle time is complete.
 /// If a copy stalls for longer than that and continues later, the publish notices that the folder changed while it
@@ -169,6 +176,7 @@ public sealed partial class AppCatalog
 {
     private readonly object _lock = new();
     private readonly Dictionary<string, AppState> _apps = new(StringComparer.Ordinal);
+    private Dictionary<string, string> _problems = new(StringComparer.Ordinal);
     private readonly BuildSigner _signer;
 
     public AppCatalog(string dataDirectory, TimeSpan settle, int blockSize, BuildSigner signer)
@@ -179,6 +187,14 @@ public sealed partial class AppCatalog
         _signer = signer;
         Directory.CreateDirectory(IncomingDirectory);
         Directory.CreateDirectory(AppsDirectory);
+        try
+        {
+            MigrateOldLayout();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Migrated = [$"Moving the data to the folder layout of 1.0.19 stopped: {e.Message}"];
+        }
     }
 
     public string DataDirectory { get; }
@@ -192,7 +208,7 @@ public sealed partial class AppCatalog
 
     public int BlockSize { get; }
 
-    /// <summary>Every build of every app (default builds are called like the app, the others "{app}@{system}").</summary>
+    /// <summary>Every build of every app ("{app}@{system}").</summary>
     public IReadOnlyList<AppState> Apps
     {
         get
@@ -212,7 +228,7 @@ public sealed partial class AppCatalog
             lock (_lock)
             {
                 return _apps.Values.GroupBy(a => a.Game, StringComparer.Ordinal)
-                    .Select(g => new GameView(g.Key, g.OrderBy(s => Platforms.Order(s.Platform)).ToList()))
+                    .Select(g => new GameView(g.Key, g.OrderBy(s => Platforms.Order(s.Platform)).ToList(), _problems.GetValueOrDefault(g.Key)))
                     .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
             }
@@ -225,7 +241,7 @@ public sealed partial class AppCatalog
         lock (_lock)
         {
             var slots = _apps.Values.Where(a => a.Game == name).OrderBy(s => Platforms.Order(s.Platform)).ToList();
-            return slots.Count == 0 ? null : new GameView(name, slots);
+            return slots.Count == 0 ? null : new GameView(name, slots, _problems.GetValueOrDefault(name));
         }
     }
 
@@ -240,12 +256,20 @@ public sealed partial class AppCatalog
     /// <summary>App names are folder names that also work in URLs: letters, digits, '.', '-' and '_'.</summary>
     public static bool IsValidName(string name) => name.Length is > 0 and <= 64 && NamePattern().IsMatch(name);
 
-    /// <summary>An app name, or "{app}@{system}" for the build of one system (see <see cref="Platforms.SlotKey"/>).</summary>
+    /// <summary>"{app}@{system}": the build of one system (see <see cref="Platforms.SlotKey"/>).</summary>
     public static bool IsValidSlotKey(string key)
     {
         var (game, platform) = Platforms.SplitSlotKey(key);
-        return IsValidName(game) && (!key.Contains('@') || Platforms.IsValid(platform));
+        return IsValidName(game) && Platforms.IsValid(platform);
     }
+
+    /// <summary>Why <paramref name="key"/> is not a valid build name, for error messages.</summary>
+    public static string InvalidSlotKeyMessage(string key)
+        => Platforms.SplitSlotKey(key) is var (game, platform) && !IsValidName(game)
+            ? $"'{game}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64)."
+            : platform == null
+                ? $"Say which system this build of {game} is for: win-x64, win-arm64, linux-x64 or linux-arm64 (--platform; deveupdater 1.0.19 and newer work it out from the game's program)."
+                : $"'{platform}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64.";
 
     /// <summary>
     /// Looks at every incoming folder once, updates each app's activity, and returns the apps that are due for
@@ -272,7 +296,7 @@ public sealed partial class AppCatalog
             if (snapshot.IsEmpty || app.Store.Current?.Record.SourceHash == snapshot.Hash)
             {
                 app.Activity = AppActivity.Idle;
-                app.ActivityText = app.Store.Current == null && app.Platform == null ? $"Waiting for a build: copy it into incoming/{app.Name}, or upload it." : null;
+                app.ActivityText = null;
             }
             else if (app.FailedHash == snapshot.Hash)
             {
@@ -302,9 +326,7 @@ public sealed partial class AppCatalog
     {
         if (!IsValidSlotKey(name))
         {
-            throw new ArgumentException(name.Contains('@')
-                ? $"'{name}' is not a valid build name: an app name, '@' and a system such as win-x64, win-arm64, linux-x64 or linux-arm64."
-                : $"'{name}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64).", nameof(name));
+            throw new ArgumentException(InvalidSlotKeyMessage(name), nameof(name));
         }
 
         Directory.CreateDirectory(StoreDirectory(name));
@@ -312,11 +334,11 @@ public sealed partial class AppCatalog
         return Find(name)!;
     }
 
-    /// <summary>apps/{app} for a default build, apps/{app}/platforms/{system} for a system's build.</summary>
+    /// <summary>apps/{app}/{system}.</summary>
     private string StoreDirectory(string key)
     {
         var (game, platform) = Platforms.SplitSlotKey(key);
-        return platform == null ? Path.Combine(AppsDirectory, game) : Path.Combine(AppsDirectory, game, "platforms", platform);
+        return Path.Combine(AppsDirectory, game, platform!);
     }
 
     /// <summary>Publishes the app's incoming folder as it was last seen (see <see cref="AppBuildStore.Publish"/>).</summary>
@@ -355,46 +377,89 @@ public sealed partial class AppCatalog
     }
 
     /// <summary>
-    /// The builds: every valid folder in incoming/ ("{app}" or "{app}@{system}"), plus those that have a folder in apps/
-    /// but no incoming folder any more. Builds whose folders are all gone are forgotten (unless busy).
+    /// The builds: every system folder of every app in incoming/ (incoming/{app}/{system}; a new app folder gets one per
+    /// system), plus the builds in apps/{app}/{system} without one. Builds whose folders are all gone are forgotten
+    /// (unless busy). Files in an app's incoming folder outside the system folders are reported as its problem.
     /// </summary>
     private List<AppState> Discover()
     {
         var names = new SortedSet<string>(StringComparer.Ordinal);
+        var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var oldStyle = new List<(string Game, string Folder)>();
         foreach (var dir in Directory.Exists(IncomingDirectory) ? Directory.EnumerateDirectories(IncomingDirectory) : [])
         {
-            if (Path.GetFileName(dir) is var name && IsValidSlotKey(name))
+            string game = Path.GetFileName(dir);
+            if (!IsValidName(game))
             {
-                names.Add(name);
+                if (Platforms.SplitSlotKey(game) is (var named, not null) && IsValidName(named))
+                {
+                    oldStyle.Add((named, game));
+                }
+
+                continue;
+            }
+
+            foreach (string platform in Platforms.Known)
+            {
+                string folder = Path.Combine(dir, platform);
+                try
+                {
+                    Directory.CreateDirectory(folder);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Read-only: the folders that are there still work.
+                }
+
+                if (Directory.Exists(folder))
+                {
+                    names.Add(Platforms.SlotKey(game, platform));
+                }
+            }
+
+            if (StrayEntries(dir) is { Count: > 0 } stray)
+            {
+                problems[game] = $"incoming/{game} has {string.Join(", ", stray.Take(3))}{(stray.Count > 3 ? $" and {stray.Count - 3} more" : string.Empty)} outside its system folders: they are not published."
+                    + $" Move the build into incoming/{game}/win-x64/ (or the folder of the system it is for).";
             }
         }
 
         foreach (var dir in Directory.Exists(AppsDirectory) ? Directory.EnumerateDirectories(AppsDirectory) : [])
         {
             string game = Path.GetFileName(dir);
-            if (!IsValidName(game))
+            if (IsValidName(game))
             {
-                continue;
-            }
-
-            names.Add(game);
-            string platforms = Path.Combine(dir, "platforms");
-            foreach (var platform in Directory.Exists(platforms) ? Directory.EnumerateDirectories(platforms) : [])
-            {
-                if (Platforms.IsValid(Path.GetFileName(platform)))
+                foreach (var platform in Directory.EnumerateDirectories(dir).Select(Path.GetFileName).Where(Platforms.IsValid))
                 {
-                    names.Add(Platforms.SlotKey(game, Path.GetFileName(platform)));
+                    names.Add(Platforms.SlotKey(game, platform!));
                 }
+            }
+        }
+
+        foreach (var (game, folder) in oldStyle)
+        {
+            if (names.Any(n => Platforms.SplitSlotKey(n).Game == game) && !problems.ContainsKey(game))
+            {
+                var (_, platform) = Platforms.SplitSlotKey(folder);
+                problems[game] = $"incoming/{folder} is not used any more: move its files into incoming/{game}/{(Platforms.IsValid(platform) ? platform : "win-x64")}/.";
             }
         }
 
         lock (_lock)
         {
+            _problems = problems;
+
+            // apps/{app}/{system} was deleted (the incoming folder stays, the server makes it): the build is gone.
+            foreach (var deleted in _apps.Values.Where(a => a.Store.Current != null && !Directory.Exists(a.Store.Directory) && a.Activity is not (AppActivity.Publishing or AppActivity.Uploading)).ToList())
+            {
+                _apps.Remove(deleted.Name);
+            }
+
             foreach (var name in names.Where(n => !_apps.ContainsKey(n)))
             {
                 var (game, platform) = Platforms.SplitSlotKey(name);
-                var store = new AppBuildStore(name, StoreDirectory(name), Path.Combine(AppsDirectory, game), platform);
-                var app = new AppState(name, Path.Combine(IncomingDirectory, name), store);
+                var store = new AppBuildStore(name, StoreDirectory(name), Path.Combine(AppsDirectory, game), platform!);
+                var app = new AppState(name, Path.Combine(IncomingDirectory, game, platform!), store);
                 _apps[name] = app;
                 RefreshSettings(app, force: true);
             }

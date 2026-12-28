@@ -38,11 +38,8 @@ public sealed record UploadOptions
 
     public required string App { get; init; }
 
-    /// <summary>
-    /// The system this is the build of (see <see cref="Platforms"/>: win-x64, win-arm64, linux-x64, linux-arm64); null
-    /// for the app's default build, which every system without a build of its own gets.
-    /// </summary>
-    public string? Platform { get; init; }
+    /// <summary>The system this is the build of (see <see cref="Platforms"/>): win-x64, win-arm64, linux-x64 or linux-arm64.</summary>
+    public required string Platform { get; init; }
 
     /// <summary>The server's ADMIN_PASSWORD.</summary>
     public required string Password { get; init; }
@@ -95,8 +92,16 @@ public sealed class BuildUploader : IDisposable
     /// <summary>How long to wait between questions while the server finishes (tests make it short).</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>The build's name on the server: the app, or "{app}@{system}" (see <see cref="Platforms.SlotKey"/>).</summary>
+    /// <summary>The build's name on the server: "{app}@{system}" (see <see cref="Platforms.SlotKey"/>).</summary>
     private string Slot => Platforms.SlotKey(_options.App, _options.Platform);
+
+    private void CheckNames()
+    {
+        if (!AppCatalog.IsValidSlotKey(Slot))
+        {
+            throw new UpdateException(AppCatalog.InvalidSlotKeyMessage(Slot));
+        }
+    }
 
     private string AppPath => $"api/admin/apps/{Uri.EscapeDataString(Slot)}/uploads";
 
@@ -131,15 +136,7 @@ public sealed class BuildUploader : IDisposable
     /// <exception cref="UpdateException">The server refused or could not be reached; the message says why.</exception>
     public async Task<UploadStatus> UploadAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
     {
-        if (!AppCatalog.IsValidName(_options.App))
-        {
-            throw new UpdateException($"'{_options.App}' is not a valid app name: use letters, digits, '.', '-' and '_'.");
-        }
-
-        if (_options.Platform != null && !Platforms.IsValid(_options.Platform))
-        {
-            throw new UpdateException($"'{_options.Platform}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64.");
-        }
+        CheckNames();
 
         // 1. Hash the build.
         var (info, index) = await HashAsync(progress, token).ConfigureAwait(false);
@@ -195,11 +192,7 @@ public sealed class BuildUploader : IDisposable
     /// </summary>
     public async Task<UploadPreview> PreviewAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
     {
-        if (!AppCatalog.IsValidName(_options.App))
-        {
-            throw new UpdateException($"'{_options.App}' is not a valid app name: use letters, digits, '.', '-' and '_'.");
-        }
-
+        CheckNames();
         var (_, index) = await HashAsync(progress, token).ConfigureAwait(false);
         progress?.Report(new UploadProgress(UploadStage.Comparing, 0, 0, "The server compares the build with what it already has"));
         using var content = new ByteArrayContent(index.ToBytes());

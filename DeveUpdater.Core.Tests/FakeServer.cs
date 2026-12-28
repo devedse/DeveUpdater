@@ -28,6 +28,12 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
 
     private int _fileRequests;
 
+    /// <summary>
+    /// Answer <c>api/apps/{app}?platform=…</c> like the real server: the build for that system, or "empty" with the
+    /// systems there are builds for. Off by default: then every request gets the app's Windows x64 build.
+    /// </summary>
+    public bool HonorPlatform { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -37,12 +43,30 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
         }
 
         string[] parts = request.RequestUri!.AbsolutePath.Trim('/').Split('/').Select(Uri.UnescapeDataString).ToArray();
-        if (parts is not ["api", "apps", var name, ..] || catalog.Find(name) is not { } app)
+        if (parts is not ["api", "apps", var name, ..] || catalog.Find(name.Contains('@') ? name : name + "@win-x64") is not { } app)
         {
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
         var current = app.Store.Current;
+        if (HonorPlatform && parts is [_, _, _, "builds", var id, ..] && catalog.FindGame(app.Game)?.FindBuild(id) is { } found)
+        {
+            (app, current) = found;
+        }
+        else if (HonorPlatform && parts.Length == 3 && catalog.FindGame(app.Game) is { } game)
+        {
+            string? wanted = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["platform"];
+            if (game.Choose(wanted) is { } chosen)
+            {
+                app = chosen;
+                current = chosen.Store.Current;
+            }
+            else
+            {
+                return Json(new AppInfo { Name = app.Game, DisplayName = app.DisplayName, Status = "empty", Platform = wanted, Systems = game.Systems, Activity = $"There is no {Platforms.Label(wanted)} build yet." });
+            }
+        }
+
         switch (parts[3..])
         {
             case []:
@@ -52,6 +76,7 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
                     DisplayName = app.DisplayName,
                     Status = current == null ? "empty" : "ready",
                     Fingerprint = current?.Fingerprint,
+                    Platform = app.Platform,
                     TotalSize = current?.Index.TotalSize ?? 0,
                     FileCount = current?.Index.Files.Count ?? 0,
                     Ignore = app.Store.Ignore is { Count: > 0 } ignore ? ignore.Text : null,

@@ -83,6 +83,12 @@ public sealed record ClientSettings
     /// </summary>
     public string? KeepDownloader { get; init; }
 
+    /// <summary>
+    /// The system whose build the player chose to install because the game has none for their PC's (the Windows build
+    /// on Linux): used, without asking again, until there is a build for their PC.
+    /// </summary>
+    public string? OtherBuild { get; init; }
+
     public static ClientSettings Load(string path)
     {
         try

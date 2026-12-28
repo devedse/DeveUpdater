@@ -384,7 +384,7 @@ public sealed class UpdateEngine : IDisposable
             throw new InvalidOperationException("A dry-run plan only shows what would happen; prepare again without dryRun to update.");
         }
 
-        var session = new SessionReporter(_server, plan, _options.ClientVersion, _options.Platform);
+        var session = new SessionReporter(_server, plan, _options.ClientVersion, Platforms.Current);
         try
         {
             if (!ReferenceEquals(_built, plan))
@@ -433,7 +433,11 @@ public sealed class UpdateEngine : IDisposable
         }
     }
 
-    /// <summary>Starts the installed program (see <see cref="BuildIndex.Launch"/>), or returns null when the build names none.</summary>
+    /// <summary>
+    /// Starts the installed program (see <see cref="BuildIndex.Launch"/>), or returns null when the build names none. A
+    /// Windows build on Linux (installed because the game has no Linux build) is started with Wine when it is there.
+    /// </summary>
+    /// <exception cref="UpdateException">A Windows program on Linux without Wine (the message says what to do).</exception>
     public Process? Launch()
     {
         var state = State;
@@ -443,9 +447,21 @@ public sealed class UpdateEngine : IDisposable
         }
 
         string program = BuildPaths.Combine(InstallDirectory, state.Launch);
-        var start = new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program), UseShellExecute = false, Arguments = state.Arguments ?? string.Empty };
-        return Process.Start(start);
+        string folder = Path.GetDirectoryName(program)!, arguments = state.Arguments ?? string.Empty;
+        if (!OperatingSystem.IsWindows() && program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            string wine = FindProgram("wine") ?? FindProgram("wine64")
+                ?? throw new UpdateException($"{Path.GetFileName(program)} is a Windows program. Install Wine to start it from here, or add it to Steam as a non-Steam game and choose Proton. It is in {folder}.");
+            return Process.Start(new ProcessStartInfo(wine) { WorkingDirectory = folder, UseShellExecute = false, Arguments = $"\"{program}\" {arguments}".TrimEnd() });
+        }
+
+        return Process.Start(new ProcessStartInfo(program) { WorkingDirectory = folder, UseShellExecute = false, Arguments = arguments });
     }
+
+    /// <summary>The full path of a program on the PATH, or null.</summary>
+    private static string? FindProgram(string name)
+        => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(dir => Path.Combine(dir, name)).FirstOrDefault(File.Exists);
 
     // ---------------------------------------------------------------- building
 

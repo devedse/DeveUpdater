@@ -76,8 +76,8 @@ public sealed record UploadPreview
     public string? CurrentFingerprint { get; init; }
 
     /// <summary>
-    /// When this system has no build yet: the system whose build the upload is compared with instead ("Default",
-    /// "Windows", …), so that what they share is not sent.
+    /// When this system has no build yet: the system whose build the upload is compared with instead ("Windows x64",
+    /// …), so that what they share is not sent.
     /// </summary>
     public string? ComparedWith { get; init; }
 

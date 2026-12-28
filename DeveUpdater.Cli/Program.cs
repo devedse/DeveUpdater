@@ -29,11 +29,11 @@ public static class Program
                 --dry-run (update, upload)   only say what would happen, per file; change nothing
                                              (exit code 3 when something would change)
                 --all                        with --dry-run: also list the unchanged files
-                --platform SYSTEM            upload: the system this is the build of, when the app has a build per
-                                             system: win-x64, win-arm64, linux-x64 or linux-arm64 (also "windows",
-                                             "linux-arm64", …). Without it: the app's default build, for every system
-                                             that has no build of its own. A PC gets the build for its system.
+                --platform SYSTEM            upload: the system this is the build of: win-x64, win-arm64, linux-x64
+                                             or linux-arm64. Without it, deveupdater reads it from the game's program
+                                             (Game.exe, Game.x86_64). A PC gets the build for its system.
                                              check, update: install the build for another system than this PC's ({Platforms.Current})
+                --force                      upload: also when --platform and the game's program disagree
 
                 check    says whether FOLDER has the server's current build (exit code 3 when not)
                 update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -84,18 +84,20 @@ public static class Program
             }
 
             var serverUri = new Uri(server.EndsWith('/') ? server : server + "/");
-            string? platform = Platforms.Current;
-            if (Arg("--platform") is { } typed && !Platforms.TryParse(typed, out platform))
+            string? typed = Arg("--platform"), platform = null;
+            if (typed != null && !Platforms.TryParse(typed, out platform))
             {
-                Console.Error.WriteLine($"'{typed}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64 (or default).");
+                Console.Error.WriteLine($"'{typed}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64.");
                 return 2;
             }
 
             if (args[0] == "upload")
             {
                 return await UploadAsync(serverUri, app, dir, Arg("--password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_PASSWORD"), !args.Contains("--no-compression"), dryRun, all,
-                    args.Contains("--platform") ? platform : null, args.Contains("--platform"));
+                    platform, args.Contains("--force"));
             }
+
+            platform ??= Platforms.Current;
 
             byte[] key;
             if (Arg("--key") is { } given)
@@ -240,7 +242,7 @@ public static class Program
         return result.Problems.Count == 0 && containers.Count == 0 ? 0 : 3;
     }
 
-    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool platformGiven)
+    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force)
     {
         if (string.IsNullOrEmpty(password))
         {
@@ -260,17 +262,32 @@ public static class Program
             e.Cancel = true;
             cancel.Cancel();
         };
-        // An ARM build uploaded as the default build would go to every PC without a build of its own (x64 ones too).
-        if (!platformGiven && ProgramOf(folder) is { } program && Platforms.OfProgram(program) is { } detected && detected.EndsWith("-arm64", StringComparison.Ordinal))
+        // Which system the build is for: what its programs are built for (deveupdater itself left out), or --platform.
+        bool Self(string path) => Path.GetFileName(path).Equals(Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase);
+        var programs = Platforms.ProgramsOf(folder, Self);
+        string? detected = Platforms.OfBuild(folder, Self);
+        string because = programs.Count == 0 ? string.Empty : $"{Path.GetFileName(programs[0].Path)} is a {Platforms.Label(programs[0].System)} program";
+        if (platform == null)
         {
-            Console.Error.WriteLine($"{Path.GetFileName(program)} is a {Platforms.Label(detected)} program. Add --platform {detected} to upload it as the {Platforms.Label(detected)} build of {app}"
-                + " (or --platform default to make it the default build, for every system without a build of its own).");
+            if (detected == null)
+            {
+                Console.Error.WriteLine(programs.Count == 0
+                    ? $"Which system is this build for? There is no program at the top of {Path.GetFullPath(folder)} to tell. Add --platform win-x64 (or win-arm64, linux-x64, linux-arm64)."
+                    : $"Which system is this build for? Its programs are for different ones ({string.Join(", ", programs.Select(p => $"{Path.GetFileName(p.Path)}: {Platforms.Label(p.System)}"))}). Add --platform win-x64 (or win-arm64, linux-x64, linux-arm64).");
+                return 2;
+            }
+
+            platform = detected;
+        }
+        else if (detected != null && detected != platform && !force)
+        {
+            Console.Error.WriteLine($"{because}, but --platform says {Platforms.Label(platform)}. Use --platform {detected}, or add --force to upload it as the {Platforms.Label(platform)} build anyway.");
             return 2;
         }
 
         using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Platform = platform, Password = password, Folder = folder, Compress = compress });
-        string what = platform == null ? app : $"the {Platforms.Label(platform)} build of {app}";
-        Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}.");
+        string what = $"the {Platforms.Label(platform)} build of {app}";
+        Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");
         foreach (var path in uploader.LeftOut)
         {
             Console.WriteLine($"  left out: {path}");
@@ -302,20 +319,6 @@ public static class Program
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
         Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
         return 0;
-    }
-
-    /// <summary>The program at the top of a build: the only .exe, else the only Linux program (not a library); null otherwise.</summary>
-    private static string? ProgramOf(string folder)
-    {
-        var top = Directory.EnumerateFiles(folder).Where(f => Path.GetFileName(f) != Path.GetFileName(Environment.ProcessPath)).ToList();
-        var exes = top.Where(f => f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (exes.Count == 1)
-        {
-            return exes[0];
-        }
-
-        var elf = top.Where(f => exes.Count == 0 && !f.Contains(".so", StringComparison.Ordinal) && Platforms.OfProgram(f)?.StartsWith("linux", StringComparison.Ordinal) == true).ToList();
-        return elf.Count == 1 ? elf[0] : null;
     }
 
     /// <summary>Like <see cref="ConsoleProgress"/>, for uploads.</summary>

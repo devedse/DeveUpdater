@@ -39,7 +39,7 @@ public sealed class PlatformTests
         return bytes;
     }
 
-    private static BuildUploader Uploader(TestServerHost host, string app, string? platform, string folder) => new(new UploadOptions
+    private static BuildUploader Uploader(TestServerHost host, string app, string platform, string folder) => new(new UploadOptions
     {
         Server = host.Factory.Server.BaseAddress,
         App = app,
@@ -77,7 +77,7 @@ public sealed class PlatformTests
     }
 
     [TestMethod]
-    public async Task TheArmBuild_IsUploadedNextToTheDefaultOne_SendingOnlyWhatDiffers()
+    public async Task TheArmBuild_IsUploadedNextToTheX64One_SendingOnlyWhatDiffers()
     {
         using var host = new TestServerHost(password: Password);
         var data = TestFolder.Random(400_000, 1); // what the builds share: the game's data
@@ -92,7 +92,7 @@ public sealed class PlatformTests
         {
             var preview = await dryRun.PreviewAsync();
             Assert.IsFalse(preview.AppExists, "Windows (ARM) has no build yet");
-            Assert.AreEqual("Default", preview.ComparedWith);
+            Assert.AreEqual("Windows x64", preview.ComparedWith);
             Assert.IsLessThanOrEqualTo(4096, preview.NeededBytes, "only the program would be sent");
         }
 
@@ -103,14 +103,15 @@ public sealed class PlatformTests
         }
 
         Assert.AreEqual(UploadState.Published, status.State);
-        Assert.AreEqual(4096, status.NeededBytes, "the data is the default build's: not sent again");
+        Assert.AreEqual(4096, status.NeededBytes, "the data is the x64 build's: not sent again");
 
         var game = host.Catalog.FindGame("game")!;
-        CollectionAssert.AreEqual(new string?[] { null, "win-arm64" }, game.Slots.Select(s => s.Platform).ToArray());
-        var armBuild = game.Slots[1].Store.Current!;
+        CollectionAssert.AreEqual(new[] { "win-x64", "win-arm64" }, game.Systems.ToArray());
+        CollectionAssert.AreEqual(new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64" }, game.Slots.Select(s => s.Platform).ToArray(), "a folder per system in incoming/game");
+        var armBuild = game.Published[1].Store.Current!;
         Assert.AreEqual(status.Fingerprint, armBuild.Fingerprint);
-        Assert.AreEqual(x64, game.Slots[0].Store.Current!.Fingerprint, "the default build is untouched");
-        StringAssert.EndsWith(Path.GetDirectoryName(armBuild.BuildDirectory), Path.Combine("apps", "game", "platforms", "win-arm64", "builds"));
+        Assert.AreEqual(x64, game.Published[0].Store.Current!.Fingerprint, "the x64 build is untouched");
+        StringAssert.EndsWith(Path.GetDirectoryName(armBuild.BuildDirectory), Path.Combine("apps", "game", "win-arm64", "builds"));
 
         // Each PC gets its build.
         var forArm = await Info(host, "api/apps/game?platform=win-arm64");
@@ -118,11 +119,16 @@ public sealed class PlatformTests
         Assert.AreEqual("win-arm64", forArm.Platform);
         Assert.AreEqual("game", forArm.Name);
         Assert.AreEqual(x64, (await Info(host, "api/apps/game?platform=win-x64")).Fingerprint);
-        Assert.AreEqual(x64, (await Info(host, "api/apps/game?platform=linux-arm64")).Fingerprint, "no build of its own: the default one");
-        Assert.AreEqual(x64, (await Info(host, "api/apps/game")).Fingerprint, "an older downloader, which does not say: the default build");
+        var linux = await Info(host, "api/apps/game?platform=linux-x64");
+        Assert.AreEqual("empty", linux.Status, "no build of its own: the downloader asks");
+        Assert.IsNull(linux.Fingerprint);
+        CollectionAssert.AreEqual(new[] { "win-x64", "win-arm64" }, linux.Systems!.ToArray(), "what it can offer instead");
+        Assert.AreEqual("There is no Linux x64 build of game yet (there is one for Windows x64, Windows ARM64).", linux.Activity);
+        Assert.AreEqual(x64, (await Info(host, "api/apps/game")).Fingerprint, "an older downloader, which does not say: Windows x64");
         Assert.AreEqual(x64, (await Info(host, "api/apps/game?platform=nonsense!")).Fingerprint);
         Assert.AreEqual(armBuild.Fingerprint, (await Info(host, "api/apps/game@win-arm64")).Fingerprint, "a build by its name");
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/game@linux-x64")).StatusCode);
+        Assert.AreEqual("empty", (await Info(host, "api/apps/game@linux-x64")).Status);
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/game@osx-arm64")).StatusCode);
 
         // A Windows ARM PC installs the ARM build (files of every current build are served by their id).
         using var install = new TestFolder();
@@ -139,12 +145,12 @@ public sealed class PlatformTests
 
         using (var engine = Engine(host, "game", "win-x64", install.Path))
         {
-            Assert.AreEqual(InstallStatus.UpdateAvailable, (await engine.CheckAsync()).Status, "an x64 PC gets the default build");
+            Assert.AreEqual(InstallStatus.UpdateAvailable, (await engine.CheckAsync()).Status, "an x64 PC gets the x64 build");
         }
 
         // The dashboard: one card with both builds, and a Windows ARM downloader as well.
         var card = (await Dashboard(host, Password)).Apps.Single();
-        CollectionAssert.AreEqual(new[] { "Default", "Windows (ARM)" }, card.Builds.Select(b => b.Label).ToArray());
+        CollectionAssert.AreEqual(new[] { "Windows x64", "Windows ARM64" }, card.Builds.Select(b => b.Label).ToArray(), "the systems that have a build");
         CollectionAssert.AreEqual(new[] { "win-x64", "linux-x64", "win-arm64" }, card.Downloaders.Select(d => d.Rid).ToArray());
         StringAssert.Contains(await host.Client.GetStringAsync("get/game"), "data-rid=\"win-arm64\"");
 
@@ -156,7 +162,7 @@ public sealed class PlatformTests
             Assert.AreEqual(4096, second.NeededBytes);
         }
 
-        Assert.AreEqual(x64, host.Catalog.FindGame("game")!.Slots[0].Store.Current!.Fingerprint);
+        Assert.AreEqual(x64, host.Catalog.FindGame("game")!.Published[0].Store.Current!.Fingerprint);
     }
 
     [TestMethod]
@@ -191,7 +197,7 @@ public sealed class PlatformTests
         x64.Write("Game.exe", WindowsProgram(0x8664, 12));
         x64.Write("Game_Data/level.bin", level);
         x64.Write("Game_Data/data.bin", newData);
-        using (var uploader = Uploader(host, "game", null, x64.Path))
+        using (var uploader = Uploader(host, "game", "win-x64", x64.Path))
         {
             Assert.AreEqual(400_000, (await uploader.UploadAsync()).NeededBytes, "the new data");
         }
@@ -255,20 +261,20 @@ public sealed class PlatformTests
         var none = await Info(host, "api/apps/solo?platform=linux-arm64");
         Assert.IsNull(none.Fingerprint, "a Linux ARM PC cannot run either");
         Assert.AreEqual("empty", none.Status);
-        Assert.AreEqual("There is no build of solo for Linux (ARM) yet (there is one for Windows, Linux).", none.Activity);
+        Assert.AreEqual("There is no Linux ARM64 build of solo yet (there is one for Windows x64, Linux x64).", none.Activity);
 
         var card = (await Dashboard(host)).Apps.Single();
-        CollectionAssert.AreEqual(new[] { "Windows", "Linux" }, card.Builds.Select(b => b.Label).ToArray(), "not the empty default build");
+        CollectionAssert.AreEqual(new[] { "Windows x64", "Linux x64" }, card.Builds.Select(b => b.Label).ToArray(), "not the systems without a build");
         Assert.AreEqual(windows, card.Fingerprint);
 
         // Deleting a system's folders removes that build; deleting the app's folders removes the app.
-        Directory.Delete(host.Data["incoming/solo@linux-x64"], recursive: true);
-        Directory.Delete(host.Data["apps/solo/platforms/linux-x64"], recursive: true);
+        Directory.Delete(host.Data["incoming/solo/linux-x64"], recursive: true);
+        Directory.Delete(host.Data["apps/solo/linux-x64"], recursive: true);
         host.Catalog.Tick(DateTimeOffset.UtcNow);
         CollectionAssert.AreEqual(new string?[] { "win-x64" }, host.Catalog.FindGame("solo")!.Published.Select(s => s.Platform).ToArray());
         Assert.AreEqual(HttpStatusCode.Gone, (await host.Client.GetAsync($"api/apps/solo/builds/{linux}/index")).StatusCode);
 
-        Directory.Delete(host.Data["incoming/solo@win-x64"], recursive: true);
+        Directory.Delete(host.Data["incoming/solo"], recursive: true);
         Directory.Delete(host.Data["apps/solo"], recursive: true);
         host.Catalog.Tick(DateTimeOffset.UtcNow);
         Assert.IsNull(host.Catalog.FindGame("solo"));

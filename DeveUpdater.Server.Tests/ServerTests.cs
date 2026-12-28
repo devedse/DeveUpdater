@@ -47,14 +47,21 @@ internal sealed class TestServerHost : IDisposable
 
     public BuildSigner Signer => Factory.Services.GetRequiredService<BuildSigner>();
 
-    public void Put(string app, string path, byte[] data) => Data.Write($"incoming/{app}/{path}", data);
+    /// <summary>"game" → "game@win-x64" (a game's Windows x64 build); "game@linux-x64" stays.</summary>
+    public static string Slot(string app) => app.Contains('@') ? app : app + "@win-x64";
 
-    /// <summary>Publishes incoming/{app} as it is now.</summary>
+    /// <summary>Writes a file into the build's incoming folder: incoming/{game}/{system}/{path}.</summary>
+    public void Put(string app, string path, byte[] data) => Data.Write($"{Incoming(app)}/{path}", data);
+
+    /// <summary>"incoming/game/win-x64" for "game" (see <see cref="Slot"/>).</summary>
+    public static string Incoming(string app) => "incoming/" + Slot(app).Replace('@', '/');
+
+    /// <summary>Publishes the build's incoming folder as it is now.</summary>
     public string Publish(string app)
     {
         _now = _now.AddMinutes(10);
         Catalog.Tick(_now);
-        var state = Catalog.Tick(_now.AddMinutes(1)).Single(a => a.Name == app);
+        var state = Catalog.Tick(_now.AddMinutes(1)).Single(a => a.Name == Slot(app));
         Assert.AreNotEqual(PublishOutcome.SourceChanged, Catalog.Publish(state));
         return state.Store.Current!.Fingerprint;
     }
@@ -67,6 +74,7 @@ internal sealed class TestServerHost : IDisposable
         InstallDirectory = install,
         Handler = Factory.Server.CreateHandler(),
         MaxRangeBytes = 64 * 1024,
+        Platform = "win-x64",
     });
 
     public void Dispose()
@@ -269,9 +277,9 @@ public sealed class ServerTests
         string html = await page.Content.ReadAsStringAsync();
         StringAssert.Contains(html, "./deveupdater upload --server http://localhost/ --app NAME --password ******");
         StringAssert.Contains(html, ".\\deveupdater.exe upload --server http://localhost/ --app NAME --password ******");
-        StringAssert.Contains(html, "curl -fLo deveupdater http://localhost/uploader/linux-$(uname -m) &amp;&amp; chmod +x deveupdater");
-        StringAssert.Contains(html, "\"rid\":\"win-x64\",\"label\":\"Windows\",\"url\":\"uploader/win-x64\"");
-        StringAssert.Contains(html, "\"rid\":\"linux-arm64\",\"label\":\"Linux (ARM)\"");
+        StringAssert.Contains(html, "\"rid\":\"win-x64\",\"label\":\"Windows x64\",\"url\":\"uploader/win-x64\"");
+        StringAssert.Contains(html, "\"rid\":\"linux-arm64\",\"label\":\"Linux ARM64\"");
+        Assert.DoesNotContain("--platform", html, "deveupdater works the system out itself");
         StringAssert.Contains(html, "<code class=\"i\">lowbeam</code>", "the games on this server");
         Assert.DoesNotContain("s3cret", html);
         Assert.DoesNotContain("{{", html, "every placeholder is filled in");
@@ -291,7 +299,7 @@ public sealed class ServerTests
         var model = (await (await host.Client.SendAsync(request)).Content.ReadFromJsonAsync(ServerJsonFor.Dashboard))!;
         Assert.IsTrue(model.UploadsEnabled);
         CollectionAssert.AreEqual(
-            new[] { "win-x64 Windows uploader/win-x64 deveupdater.exe 2", "linux-x64 Linux uploader/linux-x64 deveupdater 1", "linux-arm64 Linux (ARM) uploader/linux-arm64 deveupdater 3" },
+            new[] { "win-x64 Windows x64 uploader/win-x64 deveupdater.exe 2", "linux-x64 Linux x64 uploader/linux-x64 deveupdater 1", "linux-arm64 Linux ARM64 uploader/linux-arm64 deveupdater 3" },
             model.Uploaders.Select(u => $"{u.Rid} {u.Label} {u.Url} {u.FileName} {u.Size}").ToArray(),
             "x64 first, Windows before Linux");
     }
@@ -329,7 +337,7 @@ public sealed class ServerTests
         var png = await host.Client.GetAsync("icon/g");
         Assert.AreEqual("image/png", png.Content.Headers.ContentType!.MediaType, "the largest image of the default icon");
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("icon/nope")).StatusCode);
-        var app = host.Catalog.Find("g")!;
+        var app = host.Catalog.Find("g@win-x64")!;
         Assert.AreEqual("default", Icons.For(app).Source, "Game.exe is not a real program");
 
         byte[] bmpIco = [0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 1, 2, 3, 4];
@@ -363,7 +371,7 @@ public sealed class ServerTests
 
         // What the download page asks while it shows a downloader that is being built.
         var list = (await host.Client.GetFromJsonAsync("api/apps/g/downloaders", ServerJson.Default.ListPublicDownloader))!;
-        CollectionAssert.AreEqual(new[] { "win-x64 Windows unavailable", "linux-x64 Linux unavailable" }, list.Select(d => $"{d.Rid} {d.Label} {d.State}").ToArray());
+        CollectionAssert.AreEqual(new[] { "win-x64 Windows x64 unavailable", "linux-x64 Linux x64 unavailable" }, list.Select(d => $"{d.Rid} {d.Label} {d.State}").ToArray());
         Assert.IsNull(list[0].Progress);
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/nope/downloaders")).StatusCode);
         StringAssert.Contains(await host.Client.GetStringAsync("get/g"), "data-app=\"g\"");
@@ -401,8 +409,8 @@ public sealed class ServerTests
         Assert.AreEqual("Unreal-Game-1-downloader", DownloaderBuilder.FileNameFor("Unreal Game 1", "linux-x64"));
         Assert.AreEqual("A_B Downloader.exe", DownloaderBuilder.FileNameFor("A:B", "win-x64"));
         Assert.AreEqual("Game Downloader.exe", DownloaderBuilder.FileNameFor("...", "win-x64"));
-        Assert.AreEqual("Windows", Dashboard.RidLabel("win-x64"));
-        Assert.AreEqual("macOS", Dashboard.RidLabel("osx-arm64"));
+        Assert.AreEqual("Windows x64", Dashboard.RidLabel("win-x64"));
+        Assert.AreEqual("macOS ARM64", Dashboard.RidLabel("osx-arm64"));
         Assert.AreEqual("freebsd-x64", Dashboard.RidLabel("freebsd-x64"));
         Assert.AreEqual("ready", DownloaderBuilder.PublicState("ready"));
         Assert.AreEqual("building", DownloaderBuilder.PublicState("building"));

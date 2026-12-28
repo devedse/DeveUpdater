@@ -41,6 +41,10 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 var app = builder.Build();
+foreach (string moved in catalog.Migrated)
+{
+    app.Logger.LogInformation("Moved to the folder layout of 1.0.19: {Moved}", moved);
+}
 
 // Behind a reverse proxy: first note where the request came from, with the proxy's headers as they arrived (for the
 // session log), then let the proxy's headers set the scheme and host (for the address built into downloaders when
@@ -83,7 +87,8 @@ app.Use(async (context, next) =>
 var api = app.MapGroup("/api");
 api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
 api.MapGet("/apps", () => catalog.Games.Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList());
-// ?platform=win-arm64: the build for that system (see Platforms.TryChoose); without it the default build.
+// ?platform=win-arm64: the build for that system (see Platforms.TryChoose); without it (an old downloader) the Windows
+// x64 build. "empty" with the systems there are builds for when there is none for it.
 api.MapGet("/apps/{name}", (string name, string? platform)
     => Dashboard.InfoFor(catalog, name, platform) is { } info ? Results.Json(info, DeveUpdaterJson.Default.AppInfo) : Results.NotFound());
 
@@ -473,15 +478,16 @@ namespace DeveUpdater.Server
     public static class Dashboard
     {
         /// <summary>
-        /// What <c>api/apps/{name}?platform=…</c> answers: the build for that system (or the closest that runs on it;
-        /// see <see cref="Platforms.TryChoose"/>), or "empty" with the reason when there is none. "{app}@{system}"
-        /// names one build exactly. Null when the app does not exist.
+        /// What <c>api/apps/{name}?platform=…</c> answers: the build for that system (on Windows on ARM otherwise the
+        /// x64 one; see <see cref="Platforms.TryChoose"/>), or "empty" with the reason and the systems there are builds
+        /// for (<see cref="AppInfo.Systems"/>), so that the downloader can offer one of those. "{app}@{system}" names one
+        /// build exactly. Null when the app does not exist.
         /// </summary>
         public static AppInfo? InfoFor(AppCatalog catalog, string name, string? platform)
         {
             if (name.Contains('@'))
             {
-                return catalog.Find(name) is { } exact ? Info(exact) : null;
+                return catalog.Find(name) is { } exact ? Info(exact) with { Systems = catalog.FindGame(exact.Game)?.Systems } : null;
             }
 
             if (catalog.FindGame(name) is not { } game)
@@ -491,8 +497,8 @@ namespace DeveUpdater.Server
 
             string? wanted = Platforms.TryParse(platform, out var parsed) ? parsed : null;
             var chosen = game.Choose(wanted);
-            var info = chosen != null ? Info(chosen) : Info(game.Main);
-            if (chosen == null && game.Published.Count > 0)
+            var info = (chosen != null ? Info(chosen) : Info(game.Main)) with { Systems = game.Systems };
+            if (chosen == null)
             {
                 info = info with
                 {
@@ -502,7 +508,9 @@ namespace DeveUpdater.Server
                     FileCount = 0,
                     PublishedAt = null,
                     Platform = wanted,
-                    Activity = $"There is no build of {game.DisplayName} for {Platforms.Label(wanted)} yet (there is one for {string.Join(", ", game.Published.Select(s => Platforms.Label(s.Platform)))}).",
+                    Activity = game.Published.Count == 0
+                        ? info.Activity
+                        : $"There is no {Platforms.Label(wanted)} build of {game.DisplayName} yet (there is one for {string.Join(", ", game.Published.Select(s => Platforms.Label(s.Platform)))}).",
                 };
             }
 
@@ -557,8 +565,7 @@ namespace DeveUpdater.Server
                 shown.Add(game.Main);
             }
 
-            bool several = shown.Count > 1 || shown[0].Platform != null;
-            string Named(AppState s, string text) => several ? $"{Platforms.Label(s.Platform)}: {text}" : text;
+            string Named(AppState s, string text) => $"{Platforms.Label(s.Platform)}: {text}";
             var display = shown.FirstOrDefault(s => s.Store.Current != null) ?? shown[0];
             var busy = shown.FirstOrDefault(s => s.Activity != AppActivity.Idle) ?? display;
             var problem = shown.FirstOrDefault(s => s.Problem != null);
@@ -568,7 +575,7 @@ namespace DeveUpdater.Server
                 game.DisplayName,
                 busy.Activity.ToString(),
                 busy.ActivityText is { } text ? Named(busy, text) : null,
-                problem?.Problem is { } p ? Named(problem, p) : null,
+                problem?.Problem is { } p ? Named(problem, p) : game.Problem,
                 Progress(busy),
                 current?.Fingerprint,
                 current?.Record.PublishedAt,
@@ -632,10 +639,6 @@ namespace DeveUpdater.Server
             static string Html(string text) => System.Net.WebUtility.HtmlEncode(text);
             string server = ServerUrl(context, options).AbsoluteUri;
             var files = uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList();
-            string curl = !files.Any(f => f.Rid.StartsWith("linux", StringComparison.Ordinal)) ? "" : $"""
-                <div class="label">Or on Linux, from the terminal (it picks x64 or ARM by itself)</div>
-                <div class="cmd"><code>{Html($"curl -fLo deveupdater {server}uploader/linux-$(uname -m) && chmod +x deveupdater")}</code><button data-copy>Copy</button></div>
-                """;
             string downloads = files.Count == 0
                 ? $"<p class=\"none\">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href=\"{UploaderFiles.ReleasesUrl}\">latest release</a> instead.</p>"
                 : $"""
@@ -643,12 +646,11 @@ namespace DeveUpdater.Server
                     <noscript><p>{string.Join(" · ", files.Select(f => $"<a href=\"{Html(f.Url)}\">{Html(f.Label)}</a>"))}</p></noscript>
                     <p class="also" id="also"></p>
                     <script type="application/json" id="uploaders">{JsonSerializer.Serialize(files, ServerJson.Default.ListDashboardUploader)}</script>
-                    {curl}
                     """;
             var names = catalog.Games.Select(a => $"<code class=\"i\">{Html(a.Name)}</code>").ToList();
             return UploaderTemplate
                 .Replace("{{downloads}}", downloads, StringComparison.Ordinal)
-                .Replace("{{games}}", names.Count == 0 ? "" : ": " + string.Join(", ", names), StringComparison.Ordinal)
+                .Replace("{{games}}", names.Count == 0 ? "" : " (now: " + string.Join(", ", names) + ")", StringComparison.Ordinal)
                 .Replace("{{server}}", Html(server), StringComparison.Ordinal)
                 .Replace("{{version}}", Html(DownloaderBuilder.Version), StringComparison.Ordinal);
         }

@@ -17,11 +17,14 @@ public sealed record AppInfo
     /// <summary>The current build (see <see cref="Index.BuildIndex.Fingerprint"/>), or null without one.</summary>
     public string? Fingerprint { get; init; }
 
-    /// <summary>
-    /// The system that build is for (see <see cref="Platforms"/>), or null for the app's default build. The server
-    /// picks it for the system the downloader asked for (<c>?platform=win-arm64</c>).
-    /// </summary>
+    /// <summary>The system that build is for (see <see cref="Platforms"/>): "win-x64", "linux-x64", ….</summary>
     public string? Platform { get; init; }
+
+    /// <summary>
+    /// The systems the app has a build for. When there is none for the system that was asked for (Status "empty"), a
+    /// downloader can offer one of these that runs there with help (see <see cref="Platforms.Alternative"/>).
+    /// </summary>
+    public IReadOnlyList<string>? Systems { get; init; }
 
     public long TotalSize { get; init; }
 

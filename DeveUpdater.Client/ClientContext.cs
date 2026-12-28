@@ -100,6 +100,12 @@ public sealed record ClientContext
     /// <summary>Remembers that the player keeps this downloader (they are not asked about switching again).</summary>
     public void RememberKeepThisDownloader() => Remember(s => s with { KeepDownloader = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier });
 
+    /// <summary>The system whose build the player chose while the game has none for their PC (see <see cref="ClientSettings.OtherBuild"/>).</summary>
+    public string? OtherBuild => ClientSettings.Load(SettingsPath).OtherBuild;
+
+    /// <summary>Remembers that the player wants the build of <paramref name="platform"/> while there is none for their PC.</summary>
+    public void RememberOtherBuild(string platform) => Remember(s => s with { OtherBuild = platform });
+
     private void Remember(Func<ClientSettings, ClientSettings> change)
     {
         try

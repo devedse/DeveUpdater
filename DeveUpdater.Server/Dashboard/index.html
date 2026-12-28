@@ -22,7 +22,8 @@
   #apps { display: grid; gap: 16px; }
   .empty { padding: 32px; text-align: center; color: var(--muted); background: var(--card); border-radius: 8px; border: 1px solid var(--line); }
   .app { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .row { display: grid; grid-template-columns: 64px 1fr auto; gap: 16px; padding: 16px; align-items: start; }
+  .row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 16px; padding: 16px; align-items: start; }
+  .scroll { overflow-x: auto; }
   .row img { width: 64px; height: 64px; border-radius: 10px; }
   .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .title h2 { margin: 0; font-size: 17px; font-weight: 600; }
@@ -61,6 +62,8 @@
   table.builds th, table.builds td { padding: 2px 22px 2px 0; border-top: none; }
   table.builds td { color: var(--muted); }
   table.builds td:first-child { color: var(--text); font-weight: 600; }
+  table.builds tr.total td { border-top: 1px solid var(--line); padding-top: 4px; color: var(--text); }
+  table.builds tr.total td.note { color: var(--muted); }
   .sys { color: var(--muted); font-size: 12px; margin-left: 4px; }
   table.builds small { opacity: .75; }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
@@ -79,7 +82,8 @@
   .commands .btn { padding: 3px 10px; font-size: 12px; }
   .hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
   .hint a { color: var(--accent); }
-  @media (max-width: 720px) { .row { grid-template-columns: 48px 1fr; } .row img { width: 48px; height: 48px; } .numbers { grid-column: 1 / -1; text-align: left; } .actions { padding-left: 16px; } }
+  @media (max-width: 1100px) { .row { grid-template-columns: 64px minmax(0, 1fr); } .numbers { grid-column: 2; grid-template-columns: repeat(4, auto); justify-content: start; text-align: left; gap: 4px 28px; } }
+  @media (max-width: 720px) { .row { grid-template-columns: 48px minmax(0, 1fr); } .row img { width: 48px; height: 48px; } .numbers { grid-column: 1 / -1; grid-template-columns: repeat(2, auto); } .actions { padding-left: 16px; } }
 </style>
 </head>
 <body>
@@ -116,7 +120,7 @@ const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` 
 const short = (f) => f ? f.slice(0, 8) : '—';
 const percent = (part, whole) => whole > 0 ? Math.round(100 * part / whole) : 0;
 const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed', Uploading: 'Upload in progress' };
-const systemLabel = (p) => ({ 'win-x64': 'Windows', 'win-arm64': 'Windows (ARM)', 'linux-x64': 'Linux', 'linux-arm64': 'Linux (ARM)', 'osx-arm64': 'macOS' }[p] ?? p);
+const systemLabel = (p) => ({ 'win-x64': 'Windows x64', 'win-arm64': 'Windows ARM64', 'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'osx-arm64': 'macOS ARM64', 'osx-x64': 'macOS x64' }[p] ?? p);
 
 function sessionRow(e, live) {
   const r = e.report;
@@ -136,20 +140,30 @@ function sessionRow(e, live) {
   </tr>`;
 }
 
-// An app with a build per system: one row per build (the default one is for every system without its own).
+// The app's builds, one row per system, and a total row: what they take on disk together (files that are the same in
+// several builds are stored once).
+const runsAlso = { 'win-x64': ' Windows ARM64 PCs get it too while there is no Windows ARM64 build.', 'linux-x64': '', 'win-arm64': '', 'linux-arm64': '' };
 function buildsOf(a) {
-  if (a.builds.length < 2 && !a.builds.some(b => b.platform)) return null;
-  const rows = a.builds.map(b => `<tr title="${b.platform ? `The build for ${esc(b.label)} PCs.` : 'The build for every system that has no build of its own.'}${b.problem ? ' ⚠ ' + esc(b.problem) : ''}">
+  const published = a.builds.filter(b => b.fingerprint);
+  if (!a.builds.length || (!published.length && a.activity === 'Idle')) return null;
+  const st = a.storage, several = published.length > 1;
+  const rows = a.builds.map(b => `<tr title="The build for ${esc(b.label)} PCs.${runsAlso[b.platform] ?? ''}${b.problem ? ' ⚠ ' + esc(b.problem) : ''}">
       <td>${esc(b.label)}${b.problem ? ' ⚠' : ''}</td>
       <td class="num">${b.fingerprint ? bytes(b.totalSize) : '—'}</td>
-      <td class="num" title="${b.fingerprint ? `${esc(bytes(b.sharedBytes))} of this build is stored once together with the other builds (the same files: hard links); ${esc(bytes(Math.max(0, b.totalSize - b.sharedBytes)))} is its own.` : ''}">${b.fingerprint && a.storage?.measured ? `${bytes(b.sharedBytes)} <small>${percent(b.sharedBytes, b.totalSize)}%</small>` : '—'}</td>
+      ${several ? `<td class="num" title="${b.fingerprint ? `${esc(bytes(b.sharedBytes))} of this build is stored once together with the other builds (the same files: hard links); ${esc(bytes(Math.max(0, b.totalSize - b.sharedBytes)))} is its own.` : ''}">${b.fingerprint && st?.measured ? `${bytes(b.sharedBytes)} <small>${percent(b.sharedBytes, b.totalSize)}%</small>` : '—'}</td>` : ''}
       <td class="num">${b.fileCount.toLocaleString()}</td>
       <td>${esc(ago(b.publishedAt))}</td>
       <td>${esc(b.launch ?? '—')}</td>
       <td><code>${short(b.fingerprint)}</code></td>
       <td>${b.activity === 'Idle' ? '' : esc(stateText[b.activity] ?? b.activity)}${b.progress != null ? ` ${Math.round(b.progress * 100)}%` : ''}</td>
     </tr>`).join('');
-  return `<table class="builds"><thead><tr><th title="Which PCs get the build: their system's own, otherwise the default one (Windows on ARM also runs the Windows one).">System</th><th class="num">Build</th><th class="num" title="How much of the build is the same as in the game's other builds, and so stored only once.">Shared</th><th class="num">Files</th><th>Published</th><th>Starts</th><th>Build id</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  const total = st && several ? `<tr class="total" title="All builds of ${esc(a.displayName)} together.">
+      <td>Total</td>
+      <td class="num" title="The builds' sizes added up: what they would take as separate copies.">${bytes(st.buildBytes)}</td>
+      <td class="num" title="What they take on the server's disk: files that are the same in several builds are stored once.">${bytes(st.storedBytes)} <small>on disk</small></td>
+      <td class="note" colspan="5">${st.measured ? `${bytes(st.savedBytes)} (${percent(st.savedBytes, st.buildBytes)}%) saved by storing shared files once` : ''}</td>
+    </tr>` : '';
+  return `<div class="scroll"><table class="builds"><thead><tr><th title="Which PCs get the build: the ones of its system (Windows ARM64 PCs also run the Windows x64 build).">System</th><th class="num">Build</th>${several ? '<th class="num" title="How much of the build is the same as in the game\'s other builds, and so stored only once.">Shared</th>' : ''}<th class="num">Files</th><th>Published</th><th>Starts</th><th>Build id</th><th></th></tr></thead><tbody>${rows}${total}</tbody></table></div>`;
 }
 
 // The disk space of an app's builds: what they take on the server, and what storing shared files once saves.
@@ -188,14 +202,8 @@ function appCard(a, model) {
         <div class="title"><h2 title="Folder incoming/${esc(a.name)}">${esc(a.displayName)}</h2><span class="badge ${esc(a.activity)} ${none ? 'none' : ''}" title="What the server is doing with this app.">${esc(badge)}</span></div>
         ${a.activityText ? `<div class="activity">${esc(a.activityText)}</div>` : ''}
         ${progress}
-        ${a.problem ? `<div class="problem" title="Something to fix in apps/${esc(a.name)}/settings.json">⚠ ${esc(a.problem)}</div>` : ''}
-        ${buildsOf(a) ?? `<div class="facts">
-          <span title="Size of the current build.">Build <b>${none ? '—' : bytes(a.totalSize)}</b></span>
-          <span title="Number of files in the current build.">Files <b>${a.fileCount.toLocaleString()}</b></span>
-          <span title="When the current build went live.">Published <b>${esc(ago(a.publishedAt))}</b></span>
-          <span title="The program the downloader starts after updating.">Starts <b>${esc(a.launch ?? '—')}</b></span>
-          <span title="The build's fingerprint: it changes only when the files change.">Build id <b><code>${short(a.fingerprint)}</code></b></span>
-        </div>`}
+        ${a.problem ? `<div class="problem" title="Something to fix: in incoming/${esc(a.name)}/, or in apps/${esc(a.name)}/settings.json.">⚠ ${esc(a.problem)}</div>` : ''}
+        ${buildsOf(a) ?? `<div class="facts"><span>No build yet: copy one into <code>incoming/${esc(a.name)}/win-x64/</code> (or the folder of its system), or upload it with deveupdater.</span></div>`}
       </div>
       <div class="numbers">
         <div><div class="n" title="Players whose downloader reported in the last 30 seconds.">${a.live.length}</div><div class="l">updating now</div></div>
@@ -246,7 +254,7 @@ function uploaderCard(model) {
         ${model.uploadsEnabled ? '' : '<div class="problem" title="Set ADMIN_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.</div>'}
         ${model.uploaders.length
           ? `<div class="commands">${commands}</div>
-             <div class="hint">NAME is the game's folder name (a new name makes a new game), ****** the server's ADMIN_PASSWORD (or set DEVEUPDATER_PASSWORD). Add <code>--dry-run</code> to only see what would be sent, <code>--platform win-arm64</code> (or win-x64, linux-x64, linux-arm64) to upload the build of one system. The <a href="uploader">instructions page</a> explains it all without the password: give that link to whoever uploads builds.</div>`
+             <div class="hint">NAME is the game's name (a new name makes a new game), ****** the server's ADMIN_PASSWORD. deveupdater sees from the game's program which system the build is for (Windows x64, Windows ARM64, Linux x64, Linux ARM64). Add <code>--dry-run</code> to only see what would be sent. The <a href="uploader">instructions page</a> has the same without the password: give that link to whoever uploads builds.</div>`
           : `<div class="hint">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href="https://github.com/devedse/DeveUpdater/releases/latest">latest release</a>.</div>`}
       </div>
     </div>

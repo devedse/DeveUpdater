@@ -32,11 +32,11 @@ internal sealed class World : IDisposable
 
     public string Install => T["install"];
 
-    public string Incoming(string path) => T["incoming/game/" + path];
+    public string Incoming(string path) => T["incoming/game/win-x64/" + path];
 
-    public void Put(string path, byte[] data) => T.Write("incoming/game/" + path, data);
+    public void Put(string path, byte[] data) => T.Write("incoming/game/win-x64/" + path, data);
 
-    public void Put(string path, string text) => T.Write("incoming/game/" + path, text);
+    public void Put(string path, string text) => T.Write("incoming/game/win-x64/" + path, text);
 
     public void Remove(string path) => File.Delete(Incoming(path));
 
@@ -51,7 +51,7 @@ internal sealed class World : IDisposable
         return app.Store.Current!.Fingerprint;
     }
 
-    public PublishedBuild Current => Catalog.Find("game")!.Store.Current!;
+    public PublishedBuild Current => Catalog.Find("game@win-x64")!.Store.Current!;
 
     public UpdateEngine Engine(byte[]? publicKey = null, int maxRange = 64 * 1024) => new(new UpdateEngineOptions
     {
@@ -197,7 +197,7 @@ public sealed class EngineTests
         w.T.Write("install/Game/Saved/Config/GameUserSettings.ini", "[Defaults]\nQuality=3\n");
         File.SetLastWriteTimeUtc(w.T["install/Game/Saved/Config/GameUserSettings.ini"], DateTime.UtcNow.AddMinutes(5)); // written later, as a game does
         Assert.AreEqual(InstallStatus.NeedsRepair, (await engine.CheckAsync()).Status, "before: the changed settings look like damage");
-        var app = w.Catalog.Find("game")!;
+        var app = w.Catalog.Find("game@win-x64")!;
         app.Store.SaveIgnore("Saved/\n");
         Assert.AreEqual(2, w.Catalog.ApplySettingsNow(app));
         Assert.AreEqual(1, w.Current.Index.Files.Count);

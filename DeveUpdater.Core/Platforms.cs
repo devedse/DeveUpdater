@@ -1,23 +1,21 @@
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
 
 namespace DeveUpdater.Core;
 
 /// <summary>
-/// The systems a game can have a build of its own for, named like .NET runtime identifiers: "win-x64", "win-arm64",
-/// "linux-x64", "linux-arm64". A game's build without a system (null here) is its default build: for every system
-/// that has no build of its own.
+/// The systems a game has builds for, named like .NET runtime identifiers: "win-x64", "win-arm64", "linux-x64",
+/// "linux-arm64". Every build is the build of one system.
 /// </summary>
 /// <remarks>
 /// <para>Which build a PC gets (<see cref="TryChoose"/>): the build for its system; on Windows on ARM otherwise the x64
-/// build (Windows 11 on ARM runs x64 programs); otherwise the default build. A PC never gets a build of another
-/// processor that it cannot run.</para>
-/// <para>On the server a game's builds are its "slots": the default one is called like the game, the others
-/// "{game}@{system}" (<see cref="SlotKey"/>), which is also the name an upload of such a build uses.</para>
+/// build (Windows 11 on ARM runs x64 programs). Otherwise none: the downloader says so and offers a build that can
+/// still run there with some help (<see cref="Alternative"/>: the Windows build on Linux, with Proton or Wine).</para>
+/// <para>On the server a game's builds are its "slots", called "{game}@{system}" (<see cref="SlotKey"/>), which is
+/// also the name an upload of such a build uses.</para>
 /// </remarks>
-public static partial class Platforms
+public static class Platforms
 {
-    /// <summary>The systems the server builds downloaders for, in the order they are shown.</summary>
+    /// <summary>The systems a build can be for (and the server builds downloaders for), in the order they are shown.</summary>
     public static IReadOnlyList<string> Known => KnownOrder;
 
     private static readonly string[] KnownOrder = ["win-x64", "win-arm64", "linux-x64", "linux-arm64"];
@@ -39,35 +37,29 @@ public static partial class Platforms
         var other => other.ToString().ToLowerInvariant(),
     };
 
-    /// <summary>A system name as the server keeps it: lowercase letters and digits, "{os}-{processor}".</summary>
-    public static bool IsValid(string? platform) => platform is { Length: > 0 and <= 32 } && PlatformPattern().IsMatch(platform);
+    /// <summary>One of the <see cref="Known"/> systems, exactly ("win-x64", not "windows").</summary>
+    public static bool IsValid([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? platform) => platform != null && KnownOrder.Contains(platform);
 
     /// <summary>
     /// What a person may type for a system: "windows", "win", "win-x64", "Windows-ARM64", "linux", "linux-aarch64",
-    /// "linux-x86_64", … → "win-x64", "win-arm64", "linux-x64", "linux-arm64" (without a processor: x64). "default"
-    /// (or empty) → null: the default build. Returns false when it is not a system name.
+    /// "linux-x86_64", … → "win-x64", "win-arm64", "linux-x64", "linux-arm64" (without a processor: x64). False when it
+    /// is not one of the <see cref="Known"/> systems.
     /// </summary>
-    public static bool TryParse(string? text, out string? platform)
+    public static bool TryParse(string? text, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? platform)
     {
         platform = null;
         string t = (text ?? string.Empty).Trim().ToLowerInvariant().Replace('_', '-');
-        if (t is "" or "default" or "any" or "all")
-        {
-            return true;
-        }
-
         int dash = t.IndexOf('-');
         string os = dash < 0 ? t : t[..dash], arch = dash < 0 ? "x64" : t[(dash + 1)..];
         os = os switch
         {
             "windows" or "win" or "win64" => "win",
-            "macos" or "mac" or "osx" => "osx",
             var other => other,
         };
         arch = arch switch
         {
             "x64" or "amd64" or "x86-64" => "x64",
-            "arm64" or "aarch64" => "arm64",
+            "arm64" or "aarch64" or "arm" => "arm64",
             var other => other,
         };
         string result = os + "-" + arch;
@@ -80,20 +72,30 @@ public static partial class Platforms
         return true;
     }
 
-    /// <summary>"Windows", "Windows (ARM)", "Linux", "Linux (ARM)", "macOS"; "Default" for the default build.</summary>
+    /// <summary>"Windows x64", "Windows ARM64", "Linux x64", "Linux ARM64" (others as they are).</summary>
     public static string Label(string? platform) => platform switch
     {
-        null => "Default",
-        "win-x64" => "Windows",
-        "win-arm64" => "Windows (ARM)",
-        "linux-x64" => "Linux",
-        "linux-arm64" => "Linux (ARM)",
-        "osx-arm64" => "macOS",
+        "win-x64" => "Windows x64",
+        "win-arm64" => "Windows ARM64",
+        "linux-x64" => "Linux x64",
+        "linux-arm64" => "Linux ARM64",
+        "osx-arm64" => "macOS ARM64",
+        "osx-x64" => "macOS x64",
+        null => "unknown",
         _ => platform,
     };
 
-    /// <summary>The server's name for a game's build: the game for the default build, "{game}@{system}" for another.</summary>
-    public static string SlotKey(string game, string? platform) => platform == null ? game : $"{game}@{platform}";
+    /// <summary>"Windows", "Linux": the operating system alone.</summary>
+    public static string OsLabel(string? platform) => platform?.Split('-')[0] switch
+    {
+        "win" => "Windows",
+        "linux" => "Linux",
+        "osx" => "macOS",
+        var other => other ?? "unknown",
+    };
+
+    /// <summary>The server's name for a game's build of a system: "{game}@{system}".</summary>
+    public static string SlotKey(string game, string platform) => $"{game}@{platform}";
 
     /// <summary>"holdthegap@win-arm64" → ("holdthegap", "win-arm64"); "holdthegap" → ("holdthegap", null).</summary>
     public static (string Game, string? Platform) SplitSlotKey(string key)
@@ -103,43 +105,77 @@ public static partial class Platforms
     }
 
     /// <summary>
-    /// Which of a game's builds (<paramref name="available"/>: their systems, null for the default build) a PC of
-    /// <paramref name="wanted"/> gets: its own; on Windows on ARM the x64 one; otherwise the default build. Without a
-    /// system (an older downloader that does not say): the default build, else the Windows one, else the first. False
-    /// when none of them runs on it.
+    /// Which of a game's builds (<paramref name="available"/>: their systems) a PC of <paramref name="wanted"/> gets: its
+    /// own; on Windows on ARM otherwise the x64 one. Without a system (an older downloader that does not say): the
+    /// Windows x64 build, else the first. False when there is none for it (see <see cref="Alternative"/>).
     /// </summary>
-    public static bool TryChoose(string? wanted, IReadOnlyCollection<string?> available, out string? chosen)
+    public static bool TryChoose(string? wanted, IReadOnlyCollection<string> available, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? chosen)
     {
         chosen = null;
         if (wanted != null && available.Contains(wanted))
         {
             chosen = wanted;
-            return true;
         }
-
-        if (wanted == "win-arm64" && available.Contains("win-x64"))
+        else if (wanted == "win-arm64" && available.Contains("win-x64"))
         {
             chosen = "win-x64";
-            return true;
         }
-
-        if (available.Contains(null))
-        {
-            return true;
-        }
-
-        if (wanted == null && available.Count > 0)
+        else if (wanted == null && available.Count > 0)
         {
             chosen = available.Contains("win-x64") ? "win-x64" : available.OrderBy(Order).First();
-            return true;
         }
 
-        return false;
+        return chosen != null;
     }
 
-    /// <summary>Sort order of systems: the default build, then <see cref="Known"/>, then the rest by name.</summary>
+    /// <summary>
+    /// When a game has no build for <paramref name="wanted"/>: a build of another system that can still run there with
+    /// some help, and that help ("Proton or Wine"); null when there is none. The player is asked first.
+    /// </summary>
+    public static (string Platform, string With)? Alternative(string wanted, IReadOnlyCollection<string> available)
+    {
+        (string Platform, string With)[] options = wanted switch
+        {
+            "linux-x64" => [("win-x64", "Proton or Wine")],
+            "linux-arm64" => [("linux-x64", "FEX or Box64"), ("win-x64", "FEX or Box64 with Wine")],
+            "osx-arm64" or "osx-x64" => [("win-x64", "CrossOver or Wine")],
+            _ => [],
+        };
+        return options.Where(o => available.Contains(o.Platform)).Select(o => ((string, string)?)o).FirstOrDefault();
+    }
+
+    /// <summary>Sort order of systems: <see cref="Known"/>, then the rest by name.</summary>
     public static (int, string) Order(string? platform)
-        => platform == null ? (-1, string.Empty) : Array.IndexOf(KnownOrder, platform) is >= 0 and var i ? (i, platform) : (KnownOrder.Length, platform);
+        => Array.IndexOf(KnownOrder, platform) is >= 0 and var i ? (i, platform!) : (KnownOrder.Length, platform ?? string.Empty);
+
+    /// <summary>
+    /// The system a build folder is for, from the programs at its top (.exe files, and Linux programs that are not
+    /// libraries; <paramref name="skip"/> is left out): the one system they are all for, not counting helpers such as
+    /// UnityCrashHandler64.exe when there are others. Null when that cannot be told.
+    /// </summary>
+    public static string? OfBuild(string folder, Func<string, bool>? skip = null)
+    {
+        var programs = ProgramsOf(folder, skip);
+        var main = programs.Where(p => !Publishing.LaunchDetector.IsHelper(p.Path)).ToList();
+        return (main.Count > 0 ? main : programs).Select(p => p.System).Distinct().ToList() is [var only] ? only : null;
+    }
+
+    /// <summary>The programs at the top of a build folder with their systems (see <see cref="OfBuild"/>), the .exe files first.</summary>
+    public static IReadOnlyList<(string Path, string System)> ProgramsOf(string folder, Func<string, bool>? skip = null)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return [];
+        }
+
+        return Directory.EnumerateFiles(folder)
+            .Where(f => skip?.Invoke(f) != true && !Path.GetFileName(f).Contains(".so", StringComparison.Ordinal) && !f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            .Select(f => (Path: f, System: OfProgram(f)))
+            .Where(x => x.System != null)
+            .OrderBy(x => x.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(x => x.Path, StringComparer.Ordinal)
+            .Select(x => (x.Path, x.System!))
+            .ToList();
+    }
 
     /// <summary>
     /// The system a program file is for, from its header: a Windows .exe (PE) or a Linux program (ELF), x64 or ARM64.
@@ -181,7 +217,4 @@ public static partial class Platforms
 
         return null;
     }
-
-    [GeneratedRegex("^[a-z][a-z0-9]*-[a-z0-9]+$")]
-    private static partial Regex PlatformPattern();
 }

@@ -414,9 +414,9 @@ public static class LaunchDetector
 {
     /// <summary>
     /// The configured program when it is part of the build; otherwise the only .exe at the top of the build (an Unreal
-    /// build has exactly one: MyGame.exe); otherwise the only executable file at the top that is not a library
-    /// (MyGame.sh, or Unity's MyGame.x86_64 next to UnityPlayer.so). Null when it cannot tell, with the reason in
-    /// <paramref name="problem"/>.
+    /// build has exactly one: MyGame.exe; helpers such as UnityCrashHandler64.exe do not count when there is another);
+    /// otherwise the only executable file at the top that is not a library (MyGame.sh, or Unity's MyGame.x86_64 next to
+    /// UnityPlayer.so). Null when it cannot tell, with the reason in <paramref name="problem"/>.
     /// </summary>
     public static string? Choose(IReadOnlyList<IndexedFile> files, string? configured, out string? problem)
     {
@@ -439,16 +439,32 @@ public static class LaunchDetector
             return exes[0].Path;
         }
 
-        var programs = top.Where(f => f.Executable && !IsLibrary(f.Path)).ToList();
-        if (exes.Count == 0 && programs.Count == 1)
+        if (exes.Count > 1 && exes.Where(f => !IsHelper(f.Path)).ToList() is [var game])
         {
-            return programs[0].Path;
+            return game.Path; // Unity: the game, not UnityCrashHandler64.exe
+        }
+
+        var programs = top.Where(f => f.Executable && !IsLibrary(f.Path)).ToList();
+        if (exes.Count == 0 && (programs.Count == 1 || programs.Where(f => !IsHelper(f.Path)).Count() == 1))
+        {
+            return programs.Count == 1 ? programs[0].Path : programs.First(f => !IsHelper(f.Path)).Path;
         }
 
         problem ??= exes.Count > 1
             ? $"There are several programs at the top of the build ({string.Join(", ", exes.Select(e => e.Path))}). Put \"launch\": \"<file>\" in settings.json to choose one."
             : "There is no program at the top of the build. Put \"launch\": \"<path>\" in settings.json to choose one.";
         return null;
+    }
+
+    /// <summary>
+    /// A program that comes with a game but is not the game: a crash reporter (UnityCrashHandler64.exe, crashpad_handler,
+    /// CrashReportClient), an uninstaller or an installer of runtimes.
+    /// </summary>
+    public static bool IsHelper(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.Contains("crash", StringComparison.OrdinalIgnoreCase) || name.StartsWith("unins", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("redist", StringComparison.OrdinalIgnoreCase) || name.StartsWith("dxsetup", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>A shared library (libGame.so, libfoo.so.1, .dylib, .dll): executable, but not something to start.</summary>

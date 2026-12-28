@@ -264,12 +264,13 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     {
         if (!AppCatalog.IsValidSlotKey(appName))
         {
-            throw new ArgumentException($"'{appName}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64).", nameof(appName));
+            throw new ArgumentException(AppCatalog.InvalidSlotKeyMessage(appName), nameof(appName));
         }
 
         var index = BuildIndex.Parse(indexBytes);
         var app = catalog.Find(appName);
-        var (gameName, platform) = Platforms.SplitSlotKey(appName);
+        var (gameName, slotPlatform) = Platforms.SplitSlotKey(appName);
+        string platform = slotPlatform!;
         var game = catalog.FindGame(gameName);
         List<IndexedFile> ignored;
         (index, indexBytes, ignored) = WithoutIgnored(app ?? game?.Main, index, indexBytes);

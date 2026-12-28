@@ -37,73 +37,25 @@
 <header>
   <img src="favicon.ico" alt="">
   <div>
-    <h1>deveupdater</h1>
-    <p class="sub">Uploads a new build of a game to {{server}} (version {{version}}).</p>
+    <h1>Uploading a build</h1>
+    <p class="sub">to {{server}}</p>
   </div>
 </header>
 
-<p>One program, nothing to install. It sends only what the server does not have yet: the parts of your build that
-changed, even when content moved inside a file. Players then download those parts the next time they start the game.</p>
-
-<h2>1. Download it</h2>
+<h2>1. Download deveupdater</h2>
 {{downloads}}
 
-<h2>2. Upload a build</h2>
-<p>Open a terminal in the build folder (for Unreal: the packaged <code class="i">Windows</code> folder), put deveupdater
-in it, and run:</p>
-<div class="label">Windows (PowerShell or Command Prompt)</div>
+<h2>2. Run it in the game's build folder</h2>
+<div class="label">Windows</div>
 <div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
 <div class="label">Linux</div>
 <div class="cmd"><code>./deveupdater upload --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
 <ul>
-  <li><b>NAME</b> is the game's name on this server{{games}}. A new name makes a new game.</li>
-  <li><b>******</b> is the upload password: ask whoever runs this server. To keep it out of the command, set it
-    once instead (PowerShell: <code class="i">$env:DEVEUPDATER_PASSWORD = '******'</code>, Linux:
-    <code class="i">export DEVEUPDATER_PASSWORD='******'</code>) and leave <code class="i">--password</code> out.</li>
-  <li>Without <code class="i">--dir</code> it uploads the current folder; deveupdater leaves itself out. With
-    <code class="i">--dir path/to/build</code> it can live anywhere.</li>
+  <li><b>NAME</b>: the game's name{{games}}. A new name makes a new game.</li>
+  <li><b>******</b>: the upload password. Ask whoever runs this server.</li>
 </ul>
-
-<h2>A build per system</h2>
-<p>A game can have its own build for Windows, Windows on ARM, Linux and Linux on ARM. Add <code class="i">--platform</code>
-with the system the build is for:</p>
-<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --platform win-arm64 --password ******</code><button data-copy>Copy</button></div>
-<ul>
-  <li>The systems: <code class="i">win-x64</code> (Windows), <code class="i">win-arm64</code> (Windows on ARM),
-    <code class="i">linux-x64</code> (Linux) and <code class="i">linux-arm64</code> (Linux on ARM).</li>
-  <li>Every PC gets the build for its system. Without one of its own, Windows on ARM gets the Windows build (it runs
-    there), and every other system gets the build uploaded without <code class="i">--platform</code>: the default build.</li>
-  <li>What the builds have in common (usually most of a game's data) is not sent again: a new system's build is
-    compared with the builds the server already has.</li>
-  <li>An ARM build uploaded without <code class="i">--platform</code> is refused, so that it cannot replace the default
-    build by mistake.</li>
-</ul>
-
-<h2>3. What happens</h2>
-<ul>
-  <li>deveupdater reads the build, the server says which parts it already has, and only the rest is sent. Files
-    that compress well (the .exe, DLLs) are sent compressed.</li>
-  <li>The new build is exactly your folder: files you deleted are gone from it.</li>
-  <li>While it uploads, players' downloaders wait for the new build. Running downloads carry on, and players can
-    keep playing.</li>
-  <li>Stopped half-way? Run the same command again: what already arrived is kept.</li>
-  <li>Files the game writes itself (logs, settings in <code class="i">Saved/</code>) can be left out of every build
-    with the game's ignore list, in the server's dashboard.</li>
-</ul>
-
-<h2>Check first</h2>
-<p>Add <code class="i">--dry-run</code> to see per file what would be sent, without uploading anything
-(<code class="i">--all</code> also lists the unchanged files):</p>
-<div class="cmd"><code>.\deveupdater.exe upload --dry-run --server {{server}} --app NAME --password ******</code><button data-copy>Copy</button></div>
-
-<h2>Other commands</h2>
-<ul>
-  <li><code class="i">deveupdater update --server {{server}} --app NAME --dir FOLDER</code>: installs or updates the
-    game in FOLDER, like the downloader does.</li>
-  <li><code class="i">deveupdater verify --dir FOLDER</code>: checks every installed file and reports damaged or
-    missing ones; repairs nothing.</li>
-  <li><code class="i">deveupdater --help</code>: everything else.</li>
-</ul>
+<p>That's it. deveupdater sees from the game's program which system the build is for (Windows or Linux, x64 or ARM)
+and sends only what changed. Add <code class="i">--dry-run</code> to see what it would send first.</p>
 </main>
 <script src="visitor.js"></script>
 <script>

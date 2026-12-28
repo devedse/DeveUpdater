@@ -64,11 +64,11 @@ public sealed class BackgroundTests
         using var data = new TestFolder();
         using var factory = Host(data, ("RUN_WATCHER", "true"), ("DOWNLOADER_PROJECT", data["none.csproj"]));
         using var client = factory.CreateClient();
-        data.Write("incoming/game/Game.exe", TestFolder.Random(50_000, 1));
+        data.Write("incoming/game/win-x64/Game.exe", TestFolder.Random(50_000, 1));
         var first = await WaitForBuildAsync(client, "game");
         Assert.AreEqual(50_000, first.TotalSize);
 
-        data.Write("incoming/game/Game/new.pak", TestFolder.Random(10_000, 2));
+        data.Write("incoming/game/win-x64/Game/new.pak", TestFolder.Random(10_000, 2));
         var second = await WaitForBuildAsync(client, "game", first.Fingerprint);
         Assert.AreEqual(60_000, second.TotalSize);
 
@@ -98,7 +98,7 @@ public sealed class BackgroundTests
         var catalog = factory.Services.GetService(typeof(Core.Publishing.AppCatalog)) as Core.Publishing.AppCatalog;
         var signer = (BuildSigner)factory.Services.GetService(typeof(BuildSigner))!;
         byte[] icon = File.ReadAllBytes(Path.Combine(RepositoryRoot, "DeveUpdater.Server.Tests", "TestData", "game-icon.ico"));
-        data.Write("incoming/game/Game.exe", [1, 2, 3]);
+        data.Write("incoming/game/win-x64/Game.exe", [1, 2, 3]);
         data.Write("apps/game/icon.ico", icon);
         data.Write("apps/game/settings.json", """{ "displayName": "Unreal Game 1" }""");
         catalog!.Tick(DateTimeOffset.UtcNow);
@@ -129,10 +129,10 @@ public sealed class BackgroundTests
 
         // The game's own .exe is where the icon comes from when there is no icon.ico (here: the downloader as the "game").
         File.Delete(data["apps/game/icon.ico"]);
-        data.Write("incoming/game/Game.exe", exe);
+        data.Write("incoming/game/win-x64/Game.exe", exe);
         catalog.Tick(DateTimeOffset.UtcNow.AddMinutes(2));
         catalog.Publish(catalog.Tick(DateTimeOffset.UtcNow.AddMinutes(4)).Single());
-        var (fromExe, source) = Icons.For(catalog.Find("game")!);
+        var (fromExe, source) = Icons.For(catalog.Find("game@win-x64")!);
         Assert.AreEqual("Game.exe", source);
         CollectionAssert.AreEqual(icon, fromExe);
 

@@ -31,14 +31,14 @@ void Publish(string app)
 {
     now = now.AddMinutes(10);
     catalog.Tick(now);
-    var state = catalog.Tick(now.AddMinutes(1)).Single(a => a.Name == app);
+    var state = catalog.Tick(now.AddMinutes(1)).Single(a => a.Name == (app.Contains('@') ? app : app + "@win-x64"));
     catalog.Publish(state);
 }
 
 server.Write("apps/game1/settings.json", """{ "displayName": "Unreal Game 1" }""");
-server.Write("incoming/game1/UnrealGame1.exe", TestFolder.Random(300_000, 1));
-server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 2));
-server.Write("incoming/game1/Game/Config/DefaultGame.ini", "[/Script/Engine]\n");
+server.Write("incoming/game1/win-x64/UnrealGame1.exe", TestFolder.Random(300_000, 1));
+server.Write("incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 2));
+server.Write("incoming/game1/win-x64/Game/Config/DefaultGame.ini", "[/Script/Engine]\n");
 server.Sub("incoming/empty-game");
 Publish("game1");
 catalog.Tick(now.AddMinutes(30));
@@ -98,9 +98,9 @@ Check(File.Exists(Path.Combine(install.Path, "Unreal Game 1", "Game", "Content",
 Save(window, output, "up-to-date");
 
 // 3. A new build: opening the downloader updates by itself, downloading only what changed.
-var pak = File.ReadAllBytes(server["incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak"]);
+var pak = File.ReadAllBytes(server["incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak"]);
 pak[2_000_000] ^= 0xFF;
-server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", pak);
+server.Write("incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak", pak);
 Publish("game1");
 long served = fake.BytesServed;
 Await(model.StartAsync());
@@ -113,13 +113,13 @@ Save(window, output, "updated");
 var receiver = new DeveUpdater.Core.Uploading.UploadReceiver(catalog, signer);
 using (var next = new TestFolder())
 {
-    foreach (var f in Directory.EnumerateFiles(server["incoming/game1"], "*", SearchOption.AllDirectories))
+    foreach (var f in Directory.EnumerateFiles(server["incoming/game1/win-x64"], "*", SearchOption.AllDirectories))
     {
-        next.Write(DeveUpdater.Core.Index.BuildPaths.Relative(server["incoming/game1"], f), File.ReadAllBytes(f));
+        next.Write(DeveUpdater.Core.Index.BuildPaths.Relative(server["incoming/game1/win-x64"], f), File.ReadAllBytes(f));
     }
 
     next.Write("Game/Config/DefaultGame.ini", "[/Script/Engine]\nNew=1\n");
-    var upload = receiver.Start("game1", new BuildIndex(4096, BuildIndexer.HashFolder(next.Path, null, 4096)).ToBytes());
+    var upload = receiver.Start("game1@win-x64", new BuildIndex(4096, BuildIndexer.HashFolder(next.Path, null, 4096)).ToBytes());
     var waiting = model.StartAsync();
     until = DateTime.UtcNow.AddSeconds(30);
     while (model.State != ScreenState.WaitingForBuild && DateTime.UtcNow < until)
@@ -155,7 +155,7 @@ Await(model.CheckAllFilesCommand.ExecuteAsync(null));
 Check(model.State == ScreenState.UpToDate && File.ReadAllBytes(installedPak).AsSpan().SequenceEqual(pak), "check all files repaired the damage");
 
 // 5. Cancel half-way: what was downloaded is kept.
-server.Write("incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 3));
+server.Write("incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak", TestFolder.Random(4_000_000, 3));
 Publish("game1");
 gate.Reset();
 fileRequests = 0;
@@ -185,7 +185,7 @@ Save(window, output, "cancelled");
 fake.Intercept = null;
 Await(model.StartAsync());
 Check(model.State == ScreenState.UpToDate, "trying again finishes the update");
-pak = File.ReadAllBytes(server["incoming/game1/Game/Content/Paks/pakchunk0-Windows.pak"]);
+pak = File.ReadAllBytes(server["incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak"]);
 
 // 6. The server is unreachable, but the game is installed: it can still be played.
 fake.Intercept = _ => throw new HttpRequestException("No such host is known.");
@@ -205,12 +205,12 @@ Save(window, output, "no-build");
 // a pending update waits for the answer.
 var arm = new SelfUpdate.NativeDownloader("win-arm64", new DeveUpdater.Core.DownloaderInfo { Version = ClientContext.Version, Size = 1, Sha256 = "00", Signature = "" });
 var armContext = context with { SettingsPath = Path.Combine(install.Path, "arm-settings.json") };
-server.Write("incoming/game1/Game/Config/DefaultGame.ini", "[/Script/Engine]\nArm=1\n");
+server.Write("incoming/game1/win-x64/Game/Config/DefaultGame.ini", "[/Script/Engine]\nArm=1\n");
 Publish("game1");
 var asking = new MainViewModel(armContext) { View = window, Handler = fake, FindNative = (_, _) => Task.FromResult<SelfUpdate.NativeDownloader?>(arm) };
 window.Content = asking;
 Await(asking.StartAsync());
-Check(asking.HasNativeQuestion && asking.NativeQuestion!.Contains("Windows (ARM) version", StringComparison.Ordinal), "an ARM PC is asked whether to switch: " + asking.NativeQuestion);
+Check(asking.HasNativeQuestion && asking.NativeQuestion!.Contains("Windows ARM64 version", StringComparison.Ordinal), "an ARM PC is asked whether to switch: " + asking.NativeQuestion);
 Check(asking.State == ScreenState.UpdateAvailable, "the update waits for the answer: " + asking.State);
 Save(window, output, "arm-question");
 Await(asking.KeepDownloaderCommand.ExecuteAsync(null));
@@ -231,6 +231,38 @@ var switching = new MainViewModel(context with { SettingsPath = Path.Combine(ins
 Await(switching.StartAsync());
 Await(switching.SwitchDownloaderCommand.ExecuteAsync(null));
 Check(switches == 1 && closed.Closed, "Switch to it: gets the ARM downloader and closes, so that one takes over");
+
+// 7c. A Linux PC, and the game only has a Windows build: the downloader says so and offers it (with Proton or Wine);
+// the answer is kept, and once there is a Linux build it switches to that one by itself.
+server.Write("incoming/wingame/win-x64/WinGame.exe", TestFolder.Random(200_000, 7));
+server.Write("incoming/wingame/win-x64/WinGame_Data/data.bin", TestFolder.Random(500_000, 8));
+Publish("wingame");
+fake.HonorPlatform = true;
+var linuxContext = context with { App = "wingame", DisplayName = "Win Game", InstallDirectoryOverride = Path.Combine(install.Path, "wingame"), SettingsPath = Path.Combine(install.Path, "linux-settings.json") };
+var linux = new MainViewModel(linuxContext) { View = window, Handler = fake, ThisPc = "linux-x64" };
+window.Content = linux;
+Await(linux.StartAsync());
+Check(linux.State == ScreenState.OtherBuildOffered && linux.ButtonText == "Install the Windows build", $"no Linux build: the Windows one is offered ({linux.State}, {linux.ButtonText})");
+Check(linux.Status.Contains("There is no Linux x64 build of Win Game yet", StringComparison.Ordinal) && linux.Status.Contains("Proton or Wine", StringComparison.Ordinal), "it says why, and how it runs: " + linux.Status);
+Check(!File.Exists(Path.Combine(install.Path, "wingame", "WinGame.exe")), "nothing is installed before the player says so");
+Save(window, output, "other-build");
+Await(linux.MainActionCommand.ExecuteAsync(null));
+Check(linux.State == ScreenState.UpToDate && File.Exists(Path.Combine(install.Path, "wingame", "WinGame.exe")), "Install the Windows build: installed");
+Check(linux.BuildText!.StartsWith("Windows x64 build (start it with Proton or Wine)", StringComparison.Ordinal), "the window says which build it is: " + linux.BuildText);
+Check(ClientSettings.Load(linuxContext.SettingsPath).OtherBuild == "win-x64", "the answer is kept");
+Save(window, output, "other-build-installed");
+var again = new MainViewModel(linuxContext) { View = window, Handler = fake, ThisPc = "linux-x64" };
+Await(again.StartAsync());
+Check(again.State == ScreenState.UpToDate, "next time it is not asked again: " + again.State);
+server.Write("incoming/wingame/linux-x64/WinGame.x86_64", TestFolder.Random(200_000, 9));
+server.Write("incoming/wingame/linux-x64/WinGame_Data/data.bin", File.ReadAllBytes(server["incoming/wingame/win-x64/WinGame_Data/data.bin"]));
+Publish("wingame@linux-x64");
+var native = new MainViewModel(linuxContext) { View = window, Handler = fake, ThisPc = "linux-x64" };
+long servedBefore = fake.BytesServed;
+Await(native.StartAsync());
+Check(native.State == ScreenState.UpToDate && File.Exists(Path.Combine(install.Path, "wingame", "WinGame.x86_64")) && !File.Exists(Path.Combine(install.Path, "wingame", "WinGame.exe")), "once there is a Linux build it switches to that one: " + native.State);
+Check(fake.BytesServed - servedBefore < 300_000, $"the data both builds share is not downloaded again ({fake.BytesServed - servedBefore} bytes)");
+fake.HonorPlatform = false;
 
 // 8. A downloader that does not know its server.
 window.Content = new ProblemViewModel(ClientContext.Create([], out var problem) == null ? problem! : "?");

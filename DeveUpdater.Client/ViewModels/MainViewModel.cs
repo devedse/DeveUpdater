@@ -35,6 +35,12 @@ public enum ScreenState
 
     /// <summary>A new build is being uploaded to the server: wait for it instead of downloading the old one.</summary>
     WaitingForBuild,
+
+    /// <summary>
+    /// The game has no build for this PC's system, but one that runs here with help (the Windows build on Linux, with
+    /// Proton or Wine): "Install the Windows build".
+    /// </summary>
+    OtherBuildOffered,
 }
 
 /// <summary>Opens dialogs and closes the app; the window provides it (keeps the view model testable).</summary>
@@ -67,6 +73,9 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     public IViewServices? View { get; set; }
+
+    /// <summary>This PC's system (see <see cref="Platforms.Current"/>); tests pretend to be another PC.</summary>
+    public string ThisPc { get; init; } = Platforms.Current;
 
     public string DisplayName => _context.DisplayName;
 
@@ -128,6 +137,12 @@ public sealed partial class MainViewModel : ObservableObject
     private SelfUpdate.NativeDownloader? _native;
     private bool _askedNative;
 
+    /// <summary>The system whose build is installed when the game has none for this PC (see <see cref="ClientSettings.OtherBuild"/>); null: this PC's.</summary>
+    private string? _platform;
+
+    /// <summary>The build offered while <see cref="ScreenState.OtherBuildOffered"/>.</summary>
+    private (string Platform, string With)? _offer;
+
     /// <summary>
     /// The question when there is a downloader made for this PC's processor (an x64 one runs on Windows on ARM):
     /// switch to it, or keep this one. Null when there is nothing to ask.
@@ -153,6 +168,7 @@ public sealed partial class MainViewModel : ObservableObject
         ScreenState.Working => "Cancel",
         ScreenState.Checking => "Checking…",
         ScreenState.WaitingForBuild => Installed ? "Play" : "Waiting…",
+        ScreenState.OtherBuildOffered => $"Install the {Platforms.OsLabel(_offer?.Platform)} build",
         _ => "Try again",
     };
 
@@ -165,6 +181,7 @@ public sealed partial class MainViewModel : ObservableObject
         ScreenState.Working => "Stops now. What was downloaded so far is kept and used next time.",
         ScreenState.Checking => "Asking the server for the newest build.",
         ScreenState.WaitingForBuild => Installed ? $"Starts the version of {DisplayName} you have now. The new build is downloaded when it is ready (next time you open this, or right away if you leave this window open)." : "The new build is being uploaded to the server; the download starts by itself when it is ready.",
+        ScreenState.OtherBuildOffered => $"Installs the {Platforms.Label(_offer?.Platform)} build of {DisplayName}; start it with {_offer?.With}. As soon as there is a {Platforms.Label(ThisPc)} build, this downloader switches to that one by itself.",
         _ => "Asks the server again.",
     };
 
@@ -176,6 +193,7 @@ public sealed partial class MainViewModel : ObservableObject
         InstallDirectory = InstallDirectory,
         ClientVersion = ClientContext.Version,
         Handler = Handler,
+        Platform = _platform ?? ThisPc,
     });
 
     /// <summary>
@@ -272,7 +290,10 @@ public sealed partial class MainViewModel : ObservableObject
         }
         try
         {
-            using var engine = NewEngine(await _context.PublicKeyAsync(CancellationToken.None));
+            _platform = null; // this PC's build first: once there is one, it replaces another system's
+            _offer = null;
+            byte[] key = await _context.PublicKeyAsync(CancellationToken.None);
+            using var engine = NewEngine(key);
             if (selfUpdate && await SelfUpdate.TryUpdateAsync(_context, engine.Server, CancellationToken.None))
             {
                 Status = "Starting the new version of this downloader…";
@@ -290,8 +311,33 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             var check = await engine.CheckAsync();
+
+            // No build for this PC: the other one the player chose before, or offer one that runs here with help.
+            if (check.Status == InstallStatus.NoBuild && check.App.Systems is { Count: > 0 } systems && Platforms.Alternative(ThisPc, systems) is { } other)
+            {
+                if (_context.OtherBuild == other.Platform)
+                {
+                    _platform = other.Platform;
+                    using var otherEngine = NewEngine(key);
+                    check = await otherEngine.CheckAsync();
+                }
+                else
+                {
+                    _offer = other;
+                    Installed = check.InstalledFingerprint != null;
+                    BuildText = null;
+                    Detail = null;
+                    State = ScreenState.OtherBuildOffered;
+                    Status = $"There is no {Platforms.Label(ThisPc)} build of {DisplayName} yet. There is a {Platforms.Label(other.Platform)} build, which can run on this PC with {other.With}.";
+                    OnPropertyChanged(nameof(ButtonText));
+                    OnPropertyChanged(nameof(ButtonTip));
+                    return true;
+                }
+            }
+
             BuildText = check.App.Fingerprint == null ? null
-                : (check.App.PublishedAt is { } published ? $"Build of {published.ToLocalTime():d MMM yyyy HH:mm} · " : "Current build · ") + $"{Format.Bytes(check.App.TotalSize)} · {check.App.FileCount:N0} files";
+                : (_platform != null ? $"{Platforms.Label(_platform)} build (start it with {Platforms.Alternative(ThisPc, [_platform])?.With}) · " : string.Empty)
+                  + (check.App.PublishedAt is { } published ? $"Build of {published.ToLocalTime():d MMM yyyy HH:mm} · " : "Current build · ") + $"{Format.Bytes(check.App.TotalSize)} · {check.App.FileCount:N0} files";
             (State, Status) = check.Status switch
             {
                 InstallStatus.NotInstalled => (ScreenState.NotInstalled, $"Not installed yet. The game is {Format.Bytes(check.App.TotalSize)}; files you already have in the folder are used."),
@@ -346,6 +392,14 @@ public sealed partial class MainViewModel : ObservableObject
                 break;
             case ScreenState.NotInstalled or ScreenState.UpdateAvailable or ScreenState.NeedsRepair:
                 await UpdateAsync(checkAll: false);
+                break;
+            case ScreenState.OtherBuildOffered when _offer is { } offer:
+                _context.RememberOtherBuild(offer.Platform);
+                if (await CheckAsync() && State is ScreenState.NotInstalled or ScreenState.UpdateAvailable)
+                {
+                    await UpdateAsync(checkAll: false);
+                }
+
                 break;
             default:
                 await StartAsync();
@@ -470,6 +524,10 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             View?.Close();
+        }
+        catch (UpdateException e)
+        {
+            Error = e.Message;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidDataException)
         {
