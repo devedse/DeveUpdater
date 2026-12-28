@@ -35,13 +35,20 @@
                  ToolTip.Tip="What the downloader is doing right now." />
       <TextBlock Text="{Binding StepText}" Opacity="0.75"
                  IsVisible="{Binding StepText, Converter={x:Static ObjectConverters.IsNotNull}}"
-                 ToolTip.Tip="An update asks the server, looks at your files, downloads what is missing, builds the new files and installs them." />
+                 ToolTip.Tip="An update asks the server, looks at your files, downloads what is missing while it builds the new files from what you have, and installs them." />
       <ProgressBar Value="{Binding Progress}" Maximum="100" MinHeight="6" IsIndeterminate="{Binding IsIndeterminate}"
                    IsVisible="{Binding IsWorking}"
                    ToolTip.Tip="Progress of the current step." />
       <TextBlock Text="{Binding Detail}" Opacity="0.75" TextWrapping="Wrap"
                  IsVisible="{Binding Detail, Converter={x:Static ObjectConverters.IsNotNull}}"
                  ToolTip.Tip="How far the current step is, how fast it goes and how long it should still take." />
+      <!-- While downloading: building the new files from the player's own files, at the same time. -->
+      <ProgressBar Value="{Binding BuildProgress}" Maximum="100" MinHeight="6" Margin="0,4,0,0"
+                   IsVisible="{Binding HasBuildBar}"
+                   ToolTip.Tip="Building the new files from the parts you already have. It runs at the same time as the download." />
+      <TextBlock Text="{Binding BuildDetail}" Opacity="0.75" TextWrapping="Wrap"
+                 IsVisible="{Binding HasBuildBar}"
+                 ToolTip.Tip="How much of the new files comes from the files you already have, how fast that goes and how long it should still take." />
       <TextBlock Text="{Binding Error}" Foreground="#C0392B" TextWrapping="Wrap"
                  IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}"
                  ToolTip.Tip="Why the last attempt did not work." />

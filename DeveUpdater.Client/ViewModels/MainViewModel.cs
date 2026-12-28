@@ -61,9 +61,8 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly ClientContext _context;
     private readonly Func<UpdateEngineOptions, UpdateEngine> _newEngine;
     private CancellationTokenSource? _cancel;
-    private Stopwatch? _stepClock;
     private UpdateStage? _step;
-    private (TimeSpan Time, long Done)? _speedFrom;
+    private RateMeter _rate = new(), _buildRate = new();
 
     public MainViewModel(ClientContext context, Func<UpdateEngineOptions, UpdateEngine>? newEngine = null)
     {
@@ -91,7 +90,7 @@ public sealed partial class MainViewModel : ObservableObject
     public HttpMessageHandler? Handler { get; init; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ButtonText), nameof(ButtonTip), nameof(IsWorking), nameof(CanChangeFolder), nameof(ShowCheckAll))]
+    [NotifyPropertyChangedFor(nameof(ButtonText), nameof(ButtonTip), nameof(IsWorking), nameof(CanChangeFolder), nameof(ShowCheckAll), nameof(HasBuildBar))]
     [NotifyCanExecuteChangedFor(nameof(MainActionCommand), nameof(ChangeFolderCommand), nameof(CheckAllFilesCommand), nameof(SwitchDownloaderCommand), nameof(KeepDownloaderCommand))]
     private ScreenState _state;
 
@@ -112,6 +111,20 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isIndeterminate = true;
+
+    /// <summary>
+    /// While downloading: how far building the new files from the player's own files is (it runs at the same time), in
+    /// percent; the second bar.
+    /// </summary>
+    [ObservableProperty]
+    private double _buildProgress;
+
+    /// <summary>The numbers under the second bar ("From your files: 4.9 GB of 8.8 GB · 403 MB/s"); null when there is no second bar.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBuildBar))]
+    private string? _buildDetail;
+
+    public bool HasBuildBar => BuildDetail != null && IsWorking;
 
     [ObservableProperty]
     private string? _error;
@@ -632,42 +645,57 @@ public sealed partial class MainViewModel : ObservableObject
         if (p.Stage != _step)
         {
             _step = p.Stage;
-            _stepClock = Stopwatch.StartNew();
-            _speedFrom = null;
+            _rate = new RateMeter();
+            _buildRate = new RateMeter();
         }
 
+        bool both = p.Stage == UpdateStage.Downloading && p.BuildTotal > 0;
         StepText = p.Stage switch
         {
-            UpdateStage.Checking => "Step 1 of 5: Asking the server",
-            UpdateStage.Scanning => "Step 2 of 5: Looking at the files you have",
-            UpdateStage.Downloading => "Step 3 of 5: Downloading",
-            UpdateStage.Building => "Step 4 of 5: Building the new files",
-            _ => "Step 5 of 5: Installing",
+            UpdateStage.Checking => "Step 1 of 4: Asking the server",
+            UpdateStage.Scanning => "Step 2 of 4: Looking at the files you have",
+            UpdateStage.Downloading when both => "Step 3 of 4: Downloading, and building from the files you have",
+            UpdateStage.Downloading => "Step 3 of 4: Downloading",
+            UpdateStage.Building => "Step 3 of 4: Building the new files from the ones you have",
+            _ => "Step 4 of 4: Installing",
         };
         Status = p.Text;
         IsIndeterminate = p.Total <= 0;
         Progress = p.Fraction * 100;
-        Detail = p.Total <= 0 ? null : p.Stage == UpdateStage.Installing ? $"{p.Done:N0} of {p.Total:N0} files" : Rate(p);
+        string? detail = p.Total <= 0 ? null : p.Stage == UpdateStage.Installing ? $"{p.Done:N0} of {p.Total:N0} files" : _rate.Describe(p.Done, p.Total);
+        Detail = both && detail != null ? "Downloading: " + detail : detail;
+        BuildProgress = p.BuildFraction * 100;
+        BuildDetail = both ? "From your files: " + _buildRate.Describe(p.BuildDone, p.BuildTotal) : null;
     }
 
-    /// <summary>"120 MB of 412 MB · 25 MB/s · about 12 s left" (speed over the step so far, once it has run half a second).</summary>
-    private string Rate(UpdateProgress p)
+    /// <summary>
+    /// "120 MB of 412 MB · 25 MB/s · about 12 s left" for one bar: the speed over the step so far, once it has run half a
+    /// second ("done" once it is complete).
+    /// </summary>
+    private sealed class RateMeter
     {
-        var now = _stepClock!.Elapsed;
-        _speedFrom ??= (now, p.Done);
-        string text = $"{Format.Bytes(p.Done)} of {Format.Bytes(p.Total)}";
-        double seconds = (now - _speedFrom.Value.Time).TotalSeconds;
-        if (seconds > 0.5 && p.Done > _speedFrom.Value.Done)
-        {
-            double speed = (p.Done - _speedFrom.Value.Done) / seconds;
-            text += $" · {Format.Bytes((long)speed)}/s";
-            if (p.Total > p.Done)
-            {
-                text += $" · about {Format.Duration(TimeSpan.FromSeconds((p.Total - p.Done) / speed))} left";
-            }
-        }
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private (TimeSpan Time, long Done)? _from;
 
-        return text;
+        public string Describe(long done, long total)
+        {
+            var now = _clock.Elapsed;
+            _from ??= (now, done);
+            string text = $"{Format.Bytes(done)} of {Format.Bytes(total)}";
+            if (done >= total)
+            {
+                return text + " · done";
+            }
+
+            double seconds = (now - _from.Value.Time).TotalSeconds;
+            if (seconds > 0.5 && done > _from.Value.Done)
+            {
+                double speed = (done - _from.Value.Done) / seconds;
+                text += $" · {Format.Bytes((long)speed)}/s · about {Format.Duration(TimeSpan.FromSeconds((total - done) / speed))} left";
+            }
+
+            return text;
+        }
     }
 
     private void Play()

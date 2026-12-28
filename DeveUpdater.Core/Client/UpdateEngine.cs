@@ -44,6 +44,19 @@ public enum UpdateStage
 public readonly record struct UpdateProgress(UpdateStage Stage, long Done, long Total, string Text)
 {
     public double Fraction => Total > 0 ? Math.Clamp((double)Done / Total, 0, 1) : 0;
+
+    /// <summary>
+    /// While <see cref="UpdateStage.Downloading"/>: how far building the new files from the player's own files is, which
+    /// runs at the same time (bytes; <see cref="BuildTotal"/> is 0 when nothing comes from the player's files).
+    /// </summary>
+    public long BuildDone { get; init; }
+
+    public long BuildTotal { get; init; }
+
+    public double BuildFraction => BuildTotal > 0 ? Math.Clamp((double)BuildDone / BuildTotal, 0, 1) : 1;
+
+    /// <summary>Everything this report is about is done (the last report of a step is never left out).</summary>
+    public bool Finished => Done >= Total && BuildDone >= BuildTotal;
 }
 
 /// <summary>What is wrong with an installed file.</summary>
@@ -503,22 +516,52 @@ public sealed class UpdateEngine : IDisposable
         CheckFreeSpace(plan.Files.Where(f => new FileInfo(BuildPaths.Combine(StagingDirectory, f.File.Path)) is not { Exists: true } staged || staged.Length != f.File.Size).Sum(f => f.File.Size));
         using var handles = StagedFiles.Create(plan, StagingDirectory, keepExisting: true);
 
-        // 1. Download what nobody has.
-        session.Set("downloading");
-        long downloadTotal = plan.DownloadBytes, downloaded = 0;
-        progress(new UpdateProgress(UpdateStage.Downloading, 0, downloadTotal, $"Downloading {Format.Bytes(downloadTotal)}"));
-        await DownloadAsync(plan, BlockAssembly.Ranges(plan, BlockAssembly.BlocksOf(plan, BlockSourceKind.Download), _options.MaxRangeBytes), handles, n =>
+        // 1 and 2 at the same time: download what nobody has, and copy what the player already has into the new files.
+        // They write different blocks, so neither waits for the other; the update takes as long as the slower one.
+        long downloadTotal = plan.DownloadBytes, downloaded = 0, buildTotal = plan.LocalBytes, built = 0;
+        bool downloading = downloadTotal > 0;
+        string text = downloading && buildTotal > 0 ? $"Downloading {Format.Bytes(downloadTotal)} and building {Format.Bytes(buildTotal)} from the files you have"
+            : downloading ? "Downloading the parts you do not have yet" : "Building the new files from the ones you have";
+        void Report() => progress(downloading
+            ? new UpdateProgress(UpdateStage.Downloading, Interlocked.Read(ref downloaded), downloadTotal, text) { BuildDone = Interlocked.Read(ref built), BuildTotal = buildTotal }
+            : new UpdateProgress(UpdateStage.Building, Interlocked.Read(ref built), buildTotal, text));
+        session.Set(downloading ? "downloading" : "building");
+        Report();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var download = DownloadAsync(plan, BlockAssembly.Ranges(plan, BlockAssembly.BlocksOf(plan, BlockSourceKind.Download), _options.MaxRangeBytes), handles, n =>
         {
             session.AddDownloaded(n);
-            progress(new UpdateProgress(UpdateStage.Downloading, Interlocked.Add(ref downloaded, n), downloadTotal, "Downloading the parts you do not have yet"));
-        }, token).ConfigureAwait(false);
+            Interlocked.Add(ref downloaded, n);
+            Report();
+        }, stop.Token);
 
-        // 2. Copy what the player already has; a block that no longer matches is downloaded after all.
+        // A core is left for the downloads (checking and unpacking what arrives) while they run.
+        int copyThreads = downloading ? Math.Max(1, Threads - 1) : Threads;
+        var build = Task.Run(() => BlockAssembly.CopyLocalBlocks(plan, handles, copyThreads, n =>
+        {
+            Interlocked.Add(ref built, n);
+            Report();
+        }, stop.Token), stop.Token);
+
+        // When one fails (a newer build on the server, the player cancels), the other is stopped too, and both are
+        // waited for (they write into the staged files). The error is the one that started it, not the stop it caused.
+        var first = await Task.WhenAny(download, build).ConfigureAwait(false);
+        if (!first.IsCompletedSuccessfully)
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+        }
+
+        try
+        {
+            await Task.WhenAll(download, build).ConfigureAwait(false);
+        }
+        catch when (first.IsFaulted)
+        {
+            ExceptionDispatchInfo.Capture(first.Exception!.InnerExceptions[0]).Throw();
+        }
+
+        var failed = build.Result;
         session.Set("building");
-        long buildTotal = plan.LocalBytes, built = 0;
-        var failed = await Task.Run(
-            () => BlockAssembly.CopyLocalBlocks(plan, handles, Threads, n => progress(new UpdateProgress(UpdateStage.Building, Interlocked.Add(ref built, n), buildTotal, "Building the new files from the ones you have")), token),
-            token).ConfigureAwait(false);
         if (failed.Count > 0)
         {
             long extra = failed.Sum(f => (long)plan.Files[f.File].File.BlockLength(f.Block, blockSize));
@@ -944,19 +987,29 @@ public sealed class UpdateEngine : IDisposable
         var clock = Stopwatch.StartNew();
         long last = long.MinValue;
         UpdateStage? stage = null;
+        bool done = false, buildDone = false;
         object gate = new();
         return p =>
         {
             lock (gate)
             {
                 long now = clock.ElapsedMilliseconds;
-                if (p.Stage == stage && now - last < 100 && p.Done < p.Total)
+                if (p.Stage != stage)
+                {
+                    (done, buildDone) = (false, false);
+                }
+
+                // The report in which a part (the download, or the building alongside it) completes always gets through.
+                bool completes = (!done && p.Total > 0 && p.Done >= p.Total) || (!buildDone && p.BuildTotal > 0 && p.BuildDone >= p.BuildTotal);
+                if (p.Stage == stage && now - last < 100 && !p.Finished && !completes)
                 {
                     return;
                 }
 
                 stage = p.Stage;
                 last = now;
+                done |= p.Total > 0 && p.Done >= p.Total;
+                buildDone |= p.BuildTotal > 0 && p.BuildDone >= p.BuildTotal;
             }
 
             progress.Report(p);

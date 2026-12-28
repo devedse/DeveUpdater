@@ -88,7 +88,7 @@ while (!(model.StepText?.Contains("Downloading", StringComparison.Ordinal) == tr
 Thread.Sleep(700); // a moment more, so the speed and time left appear
 Pump();
 Check(model.State == ScreenState.Working && model.ButtonText == "Cancel" && model.MainActionCommand.CanExecute(null), $"while installing the button cancels (and can be clicked): state {model.State}, button {model.ButtonText}, clickable {model.MainActionCommand.CanExecute(null)}, step {model.StepText}, progress {model.Progress:0}%");
-Check(model.StepText!.StartsWith("Step 3 of 5", StringComparison.Ordinal), "the step is named: " + model.StepText);
+Check(model.StepText!.StartsWith("Step 3 of 4", StringComparison.Ordinal), "the step is named: " + model.StepText);
 Save(window, output, "downloading");
 Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
 Save(window, output, "downloading-dark");
@@ -111,6 +111,44 @@ Check(model.State == ScreenState.UpToDate, "the update ran by itself");
 Check(fake.BytesServed - served == 4096, $"one block downloaded ({fake.BytesServed - served} bytes)");
 Check(model.Detail!.Contains("came from files you already had", StringComparison.Ordinal), "the result says what was reused: " + model.Detail);
 Save(window, output, "updated");
+
+// 3a. An update that downloads and builds at the same time: two bars. The download is held up here, and building the
+// new files from the player's own files still finishes meanwhile.
+pak = File.ReadAllBytes(server["incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak"]);
+for (int i = 0; i < 4; i++)
+{
+    pak[300_000 + (i * 900_000)] ^= 0xFF;
+}
+
+server.Write("incoming/game1/win-x64/Game/Content/Paks/pakchunk0-Windows.pak", pak);
+Publish("game1");
+using var hold = new ManualResetEventSlim(false);
+fake.Intercept = r =>
+{
+    if (r.RequestUri!.AbsolutePath.Contains("/files/", StringComparison.Ordinal))
+    {
+        hold.Wait(TimeSpan.FromMinutes(3)); // released by the check
+    }
+
+    return null;
+};
+var both = model.StartAsync();
+until = DateTime.UtcNow.AddSeconds(90);
+while (!(model.HasBuildBar && model.BuildProgress >= 100) && DateTime.UtcNow < until)
+{
+    Pump();
+}
+
+Thread.Sleep(700);
+Pump();
+Check(model.HasBuildBar && model.BuildProgress >= 100 && model.Progress < 100, $"the new files are built from the player's own files while the download is still going: two bars (download {model.Progress:0}%, building {model.BuildProgress:0}%)");
+Check(model.StepText!.StartsWith("Step 3 of 4: Downloading, and building", StringComparison.Ordinal) && model.BuildDetail!.StartsWith("From your files:", StringComparison.Ordinal) && model.Detail!.StartsWith("Downloading:", StringComparison.Ordinal),
+    $"both bars are named: {model.StepText} / {model.Detail} / {model.BuildDetail}");
+Save(window, output, "download-and-build");
+hold.Set();
+fake.Intercept = null;
+Await(both);
+Check(model.State == ScreenState.UpToDate && !model.HasBuildBar, "then the update finishes, and the second bar goes away");
 
 // 3b. A new build is being uploaded: the downloader waits for it (Play still works), then updates by itself. Another
 // window, where nothing is installed yet, changes its folder meanwhile: it waits too, then downloads it there.

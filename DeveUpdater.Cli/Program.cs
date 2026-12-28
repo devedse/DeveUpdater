@@ -557,13 +557,18 @@ public static class Program
                     Console.Write(p.Text);
                 }
 
-                int percent = (int)(p.Fraction * 100);
-                if (p.Total > 0 && percent != _percent && !Console.IsOutputRedirected)
+                // While downloading, the new files are also built from the ones already there: both on one line.
+                int percent = (int)(p.Fraction * 100), building = p.BuildTotal > 0 ? (int)(p.BuildFraction * 100) : -1;
+                if (p.Total > 0 && (percent, building) != (_percent, _building) && !Console.IsOutputRedirected)
                 {
-                    _percent = percent;
-                    Console.Write($"\r{p.Text}: {percent}% ({Format.Bytes(p.Done)} of {Format.Bytes(p.Total)})   ");
+                    (_percent, _building) = (percent, building);
+                    Console.Write(building < 0
+                        ? $"\r{p.Text}: {percent}% ({Format.Bytes(p.Done)} of {Format.Bytes(p.Total)})   "
+                        : $"\rDownloading: {percent}% ({Format.Bytes(p.Done)} of {Format.Bytes(p.Total)}) · from the files already there: {building}% ({Format.Bytes(p.BuildDone)} of {Format.Bytes(p.BuildTotal)})   ");
                 }
             }
         }
+
+        private int _building = -1;
     }
 }
