@@ -34,11 +34,18 @@ public static class UpdatePlanner
     /// <param name="scanned">Progress: bytes searched so far and in total.</param>
     /// <param name="keep">Files of the old build that stay even though the new build does not have them (the app's ignore list: the game's own files).</param>
     /// <param name="copies">More whole files whose content is known (hash → full path): a new file with that hash is copied from it.</param>
-    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default, Func<string, bool>? keep = null, IReadOnlyDictionary<string, string>? copies = null)
+    /// <param name="staging">
+    /// Where the new files are put together. A file there from an earlier, interrupted run, with the size of the new
+    /// file it is for, is finished in place: its blocks that are already right are planned as "local" blocks at their
+    /// own place (see <see cref="BlockAssembly.CopyLocalBlocks"/>, which only checks those), so trying again needs no
+    /// second copy on the disk.
+    /// </param>
+    /// <param name="ignoreCase">Whether the install folder's file system ignores the case of names; null: find out (see <see cref="IgnoresCase"/>).</param>
+    public static UpdatePlan Plan(BuildIndex index, byte[] indexBytes, byte[] signature, string installDirectory, InstallState state, IReadOnlyList<string> extraSources, bool checkAllFiles, int threads = 0, Action<long, long>? scanned = null, CancellationToken token = default, Func<string, bool>? keep = null, IReadOnlyDictionary<string, string>? copies = null, string? staging = null, bool? ignoreCase = null)
     {
         threads = threads > 0 ? threads : Environment.ProcessorCount;
         int blockSize = index.BlockSize;
-        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var pathComparer = ignoreCase ?? IgnoresCase(installDirectory) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var cached = new Dictionary<string, InstalledFile>(StringComparer.Ordinal);
         foreach (var file in state.Files)
         {
@@ -100,20 +107,33 @@ public static class UpdatePlanner
 
         // 3. Files to search: old versions of changed files, old files that are going away, interrupted downloads.
         var samePath = new Dictionary<int, int>(); // source → file of the new build at the same path
+        var stagedFor = new Dictionary<int, int>(); // source → file of the new build that it is the staged copy of
+        var stagedAt = new Dictionary<int, int>(); // file of the new build → its staged copy (a source)
         foreach (int i in search)
         {
-            string full = BuildPaths.Combine(installDirectory, index.Files[i].Path);
+            var file = index.Files[i];
+            string full = BuildPaths.Combine(installDirectory, file.Path);
             if (File.Exists(full))
             {
                 samePath[AddSource(full)] = i;
             }
+
+            string? staged = staging == null ? null : BuildPaths.Combine(staging, file.Path);
+            if (file.Size > 0 && staged != null && SizeOf(staged) == file.Size)
+            {
+                int s = AddSource(staged);
+                stagedAt[i] = s;
+                stagedFor[s] = i;
+            }
         }
 
+        // On a file system that ignores case, the old "Data/Foo.pak" is the new build's "Data/foo.pak": deleting it would delete the new file.
+        var newPaths = index.Files.Select(f => f.Path).ToHashSet(pathComparer);
         var deletes = new List<string>();
         foreach (var file in state.Files)
         {
             string full = BuildPaths.Combine(installDirectory, file.Path);
-            if (index.Find(file.Path) == null && File.Exists(full) && keep?.Invoke(file.Path) != true)
+            if (!newPaths.Contains(file.Path) && File.Exists(full) && keep?.Invoke(file.Path) != true)
             {
                 deletes.Add(file.Path);
                 AddSource(full);
@@ -136,6 +156,7 @@ public static class UpdatePlanner
         var foundAt = new (int Source, long Offset)[matcher.ContentCount];
         Array.Fill(foundAt, (-1, 0L));
         var inPlace = search.ToDictionary(i => i, i => new bool[index.Files[i].Blocks.Count]);
+        var alreadyStaged = stagedAt.Keys.ToDictionary(i => i, i => new bool[index.Files[i].Blocks.Count]);
         var toScan = sources.Select((path, s) => (Path: path, Source: s, Size: SizeOf(path)))
             .Where(x => x.Size > 0 && search.Count > 0)
             .OrderByDescending(x => x.Size)
@@ -146,8 +167,9 @@ public static class UpdatePlanner
             void Scan((string Path, int Source, long Size) item, int scanThreads)
             {
                 token.ThrowIfCancellationRequested();
-                int target = samePath.GetValueOrDefault(item.Source, -1);
-                var withTail = target >= 0 ? matcher.WithTail(index.Files[target].BlockLength(index.Files[target].Blocks.Count - 1, blockSize)) : matcher;
+                int target = samePath.GetValueOrDefault(item.Source, -1), stagedTarget = stagedFor.GetValueOrDefault(item.Source, -1);
+                int tailOf = target >= 0 ? target : stagedTarget;
+                var withTail = tailOf >= 0 ? matcher.WithTail(index.Files[tailOf].BlockLength(index.Files[tailOf].Blocks.Count - 1, blockSize)) : matcher;
                 List<FoundBlock> found;
                 try
                 {
@@ -164,16 +186,30 @@ public static class UpdatePlanner
                     handles.Close(item.Path);
                 }
 
+                // Whether a found block is the block that file i of the new build needs at that offset.
+                bool BelongsAt(int i, FoundBlock f) => f.Offset % blockSize == 0 && f.Offset / blockSize < content[i].Length && content[i][f.Offset / blockSize] == f.BlockIndex;
+
                 lock (foundAt)
                 {
                     foreach (var f in found)
                     {
+                        // A staged file is written to while the update is built: only its blocks that are already where
+                        // they belong stay as they are, so only those can be used.
+                        if (stagedTarget >= 0 && !BelongsAt(stagedTarget, f))
+                        {
+                            continue;
+                        }
+
                         if (foundAt[f.BlockIndex].Source < 0)
                         {
                             foundAt[f.BlockIndex] = (item.Source, f.Offset);
                         }
 
-                        if (target >= 0 && f.Offset % blockSize == 0 && f.Offset / blockSize < content[target].Length && content[target][f.Offset / blockSize] == f.BlockIndex)
+                        if (stagedTarget >= 0)
+                        {
+                            alreadyStaged[stagedTarget][f.Offset / blockSize] = true;
+                        }
+                        else if (target >= 0 && BelongsAt(target, f))
                         {
                             inPlace[target][f.Offset / blockSize] = true;
                         }
@@ -210,10 +246,15 @@ public static class UpdatePlanner
             }
 
             var plan = new BlockSource[file.Blocks.Count];
+            var staged = alreadyStaged.GetValueOrDefault(i);
             for (int k = 0; k < plan.Length; k++)
             {
                 int c = content[i][k];
-                if (foundAt[c].Source >= 0)
+                if (staged?[k] == true)
+                {
+                    plan[k] = new BlockSource(BlockSourceKind.Local, stagedAt[i], (long)k * blockSize); // already there
+                }
+                else if (foundAt[c].Source >= 0)
                 {
                     plan[k] = new BlockSource(BlockSourceKind.Local, foundAt[c].Source, foundAt[c].Offset);
                 }
@@ -233,6 +274,34 @@ public static class UpdatePlanner
 
         return new UpdatePlan(index, indexBytes, signature, state.Fingerprint, plans, deletes, sources);
     }
+
+    /// <summary>
+    /// Whether the file system of <paramref name="directory"/> takes names that differ only in case for the same name
+    /// (as Windows and macOS do, and FAT and exFAT drives on Linux). Found out by looking for the folder, or the
+    /// nearest parent that exists, under its name in other case; when no name on the way has letters, the system's
+    /// usual is assumed.
+    /// </summary>
+    internal static bool IgnoresCase(string directory)
+    {
+        for (var folder = new DirectoryInfo(Path.GetFullPath(directory)); folder.Parent != null; folder = folder.Parent)
+        {
+            string name = folder.Name, other = SwapCase(name);
+            if (other != name && folder.Exists)
+            {
+                return Directory.Exists(Path.Combine(folder.Parent.FullName, other));
+            }
+        }
+
+        return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+    }
+
+    private static string SwapCase(string name) => string.Create(name.Length, name, (span, s) =>
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            span[i] = char.IsAsciiLetterUpper(s[i]) ? char.ToLowerInvariant(s[i]) : char.IsAsciiLetterLower(s[i]) ? char.ToUpperInvariant(s[i]) : s[i];
+        }
+    });
 
     /// <summary>Whether a file still has the size and time it had right after it was installed.</summary>
     internal static bool StillAsInstalled(InstalledFile file, string fullPath)

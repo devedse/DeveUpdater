@@ -126,25 +126,30 @@ public sealed record UpdateEngineOptions
 ///   .deveupdater/
 ///     installed.json          what was installed (see InstallState)
 ///     staging/                the new and changed files while they are being built
-///     interrupted/            what an interrupted update had built (searched for blocks, then deleted)
-///     target.index/.sig       the build being installed, and swap.json while files are being moved
+///     interrupted/            staged files of an interrupted update that the next build has no use for as they are
+///                             (another size): searched for blocks, then deleted
+///     target.index            the build being installed, and swap.json while files are being moved
+///     lock                    held while a downloader changes the folder, so that two cannot do so at once
 /// </code>
 /// <para><b>Steps.</b> <see cref="CheckAsync"/> (one small request) → <see cref="PrepareAsync"/> (file list, look at
 /// the player's files, plan) → <see cref="ApplyAsync"/>: download, build, check, install. Every block is checked
 /// against its hash as it is written, whether it was downloaded or copied from the player's own files; a copied block
 /// that does not match (the file changed meanwhile) is downloaded instead.</para>
-/// <para><b>Installing</b> only starts when every new file is complete. Files are then renamed into place (the same
-/// disk, so it is instant), files of the old build that the new one no longer has are deleted, and the new state is
-/// written. A list of these moves is written first, so an install that is interrupted is finished at the next start.</para>
-/// <para><b>A new build on the server</b> during the download makes the server answer "gone": <see cref="UpdateAsync"/>
-/// then starts over against the new build. What was already downloaded is searched like the player's other files, so
-/// none of it is downloaded again.</para>
+/// <para><b>Installing</b> only starts when every new file is complete and written through to the disk. Files of the
+/// old build that the new one no longer has are deleted (first, so that none is in the way of a new folder), the new
+/// files are renamed into place (the same disk, so it is instant), and the new state is written. A list of these steps
+/// is written first, so an install that is interrupted is finished at the next start.</para>
+/// <para><b>Stopped and started again</b>, an update finishes the staged files where they are: the blocks they already
+/// have are kept, so trying again downloads nothing twice and needs no more disk space. A new build on the server
+/// during the download makes the server answer "gone": <see cref="UpdateAsync"/> then starts over against the new build
+/// in the same way.</para>
 /// </remarks>
 public sealed class UpdateEngine : IDisposable
 {
     private readonly UpdateEngineOptions _options;
     private readonly ServerClient _server;
     private UpdatePlan? _built;
+    private FileStream? _lock;
 
     public UpdateEngine(UpdateEngineOptions options)
     {
@@ -166,6 +171,8 @@ public sealed class UpdateEngine : IDisposable
     private string JournalPath => Path.Combine(StateDirectory, "swap.json");
 
     private string TargetIndexPath => Path.Combine(StateDirectory, "target.index");
+
+    private string LockPath => Path.Combine(StateDirectory, "lock");
 
     private int Threads => _options.Threads > 0 ? _options.Threads : Environment.ProcessorCount;
 
@@ -244,37 +251,56 @@ public sealed class UpdateEngine : IDisposable
             throw new UpdateException("The file list from the server does not belong to the build it announced. Try again.");
         }
 
-        // What an earlier, interrupted run had built is searched for blocks like the player's other files.
+        // What an earlier, interrupted run had built is used: staged files the build has with the same size are
+        // finished in place, the others are searched for blocks like the player's other files.
         if (!dryRun)
         {
-            Directory.CreateDirectory(StateDirectory);
+            TakeLock();
             if (OperatingSystem.IsWindows())
             {
                 File.SetAttributes(StateDirectory, File.GetAttributes(StateDirectory) | FileAttributes.Hidden);
             }
 
-            if (Directory.Exists(StagingDirectory))
+            string aside = Path.Combine(InterruptedDirectory, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            foreach (var file in StagedFilesToSetAside(index))
             {
-                Directory.CreateDirectory(InterruptedDirectory);
-                Directory.Move(StagingDirectory, Path.Combine(InterruptedDirectory, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                string to = Path.Combine(aside, Path.GetRelativePath(StagingDirectory, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Move(file, to);
             }
 
             _built = null;
         }
 
-        var extra = new[] { InterruptedDirectory, dryRun ? StagingDirectory : null }
-            .Where(d => d != null && Directory.Exists(d))
-            .SelectMany(d => Directory.EnumerateFiles(d!, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
-            .ToList();
+        // A dry run moves nothing: the staged files a real run would set aside are searched where they are.
+        var extra = FilesIn(InterruptedDirectory).Concat(dryRun ? StagedFilesToSetAside(index) : []).ToList();
         var state = State;
         var scanProgress = Throttle(progress);
         var keep = IgnoreList.Parse(app.Ignore);
         var plan = await Task.Run(
-            () => UpdatePlanner.Plan(index, bytes, signature, InstallDirectory, state, extra, checkAllFiles, Threads, (done, total) => scanProgress(new UpdateProgress(UpdateStage.Scanning, done, total, "Looking at the files you already have")), token, keep.IsIgnored),
+            () => UpdatePlanner.Plan(index, bytes, signature, InstallDirectory, state, extra, checkAllFiles, Threads, (done, total) => scanProgress(new UpdateProgress(UpdateStage.Scanning, done, total, "Looking at the files you already have")), token, keep.IsIgnored, staging: StagingDirectory),
             token).ConfigureAwait(false);
         plan.IsDryRun = dryRun;
         return plan;
     }
+
+    /// <summary>
+    /// The staged files of an interrupted run that cannot be finished in place for <paramref name="index"/>: files the
+    /// build does not have, or has with another size. They are moved to the interrupted folder and searched for blocks.
+    /// </summary>
+    private List<string> StagedFilesToSetAside(BuildIndex index)
+    {
+        bool FitsInPlace(string file)
+        {
+            string path = BuildPaths.Relative(StagingDirectory, file);
+            return BuildPaths.IsValid(path, out _) && index.Find(path) is { } wanted && wanted.Size == new FileInfo(file).Length;
+        }
+
+        return FilesIn(StagingDirectory).Where(file => !FitsInPlace(file)).ToList();
+    }
+
+    private static IEnumerable<string> FilesIn(string directory)
+        => Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }) : [];
 
     /// <summary>The plan as a per-file report: what is new, changed, unchanged or deleted, and how much each needs to download.</summary>
     public List<FileDifference> Differences(UpdatePlan plan)
@@ -326,7 +352,7 @@ public sealed class UpdateEngine : IDisposable
             }),
             token).ConfigureAwait(false);
 
-        var installed = state.Files.Select(f => f.Path).ToHashSet(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var installed = state.Files.Select(f => f.Path).ToHashSet(UpdatePlanner.IgnoresCase(InstallDirectory) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var extra = Directory.Exists(InstallDirectory)
             ? Directory.EnumerateFiles(InstallDirectory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
                 .Select(f => BuildPaths.Relative(InstallDirectory, f))
@@ -377,6 +403,7 @@ public sealed class UpdateEngine : IDisposable
     /// </summary>
     /// <exception cref="BuildChangedException">The server published a newer build meanwhile: prepare again.</exception>
     /// <exception cref="FileInUseException">A file to replace is in use (the game is running).</exception>
+    /// <exception cref="UpdateException">Another downloader is updating the folder.</exception>
     public async Task ApplyAsync(UpdatePlan plan, IProgress<UpdateProgress>? progress = null, CancellationToken token = default)
     {
         if (plan.IsDryRun)
@@ -384,6 +411,7 @@ public sealed class UpdateEngine : IDisposable
             throw new InvalidOperationException("A dry-run plan only shows what would happen; prepare again without dryRun to update.");
         }
 
+        TakeLock();
         var session = new SessionReporter(_server, plan, _options.ClientVersion, Platforms.Current);
         try
         {
@@ -397,6 +425,7 @@ public sealed class UpdateEngine : IDisposable
             progress?.Report(new UpdateProgress(UpdateStage.Installing, 0, plan.Files.Count, "Putting the new files in place"));
             Install(plan);
             _built = null;
+            ReleaseLock();
             progress?.Report(new UpdateProgress(UpdateStage.Installing, plan.Files.Count, plan.Files.Count, "Done"));
             await session.FinishAsync("done", null).ConfigureAwait(false);
         }
@@ -469,8 +498,10 @@ public sealed class UpdateEngine : IDisposable
     {
         int blockSize = plan.Index.BlockSize;
         Directory.CreateDirectory(StagingDirectory);
-        CheckFreeSpace(plan.Files.Sum(f => f.File.Size));
-        using var handles = StagedFiles.Create(plan, StagingDirectory);
+
+        // Staged files left by an interrupted run (with the right size) are finished where they are: they take no more space.
+        CheckFreeSpace(plan.Files.Where(f => new FileInfo(BuildPaths.Combine(StagingDirectory, f.File.Path)) is not { Exists: true } staged || staged.Length != f.File.Size).Sum(f => f.File.Size));
+        using var handles = StagedFiles.Create(plan, StagingDirectory, keepExisting: true);
 
         // 1. Download what nobody has.
         session.Set("downloading");
@@ -502,6 +533,7 @@ public sealed class UpdateEngine : IDisposable
 
         // 3. Blocks that occur more than once: copy them from where they were downloaded.
         BlockAssembly.CopyRepeatedBlocks(plan, handles);
+        handles.FlushToDisk();
     }
 
     private async Task DownloadAsync(UpdatePlan plan, List<(int File, int First, int Count)> ranges, StagedFiles handles, Action<long> progress, CancellationToken token)
@@ -633,14 +665,33 @@ public sealed class UpdateEngine : IDisposable
             }
         }
 
-        Directory.CreateDirectory(StateDirectory);
-        File.WriteAllBytes(TargetIndexPath, plan.IndexBytes);
-        var journal = new SwapJournal { Fingerprint = plan.Fingerprint, Moves = plan.Files.Select(f => f.File.Path).ToList(), Deletes = plan.Deletes.ToList() };
-        WriteAtomically(JournalPath, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(journal, DeveUpdaterJson.Default.SwapJournal));
+        // Tried again after a file was in use half-way: the install that was started is finished (its list knows which
+        // files were moved already).
+        if (ReadJournal() is { } started && started.Journal.Fingerprint == plan.Fingerprint)
+        {
+            FinishSwap(started.Journal, started.Index);
+            return;
+        }
+
+        var moves = plan.Files.Select(f => f.File.Path).ToList();
+        var journal = new SwapJournal
+        {
+            Fingerprint = plan.Fingerprint,
+            Moves = moves,
+            Times = moves.Select(path => new FileInfo(BuildPaths.Combine(StagingDirectory, path)) is { Exists: true } staged ? staged.LastWriteTimeUtc.Ticks : 0).ToList(),
+            Deletes = plan.Deletes.ToList(),
+        };
+        AtomicFile.Write(TargetIndexPath, plan.IndexBytes);
+        AtomicFile.Write(JournalPath, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(journal, DeveUpdaterJson.Default.SwapJournal));
         FinishSwap(journal, plan.Index);
     }
 
-    /// <summary>Finishes an install that was interrupted while files were being moved (see <see cref="SwapJournal"/>).</summary>
+    /// <summary>
+    /// Finishes an install that was interrupted while files were being moved (see <see cref="SwapJournal"/>). A list
+    /// that cannot be read is dropped: the next update then simply looks at the files.
+    /// </summary>
+    /// <exception cref="FileInUseException">A file to replace is in use. The list stays, so the install is finished the next time.</exception>
+    /// <exception cref="UpdateException">Another downloader is updating the folder.</exception>
     public void FinishInterruptedInstall()
     {
         if (!File.Exists(JournalPath))
@@ -648,44 +699,92 @@ public sealed class UpdateEngine : IDisposable
             return;
         }
 
+        bool alreadyHeld = _lock != null;
+        TakeLock();
+        try
+        {
+            if (ReadJournal() is { } started)
+            {
+                FinishSwap(started.Journal, started.Index);
+            }
+            else
+            {
+                File.Delete(JournalPath);
+            }
+        }
+        finally
+        {
+            if (!alreadyHeld)
+            {
+                ReleaseLock();
+            }
+        }
+    }
+
+    /// <summary>The install that was started, or null when there is none or its list or file list cannot be read.</summary>
+    private (SwapJournal Journal, BuildIndex Index)? ReadJournal()
+    {
+        if (!File.Exists(JournalPath))
+        {
+            return null;
+        }
+
         try
         {
             var journal = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllBytes(JournalPath), DeveUpdaterJson.Default.SwapJournal);
             var index = BuildIndex.Parse(File.ReadAllBytes(TargetIndexPath));
-            if (journal != null && index.Fingerprint == journal.Fingerprint)
-            {
-                FinishSwap(journal, index);
-                return;
-            }
+            return journal is { Moves: { } moves, Deletes: { } deletes } && index.Fingerprint == journal.Fingerprint && moves.Concat(deletes).All(p => BuildPaths.IsValid(p, out _))
+                ? (journal, index)
+                : null;
         }
-        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException or IOException)
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
         {
+            return null;
         }
-
-        File.Delete(JournalPath); // unreadable: the next update simply checks the files
     }
 
     /// <summary>Called before each file is moved into place (tests use it to interrupt an install half-way).</summary>
     internal Action<string>? BeforeMove { get; set; }
 
+    /// <summary>
+    /// Carries out the list of an install: deletes the old build's files, moves the new ones into place and writes the
+    /// new state. Can be repeated from the start after an interruption at any point.
+    /// </summary>
+    /// <exception cref="FileInUseException">A file could not be replaced or deleted; the list stays, to finish it later.</exception>
     private void FinishSwap(SwapJournal journal, BuildIndex index)
     {
-        foreach (var path in journal.Moves)
+        bool ignoresCase = UpdatePlanner.IgnoresCase(InstallDirectory);
+        var newPaths = index.Files.Select(f => f.Path).ToHashSet(ignoresCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        // 1. The old build's files first, so that none is in the way of a new folder (a file that became a folder). A
+        // path the new build has is never deleted: where case does not count, the old "Foo.pak" is the new "foo.pak".
+        foreach (var path in journal.Deletes.Where(p => !newPaths.Contains(p)))
         {
+            string full = BuildPaths.Combine(InstallDirectory, path);
+            if (File.Exists(full))
+            {
+                Change(path, () => File.Delete(full));
+            }
+
+            RemoveEmptyParents(Path.GetDirectoryName(full)!);
+        }
+
+        // 2. The new files. One that is no longer staged was either moved before an interruption (then it still has the
+        // staged file's time) or is gone; in that case what is there now is not trusted.
+        var unsure = new HashSet<string>(StringComparer.Ordinal);
+        for (int m = 0; m < journal.Moves.Count; m++)
+        {
+            string path = journal.Moves[m];
             BeforeMove?.Invoke(path);
             string from = BuildPaths.Combine(StagingDirectory, path), to = BuildPaths.Combine(InstallDirectory, path);
             if (File.Exists(from))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Move(from, to, overwrite: true);
+                Change(path, () => MoveIntoPlace(from, to, ignoresCase));
             }
-        }
-
-        foreach (var path in journal.Deletes)
-        {
-            string full = BuildPaths.Combine(InstallDirectory, path);
-            File.Delete(full);
-            RemoveEmptyParents(Path.GetDirectoryName(full)!);
+            else if (!(journal.Times is { } times && m < times.Count && times[m] != 0 && new FileInfo(to) is { Exists: true } moved && moved.LastWriteTimeUtc.Ticks == times[m]))
+            {
+                unsure.Add(path);
+            }
         }
 
         if (!OperatingSystem.IsWindows())
@@ -700,14 +799,15 @@ public sealed class UpdateEngine : IDisposable
             }
         }
 
+        // 3. The new state. A file that is missing, or not known to be the new one, gets time 0: the next check then
+        // says the game needs repair, and the next update reads the file instead of trusting it.
         var files = new List<InstalledFile>();
         foreach (var file in index.Files)
         {
             var info = new FileInfo(BuildPaths.Combine(InstallDirectory, file.Path));
-            if (info.Exists)
-            {
-                files.Add(new InstalledFile(file.Path, info.Length, info.LastWriteTimeUtc.Ticks, file.HashHex));
-            }
+            files.Add(info.Exists && !unsure.Contains(file.Path)
+                ? new InstalledFile(file.Path, info.Length, info.LastWriteTimeUtc.Ticks, file.HashHex)
+                : new InstalledFile(file.Path, file.Size, 0, file.HashHex));
         }
 
         new InstallState { Fingerprint = journal.Fingerprint, Files = files, Launch = index.Launch, Arguments = index.Arguments, BlockSize = index.BlockSize }.Save(InstalledPath);
@@ -717,21 +817,106 @@ public sealed class UpdateEngine : IDisposable
         DeleteQuietly(InterruptedDirectory);
     }
 
-    private void RemoveEmptyParents(string directory)
+    /// <summary>
+    /// Deletes or moves one file of an install. When that fails, the install's list stays (the next start finishes it)
+    /// and the player is told what is in the way: usually the game, which is still running.
+    /// </summary>
+    private void Change(string path, Action change)
     {
-        string root = InstallDirectory.TrimEnd(Path.DirectorySeparatorChar);
-        while (directory.Length > root.Length && directory.StartsWith(root, StringComparison.Ordinal) && Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+        try
         {
-            Directory.Delete(directory);
-            directory = Path.GetDirectoryName(directory)!;
+            change();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw InTheWay(path) is { } what
+                ? new UpdateException($"{what}. It is not one of the game's files: move it out of {InstallDirectory} and try again.", e)
+                : new FileInUseException(path, e);
         }
     }
 
-    private static void WriteAtomically(string path, byte[] bytes)
+    /// <summary>Moves a new file into place, replacing what is there.</summary>
+    private static void MoveIntoPlace(string from, string to, bool ignoresCase)
     {
-        string temp = path + ".tmp";
-        File.WriteAllBytes(temp, bytes);
-        File.Move(temp, path, overwrite: true);
+        if (Directory.Exists(to) && !Directory.EnumerateFiles(to, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).Any())
+        {
+            Directory.Delete(to, recursive: true); // only empty folders where the new build has a file (a folder that became a file)
+        }
+        else if (ignoresCase && File.Exists(to))
+        {
+            File.Delete(to); // moved onto, it would keep its old name when only the case changed (Foo.pak → foo.pak)
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+        File.Move(from, to, overwrite: true);
+    }
+
+    /// <summary>
+    /// What of the player's is where the new build needs <paramref name="path"/>: a folder with files in it where a file
+    /// goes, or a file where a folder goes. Null when nothing is in the way.
+    /// </summary>
+    private string? InTheWay(string path)
+    {
+        string[] parts = path.Split('/');
+        for (int n = 1; n < parts.Length; n++)
+        {
+            string folder = string.Join('/', parts[..n]);
+            if (File.Exists(BuildPaths.Combine(InstallDirectory, folder)))
+            {
+                return $"{folder} is a file, but the new build has a folder there";
+            }
+        }
+
+        return Directory.Exists(BuildPaths.Combine(InstallDirectory, path)) ? $"{path} is a folder, but the new build has a file there" : null;
+    }
+
+    private void RemoveEmptyParents(string directory)
+    {
+        string root = InstallDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        try
+        {
+            while (directory.Length > root.Length && directory.StartsWith(root, StringComparison.Ordinal) && Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+            {
+                Directory.Delete(directory);
+                directory = Path.GetDirectoryName(directory)!;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A folder that cannot be removed just stays.
+        }
+    }
+
+    /// <summary>
+    /// Takes the install folder's lock. A second downloader (another window, the command line) working on the same
+    /// folder would move or overwrite this one's staged files, and an install could then record new files that are not
+    /// there. Held from the first change to the folder until the install is done, or until this engine is disposed.
+    /// </summary>
+    /// <exception cref="UpdateException">Another downloader has it.</exception>
+    private void TakeLock()
+    {
+        if (_lock != null)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(StateDirectory);
+        try
+        {
+            // On Linux and macOS the lock is the system's lock on the open file, and the file stays: deleting it could
+            // let one downloader lock the old file while the next one creates and locks a new one.
+            _lock = new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
+        }
+        catch (IOException e)
+        {
+            throw new UpdateException($"Another downloader is updating {InstallDirectory} right now. Let it finish, or close it, and try again.", e);
+        }
+    }
+
+    private void ReleaseLock()
+    {
+        _lock?.Dispose();
+        _lock = null;
     }
 
     private static void DeleteQuietly(string directory)
@@ -778,5 +963,9 @@ public sealed class UpdateEngine : IDisposable
         };
     }
 
-    public void Dispose() => _server.Dispose();
+    public void Dispose()
+    {
+        ReleaseLock();
+        _server.Dispose();
+    }
 }

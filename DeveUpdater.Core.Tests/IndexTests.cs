@@ -134,6 +134,30 @@ public sealed class IndexTests
     }
 
     [TestMethod]
+    public void BuildPaths_RejectWhatWindowsWouldTurnIntoSomethingElse()
+    {
+        // A drive in the middle ("Game/C:/…" becomes C:\… on Windows), NTFS streams ("a/b:c"), device names with or
+        // without an extension, and names Windows trims ("a." is "a", "..." the parent folder).
+        foreach (var bad in new[] { "Game/C:/Windows/x.dll", "a/b:c", "a:", "CON", "nul.txt", "Game/aux", "Game/Com1.log", "lpt9.dat.bak", "Game/COM\u00B9", "nul .txt", "a/foo.", "a/foo ", "a /b", "a/..." })
+        {
+            Assert.IsFalse(BuildPaths.IsValid(bad, out var reason), bad);
+            Assert.IsFalse(string.IsNullOrEmpty(reason));
+            Assert.ThrowsExactly<InvalidDataException>(() => BuildPaths.Combine("/root", bad), bad);
+        }
+
+        foreach (var good in new[] { "Game/console.txt", "Game/nullable.dll", "COM10", "LPT", "auxiliary/x", "Game/.pak", ".hidden", "a b/c d.txt", "Game/con-fig.ini" })
+        {
+            Assert.IsTrue(BuildPaths.IsValid(good, out var reason), $"{good}: {reason}");
+        }
+
+        string root = Path.Combine(Path.GetTempPath(), "root");
+        Assert.AreEqual(Path.Combine(root, "Game", "x.dll"), BuildPaths.Combine(root, "Game/x.dll"));
+        Assert.AreEqual(Path.Combine(root, "Game", "x.dll"), BuildPaths.Combine(root + Path.DirectorySeparatorChar, "Game/x.dll"));
+        string top = Path.GetPathRoot(root)!;
+        Assert.AreEqual(top + "x.dll", BuildPaths.Combine(top, "x.dll"), "a drive's root works too");
+    }
+
+    [TestMethod]
     public void IgnoreList_WorksLikeAGitignore()
     {
         var list = IgnoreList.Parse("""

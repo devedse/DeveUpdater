@@ -58,6 +58,26 @@ public static class BuildPaths
                 reason = "empty, '.' or '..' segment";
                 return false;
             }
+
+            // On Windows, "Game/C:/x.dll" would become C:\x.dll and "a/b:c" a hidden stream of the file a\b.
+            if (part.Contains(':'))
+            {
+                reason = "':' in a name (a drive or a hidden NTFS stream on Windows)";
+                return false;
+            }
+
+            // Windows drops these from the end of a name, so "a." would be the file "a" and "..." the parent folder.
+            if (part.EndsWith('.') || part.EndsWith(' '))
+            {
+                reason = "a name that ends in '.' or ' '";
+                return false;
+            }
+
+            if (IsDeviceName(part))
+            {
+                reason = "a Windows device name (CON, NUL, COM1, …)";
+                return false;
+            }
         }
 
         reason = string.Empty;
@@ -65,8 +85,29 @@ public static class BuildPaths
     }
 
     /// <summary>
-    /// Rejects paths that could point outside the install folder: empty, absolute ("/x", "C:x"), with "." or ".."
-    /// segments, empty segments ("a//b"), backslashes or NUL characters.
+    /// Whether Windows opens a device instead of a file for <paramref name="name"/>: CON, PRN, AUX, NUL, COM0-9 and
+    /// LPT0-9 (also ¹²³), with any extension ("nul.txt") and in any case.
+    /// </summary>
+    private static bool IsDeviceName(string name)
+    {
+        int dot = name.IndexOf('.');
+        var stem = (dot < 0 ? name.AsSpan() : name.AsSpan(0, dot)).TrimEnd(' ');
+        if (stem.Length == 3)
+        {
+            return stem.Equals("CON", StringComparison.OrdinalIgnoreCase) || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+                || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return stem.Length == 4
+            && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+            && (char.IsAsciiDigit(stem[3]) || stem[3] is '¹' or '²' or '³');
+    }
+
+    /// <summary>
+    /// Rejects paths that could point outside the install folder or at something that is not a plain file there:
+    /// empty, absolute ("/x", "C:x"), with "." or ".." segments, empty segments ("a//b"), backslashes, NUL characters,
+    /// ':' anywhere, names ending in '.' or ' ', and Windows device names ("nul.txt"). The server checks uploads with
+    /// it, and the downloader every path of a build it installs.
     /// </summary>
     /// <exception cref="InvalidDataException">The path is not safe.</exception>
     public static void Validate(string path)
@@ -87,10 +128,25 @@ public static class BuildPaths
     public static bool IsStateFolder(string path) => path == StateFolder || path.StartsWith(StateFolder + "/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The full path of <paramref name="path"/> below <paramref name="root"/> (after <see cref="Validate"/>).</summary>
+    /// <exception cref="InvalidDataException">The path is not safe, or would still end up outside <paramref name="root"/>.</exception>
     public static string Combine(string root, string path)
     {
         Validate(path);
-        return Path.Combine([root, .. path.Split('/')]);
+        string full = Path.Combine([root, .. path.Split('/')]);
+
+        // Validate should rule this out; checked again on the result, because a file outside the folder must never be written.
+        string under = Path.GetFullPath(root);
+        if (!Path.EndsInDirectorySeparator(under))
+        {
+            under += Path.DirectorySeparatorChar;
+        }
+
+        if (!Path.GetFullPath(full).StartsWith(under, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"Unsafe path in the build: '{path}' (it points outside the folder).");
+        }
+
+        return full;
     }
 
     /// <summary>The build path of <paramref name="fullPath"/> below <paramref name="root"/>: "Game/Binaries/Win64/Game.exe".</summary>

@@ -3,7 +3,10 @@ using System.Text.Json;
 namespace DeveUpdater.Core.Client;
 
 /// <summary>A file the downloader installed, as it was right after installing it.</summary>
-/// <param name="Modified">Last write time (UTC ticks) right after installing.</param>
+/// <param name="Modified">
+/// Last write time (UTC ticks) right after installing; 0 when the file was missing then, or not known to be the new one:
+/// it then counts as changed, so it is read again.
+/// </param>
 /// <param name="Hash">The file's hash in the build index (<see cref="Index.IndexedFile.HashHex"/>).</param>
 public sealed record InstalledFile(string Path, long Size, long Modified, string Hash);
 
@@ -50,14 +53,32 @@ public sealed record InstallState
     public void Save(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(this, DeveUpdaterJson.Default.InstallState));
+    }
+}
+
+/// <summary>Writes the downloader's state files so that a crash or power cut leaves either the old or the whole new content.</summary>
+internal static class AtomicFile
+{
+    /// <summary>
+    /// Writes <paramref name="bytes"/> to a temporary file, flushes that to the disk, and renames it over
+    /// <paramref name="path"/>. Without the flush, a power cut can leave the renamed file empty or full of zeros.
+    /// </summary>
+    public static void Write(string path, byte[] bytes)
+    {
         string temp = path + ".tmp";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(this, DeveUpdaterJson.Default.InstallState));
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+
         File.Move(temp, path, overwrite: true);
     }
 }
 
 /// <summary>
-/// The list of moves and deletes of an install that has started (<c>.deveupdater/swap.json</c>). If the downloader is
+/// The list of deletes and moves of an install that has started (<c>.deveupdater/swap.json</c>). If the downloader is
 /// stopped half-way, the next start finishes the list, so the game is never left half old and half new.
 /// </summary>
 public sealed record SwapJournal
@@ -66,6 +87,13 @@ public sealed record SwapJournal
 
     /// <summary>Files to move from the staging folder into the install folder.</summary>
     public List<string> Moves { get; init; } = [];
+
+    /// <summary>
+    /// The last write time (UTC ticks) of each staged file in <see cref="Moves"/> when the install started; 0 when it
+    /// was not there. A file keeps its time when it is moved, so an install that is finished later can tell a file it
+    /// already moved from an old one that was never replaced (its staged file gone).
+    /// </summary>
+    public List<long> Times { get; init; } = [];
 
     /// <summary>Files of the old build to delete.</summary>
     public List<string> Deletes { get; init; } = [];

@@ -56,6 +56,18 @@ public sealed class StagedFiles : IDisposable
         }
     }
 
+    /// <summary>
+    /// Writes every staged file through to the disk. Done before they are installed: after a power cut, a file that was
+    /// only in the disk cache could otherwise have the right size and time but zeros in it, and be trusted.
+    /// </summary>
+    public void FlushToDisk()
+    {
+        for (int i = 0; i < Paths.Count; i++)
+        {
+            RandomAccess.FlushToDisk(this[i]);
+        }
+    }
+
     public void Dispose()
     {
         lock (_handles)
@@ -80,8 +92,7 @@ public static class BlockAssembly
     /// <summary>Writes block <paramref name="block"/> of file <paramref name="file"/> when its hash matches; false (nothing written) when it does not.</summary>
     public static bool WriteVerified(UpdatePlan plan, StagedFiles staged, int file, int block, ReadOnlySpan<byte> data)
     {
-        var f = plan.Files[file].File;
-        if (data.Length != f.BlockLength(block, plan.Index.BlockSize) || BlockHash.StrongOf(data) != f.Blocks[block].Strong)
+        if (!IsBlock(plan, file, block, data))
         {
             return false;
         }
@@ -90,9 +101,18 @@ public static class BlockAssembly
         return true;
     }
 
+    /// <summary>Whether <paramref name="data"/> is block <paramref name="block"/> of file <paramref name="file"/> (its length and hash).</summary>
+    private static bool IsBlock(UpdatePlan plan, int file, int block, ReadOnlySpan<byte> data)
+    {
+        var f = plan.Files[file].File;
+        return data.Length == f.BlockLength(block, plan.Index.BlockSize) && BlockHash.StrongOf(data) == f.Blocks[block].Strong;
+    }
+
     /// <summary>
     /// Copies every <see cref="BlockSourceKind.Local"/> block from where the plan found it, checking each against its
     /// hash. Returns the blocks that could not be copied (the source changed or is gone); they have to come another way.
+    /// A block that the plan found at its own place in its own staged file (left there by an interrupted run) is
+    /// already where it belongs: it is only checked, not written again.
     /// </summary>
     /// <param name="progress">Called with the number of further bytes copied (from several threads).</param>
     /// <param name="skip">Files (in <see cref="UpdatePlan.Files"/>) that are put in place another way.</param>
@@ -100,6 +120,13 @@ public static class BlockAssembly
     {
         int blockSize = plan.Index.BlockSize;
         var failed = new ConcurrentBag<(int File, int Block)>();
+        var sourceOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int s = 0; s < plan.LocalSources.Count; s++)
+        {
+            sourceOf.TryAdd(plan.LocalSources[s], s);
+        }
+
+        var ownSource = staged.Paths.Select(p => sourceOf.GetValueOrDefault(p, -1)).ToArray();
         var local = plan.Files.SelectMany((f, i) => f.Blocks.Select((b, k) => (i, k, b))).Where(x => x.b.Kind == BlockSourceKind.Local && skip?.Invoke(x.i) != true).ToList();
         using (var sources = new FileHandleCache())
         {
@@ -107,12 +134,13 @@ public static class BlockAssembly
             {
                 var file = plan.Files[x.i].File;
                 int length = file.BlockLength(x.k, blockSize);
+                bool alreadyThere = x.b.Index == ownSource[x.i] && x.b.Offset == (long)x.k * blockSize;
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
                 try
                 {
                     var data = buffer.AsSpan(0, length);
-                    int read = sources.ReadPadded(plan.LocalSources[x.b.Index], x.b.Offset, data);
-                    if (read != length || !WriteVerified(plan, staged, x.i, x.k, data))
+                    int read = alreadyThere ? FileHandleCache.ReadPadded(staged[x.i], x.b.Offset, data) : sources.ReadPadded(plan.LocalSources[x.b.Index], x.b.Offset, data);
+                    if (read != length || !(alreadyThere ? IsBlock(plan, x.i, x.k, data) : WriteVerified(plan, staged, x.i, x.k, data)))
                     {
                         failed.Add((x.i, x.k));
                     }

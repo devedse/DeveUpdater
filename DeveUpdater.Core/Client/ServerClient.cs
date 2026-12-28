@@ -90,11 +90,42 @@ public sealed class ServerClient : IDisposable
         return (await GetBytesAsync(path, token).ConfigureAwait(false), await GetBytesAsync(path + ".sig", token).ConfigureAwait(false));
     }
 
+    /// <summary>
+    /// Downloads a file of the build's file list. The file list is about 24 bytes per block (some 20 MB for a 50 GB
+    /// game), so only the answer has to come within <see cref="RequestTimeout"/>; the body may take as long as it
+    /// needs, as long as it keeps coming (<see cref="StallTimeout"/>).
+    /// </summary>
     private async Task<byte[]> GetBytesAsync(string path, CancellationToken token)
     {
-        using var response = await SendAsync(HttpMethod.Get, path, null, token).ConfigureAwait(false);
+        using var response = await SendAsync(HttpMethod.Get, path, null, token, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
         await EnsureSuccessAsync(response, "downloading the file list").ConfigureAwait(false);
-        return await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var streamScope = stream.ConfigureAwait(false);
+            using var body = new MemoryStream(response.Content.Headers.ContentLength is long length and > 0 ? (int)Math.Min(length, 64 << 20) : 0);
+            var buffer = new byte[81920];
+            while (true)
+            {
+                stall.CancelAfter(StallTimeout);
+                int n = await stream.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+                if (n == 0)
+                {
+                    return body.ToArray();
+                }
+
+                body.Write(buffer, 0, n);
+            }
+        }
+        catch (OperationCanceledException e) when (!token.IsCancellationRequested)
+        {
+            throw new UpdateException($"Downloading the file list stopped: nothing arrived for {Format.Duration(StallTimeout)}.", e);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException)
+        {
+            throw new UpdateException($"Downloading the file list failed: {e.Message}", e);
+        }
     }
 
     /// <summary>
@@ -192,14 +223,18 @@ public sealed class ServerClient : IDisposable
         await response.Content.CopyToAsync(target, token).ConfigureAwait(false);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content, CancellationToken token)
+    /// <param name="completion">
+    /// Whether <see cref="RequestTimeout"/> covers the whole answer (the default, for small answers) or only its
+    /// headers (the caller reads the body).
+    /// </param>
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content, CancellationToken token, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
         using var request = new HttpRequestMessage(method, new Uri(BaseAddress, path)) { Content = content };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(RequestTimeout);
         try
         {
-            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            var response = await _http.SendAsync(request, completion, timeout.Token).ConfigureAwait(false);
             return response;
         }
         catch (Exception e) when (IsNetworkProblem(e, token))

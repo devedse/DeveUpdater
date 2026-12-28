@@ -621,6 +621,308 @@ public sealed class EngineTests
         Assert.IsNull(ClientSettings.Load(t["none.json"]).InstallDirectory);
     }
 
+    [TestMethod]
+    public void ACaseOnlyRename_IsNotDeleted_WhereCaseDoesNotCount()
+    {
+        using var t = new TestFolder();
+        t.Write("old/Data/Foo.pak", TestFolder.Random(10_000, 80));
+        t.Write("old/content/a.bin", TestFolder.Random(10_000, 81));
+        t.Write("old/gone.txt", "goes away");
+        t.Write("new/Data/foo.pak", TestFolder.Random(10_000, 80));
+        t.Write("new/Content/a.bin", TestFolder.Random(10_000, 82));
+        var index = new BuildIndex(World.Block, BuildIndexer.HashFolder(t["new"], null, World.Block));
+        var state = new InstallState
+        {
+            Fingerprint = "v1",
+            Files = BuildIndexer.HashFolder(t["old"], null, World.Block).Select(f => new InstalledFile(f.Path, f.Size, File.GetLastWriteTimeUtc(BuildPaths.Combine(t["old"], f.Path)).Ticks, f.HashHex)).ToList(),
+        };
+
+        UpdatePlan PlanFor(bool ignoreCase) => UpdatePlanner.Plan(index, index.ToBytes(), [], t["old"], state, [], false, 1, ignoreCase: ignoreCase);
+        CollectionAssert.AreEquivalent(new[] { "gone.txt" }, PlanFor(ignoreCase: true).Deletes.ToList(), "Data/Foo.pak is the new Data/foo.pak, content/a.bin the new Content/a.bin");
+        CollectionAssert.AreEquivalent(new[] { "Data/Foo.pak", "content/a.bin", "gone.txt" }, PlanFor(ignoreCase: false).Deletes.ToList(), "where case counts, they are other files");
+    }
+
+    [TestMethod]
+    public async Task ACaseOnlyRename_KeepsTheFile_UnderItsNewName()
+    {
+        using var w = new World();
+        if (!UpdatePlanner.IgnoresCase(w.T.Path))
+        {
+            Assert.Inconclusive("Needs a file system that ignores case (Windows, macOS); the planner test covers the logic.");
+            return;
+        }
+
+        var pak = TestFolder.Random(50_000, 83);
+        w.Put("Game.exe", TestFolder.Random(10_000, 84));
+        w.Put("Data/Foo.pak", pak);
+        w.Put("content/a.bin", TestFolder.Random(10_000, 85));
+        w.Publish();
+        using var engine = w.Engine();
+        await engine.UpdateAsync();
+
+        w.Remove("Data/Foo.pak");
+        w.Put("Data/foo.pak", pak);
+        Directory.Delete(w.Incoming("content"), recursive: true);
+        w.Put("Content/a.bin", TestFolder.Random(10_000, 86));
+        w.Publish();
+        var plan = await engine.UpdateAsync();
+        Assert.AreEqual(0, plan.Deletes.Count);
+        w.AssertInstalled();
+        CollectionAssert.AreEqual(new[] { "foo.pak" }, Directory.GetFiles(w.T["install/Data"]).Select(f => Path.GetFileName(f)).ToArray(), "the file has the new build's name");
+        Assert.AreEqual(InstallStatus.UpToDate, (await engine.CheckAsync()).Status);
+        Assert.IsTrue((await engine.VerifyAsync()).AllGood);
+    }
+
+    [TestMethod]
+    public async Task StoppingAgainAndAgain_FinishesTheStagedFileInPlace()
+    {
+        using var w = new World();
+        w.Put("big.pak", TestFolder.Random(1 << 20, 50));
+        w.Publish();
+        using var engine = w.Engine(maxRange: World.Block * 4);
+        for (int run = 0; run < 2; run++)
+        {
+            using var cancel = new CancellationTokenSource();
+            int requests = 0;
+            w.Server.AfterFileRequest = _ =>
+            {
+                if (Interlocked.Increment(ref requests) == 10)
+                {
+                    cancel.Cancel();
+                }
+            };
+            await Assert.ThrowsAsync<OperationCanceledException>(() => engine.UpdateAsync(token: cancel.Token));
+            Assert.IsFalse(Directory.Exists(engine.InterruptedDirectory), "nothing is set aside: no second copy on the disk");
+            Assert.AreEqual(1 << 20, new FileInfo(Path.Combine(engine.StagingDirectory, "big.pak")).Length);
+        }
+
+        w.Server.AfterFileRequest = null;
+        var plan = await engine.UpdateAsync();
+        w.AssertInstalled();
+        Assert.IsGreaterThan(0, plan.LocalBytes, "what was downloaded before is kept where it is");
+        Assert.IsLessThanOrEqualTo((1 << 20) + (2 * 8 * 4 * World.Block), w.Server.BytesServed, "at most what was on its way when it was stopped is downloaded twice");
+    }
+
+    [TestMethod]
+    public async Task AnInterruptedInstall_WaitsForAFileInUse_AndIsFinishedLater()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess)
+        {
+            Assert.Inconclusive("Running as root: a read-only folder does not stop root.");
+            return;
+        }
+
+        using var w = new World();
+        w.Put("Game.exe", TestFolder.Random(30_000, 60));
+        w.Put("data.bin", TestFolder.Random(30_000, 61));
+        w.Publish();
+        using (var engine = w.Engine())
+        {
+            await engine.UpdateAsync();
+        }
+
+        w.Put("Game.exe", TestFolder.Random(30_000, 62));
+        w.Put("data.bin", TestFolder.Random(30_000, 63));
+        w.Publish();
+        using (var engine = w.Engine())
+        {
+            engine.BeforeMove = _ => throw new IOException("power cut");
+            await Assert.ThrowsExactlyAsync<IOException>(() => engine.UpdateAsync());
+        }
+
+        string journal = w.T["install/.deveupdater/swap.json"];
+        Assert.IsTrue(File.Exists(journal));
+
+        // The game is running: on Windows it keeps Game.exe open; elsewhere a read-only folder stops the move the same way.
+        var running = OperatingSystem.IsWindows() ? File.Open(w.T["install/Game.exe"], FileMode.Open, FileAccess.Read, FileShare.None) : null;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(w.Install, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+
+        try
+        {
+            using var next = w.Engine();
+            var e = await Assert.ThrowsExactlyAsync<FileInUseException>(() => next.CheckAsync());
+            Assert.AreEqual("Game.exe", e.Path);
+            Assert.IsTrue(File.Exists(journal), "the install's list is kept, to finish it later");
+        }
+        finally
+        {
+            running?.Dispose();
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(w.Install, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        using (var later = w.Engine())
+        {
+            Assert.AreEqual(InstallStatus.UpToDate, (await later.CheckAsync()).Status);
+        }
+
+        w.AssertInstalled();
+        Assert.IsFalse(File.Exists(journal));
+
+        // A list that cannot be read is dropped: the next update just looks at the files.
+        File.WriteAllText(journal, "{ not json");
+        using var last = w.Engine();
+        Assert.AreEqual(InstallStatus.UpToDate, (await last.CheckAsync()).Status);
+        Assert.IsFalse(File.Exists(journal));
+    }
+
+    [TestMethod]
+    public async Task TwoDownloadersOnOneFolder_TheSecondIsTurnedAway()
+    {
+        using var w = new World();
+        w.Put("a.bin", TestFolder.Random(50_000, 64));
+        w.Publish();
+        using var first = w.Engine();
+        var plan = await first.PrepareAsync();
+        using (var second = w.Engine())
+        {
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => second.UpdateAsync())).Message, "Another downloader");
+            Assert.AreEqual(InstallStatus.NotInstalled, (await second.CheckAsync()).Status, "looking is fine");
+            Assert.IsFalse((await second.PrepareAsync(dryRun: true)).NothingToDo, "and so is a dry run");
+        }
+
+        await first.ApplyAsync(plan);
+        w.AssertInstalled();
+        using var third = w.Engine();
+        Assert.IsTrue((await third.PrepareAsync()).NothingToDo, "the lock is let go once the install is done");
+    }
+
+    [TestMethod]
+    public async Task StagedFilesThatDisappearBeforeTheInstall_AreNotTrusted()
+    {
+        using var w = new World();
+        w.Put("a.bin", TestFolder.Random(40_000, 65));
+        w.Put("b.bin", TestFolder.Random(40_000, 66));
+        w.Publish();
+        using var engine = w.Engine();
+        await engine.UpdateAsync();
+        w.Put("a.bin", TestFolder.Random(40_000, 67));
+        w.Put("c.bin", TestFolder.Random(20_000, 68));
+        string v2 = w.Publish();
+
+        // The install stops at a file in use; meanwhile something takes the staged files away.
+        var plan = await engine.PrepareAsync();
+        using (File.Open(w.T["install/a.bin"], FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await Assert.ThrowsExactlyAsync<FileInUseException>(() => engine.ApplyAsync(plan));
+        }
+
+        File.Delete(Path.Combine(engine.StagingDirectory, "a.bin"));
+        File.Delete(Path.Combine(engine.StagingDirectory, "c.bin"));
+        await engine.ApplyAsync(plan);
+
+        Assert.AreEqual(v2, engine.State.Fingerprint);
+        Assert.AreEqual(InstallStatus.NeedsRepair, (await engine.CheckAsync()).Status, "the old a.bin and the missing c.bin are not taken for the new ones");
+        CollectionAssert.AreEqual(
+            new[] { ("a.bin", VerifyProblemKind.Damaged), ("c.bin", VerifyProblemKind.Missing) },
+            (await engine.VerifyAsync()).Problems.Select(p => (p.Path, p.Kind)).ToArray());
+
+        await engine.UpdateAsync();
+        w.AssertInstalled();
+        Assert.AreEqual(InstallStatus.UpToDate, (await engine.CheckAsync()).Status);
+    }
+
+    [TestMethod]
+    public async Task AFileThatBecomesAFolder_AndAFolderThatBecomesAFile_AreInstalled()
+    {
+        using var w = new World();
+        w.Put("Game.exe", TestFolder.Random(10_000, 70));
+        w.Put("Data", TestFolder.Random(10_000, 71));
+        w.Put("Saves/slot.bin", TestFolder.Random(10_000, 72));
+        w.Publish();
+        using (var engine = w.Engine())
+        {
+            await engine.UpdateAsync();
+
+            w.Remove("Data");
+            w.Put("Data/inside.bin", TestFolder.Random(10_000, 73));
+            Directory.Delete(w.Incoming("Saves"), recursive: true);
+            w.Put("Saves", TestFolder.Random(10_000, 74));
+            w.Publish();
+            await engine.UpdateAsync();
+            w.AssertInstalled();
+            Assert.AreEqual(InstallStatus.UpToDate, (await engine.CheckAsync()).Status);
+
+            // A folder of the player's where the new build has a file: they are told, and nothing of theirs is deleted.
+            w.T.Write("install/Mods/mine.txt", "mine");
+            w.Put("Mods", TestFolder.Random(1000, 75));
+            w.Publish();
+            StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => engine.UpdateAsync())).Message, "Mods is a folder");
+            Assert.AreEqual("mine", File.ReadAllText(w.T["install/Mods/mine.txt"]));
+        }
+
+        File.Delete(w.T["install/Mods/mine.txt"]); // the player moves it away; the empty folder stays
+        using var next = w.Engine();
+        Assert.AreEqual(InstallStatus.UpToDate, (await next.CheckAsync()).Status, "the install is finished at the next start");
+        w.AssertInstalled();
+    }
+
+    [TestMethod]
+    public async Task ABigFileListOnASlowConnection_IsNotCutOff_ButOneThatStops_Is()
+    {
+        using var w = new World();
+        w.Put("a.bin", TestFolder.Random(100_000, 76));
+        string fingerprint = w.Publish();
+        byte[] index = w.Current.IndexBytes;
+        bool stall = false;
+        w.Server.Intercept = r => r.RequestUri!.AbsolutePath.EndsWith("/index", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new SlowStream(index, stall ? 16 : index.Length)) }
+            : null;
+        using var client = new ServerClient(FakeServer.Address, "game", "1.0.7", w.Server) { RequestTimeout = TimeSpan.FromMilliseconds(200), StallTimeout = TimeSpan.FromSeconds(5) };
+        Assert.IsGreaterThan(10 * 16, index.Length, "long enough to take longer than the request timeout");
+
+        var (bytes, _) = await client.GetIndexAsync(fingerprint, CancellationToken.None);
+        CollectionAssert.AreEqual(index, bytes, "16 bytes every 50 ms: slower than the request timeout, but it keeps coming");
+
+        stall = true;
+        using var impatient = new ServerClient(FakeServer.Address, "game", "1.0.7", w.Server) { RequestTimeout = TimeSpan.FromSeconds(5), StallTimeout = TimeSpan.FromMilliseconds(300) };
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<UpdateException>(() => impatient.GetIndexAsync(fingerprint, CancellationToken.None))).Message, "nothing arrived");
+    }
+
+    /// <summary>Gives 16 bytes every 50 ms, and after <c>stopAt</c> bytes nothing at all.</summary>
+    private sealed class SlowStream(byte[] data, int stopAt) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => data.Length;
+
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(_position >= stopAt && _position < data.Length ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(50), cancellationToken);
+            int n = Math.Min(Math.Min(16, buffer.Length), data.Length - _position);
+            data.AsSpan(_position, n).CopyTo(buffer.Span);
+            _position += n;
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     /// <summary>An IProgress that records on the reporting thread (Progress&lt;T&gt; would post to the thread pool).</summary>
     private sealed class SyncProgress(List<UpdateProgress> list) : IProgress<UpdateProgress>
     {
