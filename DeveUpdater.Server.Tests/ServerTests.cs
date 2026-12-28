@@ -197,7 +197,7 @@ public sealed class ServerTests
         Assert.AreEqual(0, row.Live.Count);
         Assert.AreEqual("disk full", row.Recent.Single().Report.Message);
         Assert.AreEqual("2001:db8::5", row.Recent.Single().Addresses!.Player);
-        StringAssert.Contains(await host.Client.GetStringAsync("api/dashboard/g/sessions.csv"), ",2001:db8::5,");
+        StringAssert.Contains(await host.Client.GetStringAsync("api/dashboard/g/sessions.csv"), ",\"2001:db8::5\",");
 
         // No proxy headers (or nonsense in them): the direct address; X-Real-IP when that is all there is.
         Assert.AreEqual(HttpStatusCode.NoContent, await Post("def456", report with { State = "done" }, ("X-Real-IP", "192.0.2.44")));
@@ -212,6 +212,28 @@ public sealed class ServerTests
         Assert.AreEqual("2001:db8::5", tracker.Recent("g").Single(e => e.Id == "abc123").Addresses!.Player, "the addresses are in the log on disk");
         File.AppendAllText(host.Data["apps/g/sessions.jsonl"], "{ broken line\n");
         Assert.AreEqual(3, new SessionTracker(host.Catalog.AppsDirectory).Recent("g").Count);
+
+        // Reports come from anyone: what is kept and shown is cleaned (no markup in build ids, known states, short
+        // texts), a huge report is refused, and nothing in the spreadsheet export can run as a formula.
+        string fingerprint = new string('a', 32);
+        var evil = report with { State = "done\"><img src=x onerror=alert(1)>", FromFingerprint = "<img/x='", ToFingerprint = fingerprint, Message = "=HYPERLINK(\"http://x\")" + new string('m', 5000), ClientVersion = new string('9', 100), Platform = "<b>" };
+        Assert.AreEqual(HttpStatusCode.NoContent, await Post("evil1", evil, ("X-Forwarded-For", "1.2.3.4, " + new string('x', 1000))));
+        var kept = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single().Live.Single(e => e.Id == "evil1");
+        Assert.AreEqual("unknown", kept.Report.State);
+        Assert.IsNull(kept.Report.FromFingerprint);
+        Assert.AreEqual(fingerprint, kept.Report.ToFingerprint, "a real build id stays");
+        Assert.IsNull(kept.Report.Platform);
+        Assert.AreEqual(1000, kept.Report.Message!.Length);
+        Assert.AreEqual(32, kept.Report.ClientVersion.Length);
+        Assert.AreEqual(256, kept.Addresses!.ForwardedFor!.Length);
+        Assert.AreEqual(HttpStatusCode.RequestEntityTooLarge, await Post("evil2", report with { Message = new string('m', 100_000) }));
+        await Post("evil1", evil with { State = "failed" });
+        StringAssert.Contains(await host.Client.GetStringAsync("api/dashboard/g/sessions.csv"), ",\"'=HYPERLINK(\"\"http://x\"\")mmm");
+
+        // Without ADMIN_PASSWORD the dashboard can be looked at, but not changed.
+        var put = await host.Client.PutAsync("api/dashboard/g/ignore", new StringContent("*"));
+        Assert.AreEqual(HttpStatusCode.Forbidden, put.StatusCode);
+        Assert.IsEmpty(host.Catalog.Find("g@win-x64")!.Store.Ignore.Text, "nothing changed");
     }
 
     [TestMethod]

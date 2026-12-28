@@ -32,6 +32,14 @@ public sealed class SessionTracker
     public static readonly TimeSpan Stale = TimeSpan.FromSeconds(30);
 
     private const int Kept = 500;
+
+    /// <summary>Running sessions kept at most (anyone can report; a flood must not fill the memory).</summary>
+    private const int MaxLive = 2000;
+
+    /// <summary>sessions.jsonl is started afresh (the old one kept as sessions.1.jsonl) beyond this size.</summary>
+    private const long MaxLogBytes = 16 << 20;
+
+    private static readonly string[] States = ["preparing", "checking", "scanning", "downloading", "building", "installing", "done", "failed", "cancelled"];
     private readonly ConcurrentDictionary<(string App, string Id), SessionEntry> _live = new();
     private readonly ConcurrentDictionary<string, List<SessionEntry>> _log = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string App, DateOnly Day), long> _served = new();
@@ -44,10 +52,29 @@ public sealed class SessionTracker
         _time = time ?? TimeProvider.System;
     }
 
-    /// <summary>Records a report. A final one ("done", "failed", "cancelled") moves the session to the app's log.</summary>
+    /// <summary>
+    /// Records a report. A final one ("done", "failed", "cancelled") moves the session to the app's log. Reports come
+    /// from anyone, so they are cleaned first (see <see cref="Clean"/>), and running sessions that stopped reporting
+    /// are forgotten after a while.
+    /// </summary>
     public void Report(string app, string id, SessionReport report, ClientAddresses? addresses = null)
     {
         var now = _time.GetUtcNow();
+        report = Clean(report);
+        addresses = addresses == null ? null : new ClientAddresses(Cut(addresses.Direct, 64), Cut(addresses.Player, 64), Cut(addresses.ForwardedFor, 256));
+        if (_live.Count >= MaxLive)
+        {
+            foreach (var old in _live.Where(e => now - e.Value.LastSeen > TimeSpan.FromMinutes(10)).Select(e => e.Key).ToList())
+            {
+                _live.TryRemove(old, out _);
+            }
+
+            if (_live.Count >= MaxLive && !_live.ContainsKey((app, id)))
+            {
+                return;
+            }
+        }
+
         var entry = _live.AddOrUpdate(
             (app, id),
             _ => new SessionEntry { Id = id, App = app, Started = now, LastSeen = now, Report = report, Addresses = addresses },
@@ -67,14 +94,38 @@ public sealed class SessionTracker
                 try
                 {
                     Directory.CreateDirectory(Path.Combine(_appsDirectory, app));
-                    File.AppendAllText(Path.Combine(_appsDirectory, app, "sessions.jsonl"), JsonSerializer.Serialize(entry, ServerJson.Default.SessionEntry).ReplaceLineEndings(string.Empty) + "\n");
+                    string path = Path.Combine(_appsDirectory, app, "sessions.jsonl");
+                    if (new FileInfo(path) is { Exists: true, Length: > MaxLogBytes })
+                    {
+                        File.Move(path, Path.Combine(_appsDirectory, app, "sessions.1.jsonl"), overwrite: true);
+                    }
+
+                    File.AppendAllText(path, JsonSerializer.Serialize(entry, ServerJson.Default.SessionEntry).ReplaceLineEndings(string.Empty) + "\n");
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                 }
             }
         }
     }
+
+    /// <summary>
+    /// A report as it may be kept and shown: build ids that are build ids (32 hex digits), a known state, a known
+    /// system, and texts of a sensible length. Anything else is dropped or cut.
+    /// </summary>
+    public static SessionReport Clean(SessionReport report) => report with
+    {
+        ClientVersion = Cut(report.ClientVersion, 32) ?? string.Empty,
+        Platform = Platforms.IsValid(report.Platform) || report.Platform is "osx-arm64" or "osx-x64" ? report.Platform : null,
+        FromFingerprint = IsBuildId(report.FromFingerprint) ? report.FromFingerprint : null,
+        ToFingerprint = IsBuildId(report.ToFingerprint) ? report.ToFingerprint : string.Empty,
+        State = States.Contains(report.State) ? report.State : "unknown",
+        Message = Cut(report.Message, 1000),
+    };
+
+    private static bool IsBuildId(string? text) => text is { Length: 32 } && text.All(char.IsAsciiHexDigitLower);
+
+    private static string? Cut(string? text, int max) => text == null || text.Length <= max ? text : text[..max];
 
     /// <summary>The sessions of <paramref name="app"/> that reported recently and are not finished.</summary>
     public IReadOnlyList<SessionEntry> Active(string app)
@@ -114,7 +165,7 @@ public sealed class SessionTracker
                     {
                         if (JsonSerializer.Deserialize(line, ServerJson.Default.SessionEntry) is { } e)
                         {
-                            list.Add(e);
+                            list.Add(e with { Report = Clean(e.Report) }); // also what an older server kept
                         }
                     }
                     catch (JsonException)

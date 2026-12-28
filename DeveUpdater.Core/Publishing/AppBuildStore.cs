@@ -109,6 +109,9 @@ public enum PublishOutcome
 
     /// <summary>The folder was empty; nothing changed.</summary>
     Empty,
+
+    /// <summary>An upload of this build is running: incoming/ waits until it is done (then it is what is live).</summary>
+    Busy,
 }
 
 /// <summary>

@@ -144,10 +144,27 @@ public static class BuildIndexer
     {
         var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
         return new DirectoryInfo(root).EnumerateFiles("*", options)
+            .Where(f => !IsDanglingLink(f))
             .Select(f => (Path: BuildPaths.Relative(root, f.FullName), f.FullName, Size: f.Length))
             .Where(f => !BuildPaths.IsStateFolder(f.Path) && leaveOut?.Invoke(f.Path) != true)
             .OrderBy(f => f.Path, BuildPaths.Comparer)
             .ToList();
+    }
+
+    /// <summary>
+    /// A symbolic link to something that is not there (any more): it has no content, so it is not part of a build. (It
+    /// cannot be opened; counting it would make the folder look changed on every try, and publish it again forever.)
+    /// </summary>
+    internal static bool IsDanglingLink(FileInfo file)
+    {
+        try
+        {
+            return file.LinkTarget != null && file.ResolveLinkTarget(returnFinalTarget: true) is not { Exists: true };
+        }
+        catch (IOException)
+        {
+            return true; // a loop of links
+        }
     }
 
     private static void ReadExactly(string path, long offset, Span<byte> destination)

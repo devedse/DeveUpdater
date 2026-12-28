@@ -200,6 +200,44 @@ public sealed class PublishingTests
     }
 
     [TestMethod]
+    public void ACopyInPublish_WaitsWhileTheSameBuildIsUploaded()
+    {
+        using var t = new TestFolder();
+        using var signer = BuildSigner.Create();
+        var catalog = Catalog(t, signer);
+        t.Write("incoming/g/win-x64/Game.exe", TestFolder.Random(4000, 6));
+        catalog.Tick(T0);
+        var due = catalog.Tick(T0.AddMinutes(2)).Single();
+
+        // Queued for publishing, and then an upload of the same build starts before the worker gets to it.
+        var receiver = new Uploading.UploadReceiver(catalog, signer, 1);
+        var index = new Index.BuildIndex(1024, BuildIndexer.HashFolder(t["incoming/g/win-x64"], null, 1024));
+        receiver.Start("g@win-x64", index.ToBytes());
+        Assert.AreEqual(PublishOutcome.Busy, catalog.Publish(due));
+        Assert.AreEqual(AppActivity.Uploading, due.Activity, "the upload carries on");
+        Assert.IsNull(due.Store.Current);
+    }
+
+    [TestMethod]
+    public void ADanglingLink_InIncoming_IsLeftOut()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // creating symbolic links needs extra rights there
+        }
+
+        using var t = new TestFolder();
+        using var signer = BuildSigner.Create();
+        var catalog = Catalog(t, signer);
+        t.Write("incoming/g/win-x64/Game.exe", TestFolder.Random(4000, 7));
+        File.CreateSymbolicLink(t["incoming/g/win-x64/gone.bin"], t["nowhere/gone.bin"]);
+        catalog.Tick(T0);
+        Assert.AreEqual(PublishOutcome.Published, catalog.Publish(catalog.Tick(T0.AddMinutes(2)).Single()));
+        Assert.AreEqual(1, catalog.Find("g@win-x64")!.Store.Current!.Index.Files.Count, "only the real file");
+        Assert.AreEqual(0, catalog.Tick(T0.AddMinutes(10)).Count, "and it is not published again and again");
+    }
+
+    [TestMethod]
     public void Settings_NameAndProgram_ApplyWithoutRehashing()
     {
         using var t = new TestFolder();

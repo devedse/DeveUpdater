@@ -28,7 +28,7 @@ public sealed record BuiltDownloader(string Path, string FileName, string Versio
 /// hash of everything that goes in (server version, system, name, address, public key, icon). A new icon or server
 /// version gives a new key and so a new build; players' downloaders update themselves to it.</para>
 /// </remarks>
-public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer, ILogger<DownloaderBuilder> log)
+public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer, ILogger<DownloaderBuilder> log, IHostApplicationLifetime? lifetime = null)
 {
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<string, Task<BuiltDownloader>> _jobs = new();
@@ -102,18 +102,30 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             return Task.FromResult(done);
         }
 
-        return _jobs.GetOrAdd(folder, key => Task.Run(async () =>
+        // A few builds queued at most: each takes a minute or two of the server's processor, and the address built in
+        // comes from the request when PUBLIC_BASE_URL is not set, so every made-up host name would be another build.
+        if (!_jobs.ContainsKey(folder) && _jobs.Count >= MaxQueued)
+        {
+            throw new InvalidOperationException("The server is busy building other downloaders. Try again in a few minutes.");
+        }
+
+        // The build runs for the server, not for the one request that started it: a visitor who closes the page (or a
+        // proxy that gives up) must not stop it for everyone else waiting.
+        var job = _jobs.GetOrAdd(folder, key => Task.Run(async () =>
         {
             try
             {
-                return await BuildAsync(app, rid, folder, brandingJson, ico, token);
+                return await BuildAsync(app, rid, folder, brandingJson, ico, lifetime?.ApplicationStopping ?? CancellationToken.None);
             }
             finally
             {
                 _jobs.TryRemove(key, out var _);
             }
         }, CancellationToken.None));
+        return job.WaitAsync(token);
     }
+
+    private const int MaxQueued = 6;
 
     /// <summary>Signed facts about a built downloader, for the self-update of downloaders that are already out there.</summary>
     public DownloaderInfo Describe(string app, string rid, BuiltDownloader built) => new()
@@ -155,7 +167,16 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
     private async Task<BuiltDownloader> BuildAsync(GameView app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
     {
         _status[(app.Name, rid)] = "waiting for another build";
-        await _one.WaitAsync(token);
+        try
+        {
+            await _one.WaitAsync(token);
+        }
+        catch (OperationCanceledException)
+        {
+            _status.TryRemove((app.Name, rid), out _);
+            throw;
+        }
+
         try
         {
             _status[(app.Name, rid)] = "building";
@@ -228,7 +249,12 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             log.LogInformation("Built the {Rid} downloader of {App} in {Seconds:0} s", rid, app.Name, clock.Elapsed.TotalSeconds);
             return built;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            _status.TryRemove((app.Name, rid), out _); // the server is stopping
+            throw;
+        }
+        catch (Exception e)
         {
             _status[(app.Name, rid)] = "failed: " + e.Message;
             log.LogError(e, "Building the {Rid} downloader of {App} failed", rid, app.Name);

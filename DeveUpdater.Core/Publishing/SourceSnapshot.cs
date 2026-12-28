@@ -56,7 +56,7 @@ public sealed class SourceSnapshot
             try
             {
                 string path = BuildPaths.Relative(root, file.FullName);
-                if (BuildPaths.IsStateFolder(path) || leaveOut?.Invoke(path) == true)
+                if (BuildPaths.IsStateFolder(path) || leaveOut?.Invoke(path) == true || BuildIndexer.IsDanglingLink(file))
                 {
                     continue;
                 }

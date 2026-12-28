@@ -71,6 +71,10 @@ public sealed class PublishService(AppCatalog catalog, ServerOptions options, De
             {
                 break;
             }
+            catch (Exception e)
+            {
+                log.LogError(e, "Publishing {App} failed", app.Name); // the worker carries on with the next app
+            }
             finally
             {
                 lock (_queued)

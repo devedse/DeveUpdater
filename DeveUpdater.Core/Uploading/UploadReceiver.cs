@@ -324,6 +324,15 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     private UpdatePlan PlanAgainst(AppState? app, PublishedBuild? baseBuild, BuildIndex index, byte[] indexBytes, SharedFiles? builds)
     {
         string interrupted = app == null ? string.Empty : Path.Combine(app.Store.Directory, "uploads", "interrupted");
+        if (app != null && System.IO.Directory.Exists(interrupted))
+        {
+            // Uploads that were given up on: kept a week to resume or to take blocks from, then removed.
+            foreach (var old in new DirectoryInfo(interrupted).EnumerateDirectories().Where(d => DateTime.UtcNow - d.LastWriteTimeUtc > TimeSpan.FromDays(7)))
+            {
+                DeleteQuietly(old.FullName);
+            }
+        }
+
         var extra = app != null && System.IO.Directory.Exists(interrupted)
             ? System.IO.Directory.EnumerateFiles(interrupted, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList()
             : [];
@@ -434,6 +443,7 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
     private void FinishNow(UploadSession session)
     {
         var app = session.App;
+        string? prepared = null;
         try
         {
             // Whole files that one of the game's builds has (moved, or the same as another system's): linked to it
@@ -471,7 +481,7 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
 
             // The new build: the changed files from the upload, the unchanged ones (and the whole files above) linked to
             // the build that has them (hard links: no copy).
-            string prepared = app.Store.NewPreparationFolder();
+            prepared = app.Store.NewPreparationFolder();
             System.IO.Directory.CreateDirectory(prepared);
             string files = Path.Combine(prepared, "files");
             System.IO.Directory.Move(Path.Combine(session.Directory, "files"), files);
@@ -517,8 +527,25 @@ public sealed class UploadReceiver(AppCatalog catalog, BuildSigner signer, int t
                 Published?.Invoke(app);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception e)
         {
+            // What arrived goes back to the upload's folder, so that it is kept (uploads/interrupted) for the next try.
+            try
+            {
+                if (prepared != null && System.IO.Directory.Exists(Path.Combine(prepared, "files")) && !System.IO.Directory.Exists(Path.Combine(session.Directory, "files")))
+                {
+                    System.IO.Directory.Move(Path.Combine(prepared, "files"), Path.Combine(session.Directory, "files"));
+                }
+            }
+            catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            if (prepared != null)
+            {
+                DeleteQuietly(prepared);
+            }
+
             session.Message = "Putting the build together failed: " + e.Message;
             session.State = UploadState.Failed;
             SetAside(session);

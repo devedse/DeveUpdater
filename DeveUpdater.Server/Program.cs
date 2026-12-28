@@ -24,6 +24,7 @@ builder.Services.AddSingleton(new SessionTracker(catalog.AppsDirectory));
 var uploads = new UploadReceiver(catalog, signer);
 builder.Services.AddSingleton(uploads);
 var compressionJudge = new BlockCompression.Judge(options.BlockSize, CompressionLevel.Fastest);
+var compressions = new SemaphoreSlim(Math.Max(2, Environment.ProcessorCount));
 builder.Services.AddSingleton<DownloaderBuilder>();
 builder.Services.AddSingleton<UploaderFiles>();
 builder.Services.AddSingleton<StorageMeter>();
@@ -74,7 +75,16 @@ app.Use(async (context, next) =>
         return;
     }
 
-    if ((admin || path == "/" || path.StartsWithSegments("/api/dashboard")) && options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password))
+    // Without a password the dashboard can be looked at, but nothing can be changed through it.
+    bool dashboard = path == "/" || path.StartsWithSegments("/api/dashboard");
+    if (dashboard && options.AdminPassword == null && !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsync("Changes are switched off on this server: set ADMIN_PASSWORD to allow them.");
+        return;
+    }
+
+    if ((admin || dashboard) && options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password))
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
@@ -142,20 +152,39 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, str
         && range.Ranges.First() is { From: { } from } r && from < file.Size && compressionJudge.IsWorthIt(full))
     {
         long to = Math.Min(r.To ?? file.Size - 1, file.Size - 1);
-        if (to - from < 64L << 20)
-        {
-            var raw = new byte[to - from + 1];
-            using (var handle = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                RandomAccess.Read(handle, raw, from);
-            }
 
-            byte[] packed = BlockCompression.Compress(raw, CompressionLevel.Fastest);
-            if (packed.Length < raw.Length)
+        // At most what a downloader asks for at once (16 MiB), and a few at a time: when all are busy, the range is
+        // simply sent as it is. Anyone can ask, so this must not be a way to fill the server's memory.
+        if (to - from < 16L << 20 && compressions.Wait(0))
+        {
+            try
             {
-                context.Response.Headers["X-DeveUpdater-Compressed"] = BlockCompression.Brotli;
-                context.Response.Headers["X-DeveUpdater-Range"] = $"bytes {from}-{to}/{file.Size}";
-                return Results.Bytes(packed, "application/octet-stream");
+                var raw = new byte[to - from + 1];
+                using (var handle = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    for (int read = 0, n; read < raw.Length; read += n)
+                    {
+                        n = RandomAccess.Read(handle, raw.AsSpan(read), from + read);
+                        if (n == 0)
+                        {
+                            throw new IOException($"{path} is shorter than its build says.");
+                        }
+                    }
+                }
+
+                byte[] packed = BlockCompression.Compress(raw, CompressionLevel.Fastest);
+                if (packed.Length < raw.Length)
+                {
+                    context.Response.Headers["X-DeveUpdater-Compressed"] = BlockCompression.Brotli;
+                    context.Response.Headers["X-DeveUpdater-Range"] = $"bytes {from}-{to}/{file.Size}";
+                    context.Response.Headers.CacheControl = "private, max-age=31536000"; // depends on the Range header: no shared caches
+                    context.Response.Headers.Vary = "Range";
+                    return Results.Bytes(packed, "application/octet-stream");
+                }
+            }
+            finally
+            {
+                compressions.Release();
             }
         }
     }
@@ -163,7 +192,7 @@ api.MapGet("/apps/{name}/builds/{fingerprint}/files/{**path}", (string name, str
     return Results.File(full, "application/octet-stream", enableRangeProcessing: true);
 });
 
-api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport report, HttpContext context, SessionTracker sessions) =>
+api.MapPost("/apps/{name}/sessions/{id}", async (string name, string id, HttpContext context, SessionTracker sessions) =>
 {
     if (catalog.FindGame(name) == null)
     {
@@ -173,6 +202,35 @@ api.MapPost("/apps/{name}/sessions/{id}", (string name, string id, SessionReport
     if (id.Length is 0 or > 64 || !id.All(char.IsAsciiLetterOrDigit))
     {
         return Results.BadRequest("The session id must be 1–64 letters and digits.");
+    }
+
+    // A report is a few hundred bytes and comes from anyone: read at most 64 KB of it.
+    const int Max = 64 << 10;
+    var body = new byte[Max + 1];
+    int length = 0;
+    for (int n; length < body.Length && (n = await context.Request.Body.ReadAsync(body.AsMemory(length), context.RequestAborted)) > 0;)
+    {
+        length += n;
+    }
+
+    if (length > Max)
+    {
+        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    SessionReport? report;
+    try
+    {
+        report = JsonSerializer.Deserialize(body.AsSpan(0, length), DeveUpdaterJson.Default.SessionReport);
+    }
+    catch (JsonException)
+    {
+        report = null;
+    }
+
+    if (report == null)
+    {
+        return Results.BadRequest("Not a session report.");
     }
 
     sessions.Report(name, id, report, ClientAddresses.Of(context));
@@ -624,10 +682,22 @@ namespace DeveUpdater.Server
             foreach (var e in entries)
             {
                 var r = e.Report;
-                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{r.State},{r.FromFingerprint},{r.ToFingerprint},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{r.ClientVersion},{e.Addresses?.Player},{e.Addresses?.Direct},\"{e.Addresses?.ForwardedFor}\",\"{r.Message?.Replace("\"", "\"\"", StringComparison.Ordinal)}\",{r.Platform}\n");
+                csv.Append(System.Globalization.CultureInfo.InvariantCulture, $"{e.Started:O},{e.LastSeen:O},{Cell(r.State)},{Cell(r.FromFingerprint)},{Cell(r.ToFingerprint)},{r.BuildBytes},{r.BytesToDownload},{r.BytesDownloaded},{r.BlocksTotal},{r.BlocksLocal},{r.BlocksToDownload},{r.FilesChanged},{r.DurationMs / 1000.0:0.0},{Cell(r.ClientVersion)},{Cell(e.Addresses?.Player)},{Cell(e.Addresses?.Direct)},{Cell(e.Addresses?.ForwardedFor)},{Cell(r.Message)},{Cell(r.Platform)}\n");
             }
 
             return csv.ToString();
+        }
+
+        /// <summary>A text cell: quoted, and never something a spreadsheet would run as a formula (the texts come from downloaders).</summary>
+        private static string Cell(string? text)
+        {
+            text ??= string.Empty;
+            if (text.Length > 0 && text[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+            {
+                text = "'" + text;
+            }
+
+            return "\"" + text.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
         }
 
         /// <summary>
@@ -810,7 +880,7 @@ namespace DeveUpdater.Server
                         {
                             await downloaders.GetAsync(a, rid, url, stoppingToken);
                         }
-                        catch (Exception e) when (e is InvalidOperationException or IOException)
+                        catch (Exception e) when (e is not OperationCanceledException)
                         {
                             log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, a.Name, e.Message);
                         }

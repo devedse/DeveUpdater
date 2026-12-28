@@ -117,7 +117,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const bytes = (b) => b < 1e3 ? `${b} bytes` : b < 1e6 ? `${(b / 1e3).toFixed(1)} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e9).toFixed(2)} GB`;
 const ago = (t) => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleString(); };
 const dur = (ms) => { const s = ms / 1000; return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; };
-const short = (f) => f ? f.slice(0, 8) : '—';
+const short = (f) => f ? esc(String(f).slice(0, 8)) : '—';
 const percent = (part, whole) => whole > 0 ? Math.round(100 * part / whole) : 0;
 const stateText = { Idle: 'Live', Receiving: 'Receiving files', Publishing: 'Publishing', Failed: 'Publishing failed', Uploading: 'Upload in progress' };
 const systemLabel = (p) => ({ 'win-x64': 'Windows x64', 'win-arm64': 'Windows ARM64', 'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'osx-arm64': 'macOS ARM64', 'osx-x64': 'macOS x64' }[p] ?? p);

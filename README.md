@@ -39,9 +39,10 @@ docker compose up -d
 
 ## Use it
 
-1. Create a folder per game: `data/incoming/mygame/`.
-2. Copy the complete build into it (for Unreal: the contents of the packaged `Windows` folder). Any copy works:
-   Explorer, `robocopy /MIR`, `rsync`.
+1. Create a folder per game: `data/incoming/mygame/`. The server adds a folder per system in it: `win-x64`,
+   `win-arm64`, `linux-x64` and `linux-arm64`.
+2. Copy the complete build into the folder of its system, e.g. `data/incoming/mygame/win-x64/` (for Unreal: the
+   contents of the packaged `Windows` folder). Any copy works: Explorer, `robocopy /MIR`, `rsync`.
 3. A minute after the copy has finished, the build is live. See it at `http://server:8080/`.
 4. Send players to `http://server:8080/get/mygame` to download the downloader. A downloader that is still being built
    shows its progress there, and its download starts by itself when it is ready.
@@ -51,6 +52,12 @@ they open the downloader.
 
 To remove a game, delete `data/apps/mygame/` (and `data/incoming/mygame/`, if it is there); it disappears from the
 dashboard within seconds. Deleting only the incoming folder keeps the game: the server has its own copy of the build.
+To remove one system's build, delete `data/apps/mygame/<system>/` and empty `data/incoming/mygame/<system>/`.
+
+Coming from a version before 1.0.19, which had a "default" build without a system? The server moves the data over by
+itself when it starts: the default build becomes the build of the system its program is for (usually `win-x64`),
+`incoming/mygame/` moves to `incoming/mygame/win-x64/`, and `incoming/mygame@linux-x64/` to
+`incoming/mygame/linux-x64/`. The builds keep their ids, so players stay up to date.
 
 ## Upload a build (instead of copying)
 
@@ -71,7 +78,9 @@ deveupdater upload --server https://updates.example.com --app mygame --dir path/
 ```
 
 Without `--dir` it uploads the current folder. `deveupdater` itself and any `.deveupdater` folder are left out, so it
-can live in the build folder.
+can live in the build folder. It sees from the game's program which system the build is for (`Game.exe` for Windows
+x64 or ARM64, `Game.x86_64` for Linux, …); `--platform win-arm64` overrides that. Without a password on the command
+line it asks for it (or set `DEVEUPDATER_PASSWORD`).
 
 - **Only what the server doesn't have is sent.** The server looks for every block of your build in the build it
   already has, even in files that moved or got content inserted. Files that compress well (the `.exe`, DLLs) are sent
@@ -86,26 +95,23 @@ request bodies of 16 MB (nginx: `client_max_body_size`).
 
 ## A build per system
 
-A game can have its own build for Windows, Windows on ARM, Linux and Linux on ARM, next to its default build:
+Every build is the build of one system: Windows x64, Windows ARM64, Linux x64 or Linux ARM64 (`win-x64`, `win-arm64`,
+`linux-x64`, `linux-arm64`). Upload each one (deveupdater sees which it is), or copy it into
+`incoming/mygame/<system>/`.
 
-```bash
-deveupdater upload --server … --app mygame --platform win-arm64 --dir path/to/arm-build
-```
-
-- Systems: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`. Copying works too: `incoming/mygame@win-arm64/`.
-- Every PC gets the build for its system. Without one of its own, Windows on ARM gets the `win-x64` build (it runs
-  there); every other system gets the default build (uploaded without `--platform`, or copied into `incoming/mygame/`).
-  A PC never gets a build for a processor it cannot run.
+- Every PC gets the build for its system. Windows ARM64 PCs also run the `win-x64` build, so they get that one while
+  there is no ARM build. Without a build for its system, the downloader says so and offers one that can run with some
+  help: on Linux the Windows build (started with Proton or Wine), on Linux ARM64 the Linux x64 one (FEX, Box64). It
+  remembers the answer, and switches to the PC's own build by itself once there is one.
 - What the builds share (usually most of a game's data) is sent and stored once. An upload doesn't send a file that
   any of the game's builds already has, and on the server, files that are the same in several builds are hard links
   to one copy. That stays true after updates: when x64 and ARM get the same new data, the second upload sends none of
   it. Builds copied into `incoming/` are linked the same way when they are published.
-- The dashboard shows each game's disk use: **on disk** (shared files counted once), **saved** (what storing them once
-  saves), and per build how much it shares with the others.
-- A game with an ARM build gets an ARM downloader on its download page. The dashboard shows all builds in one card.
-  An x64 downloader on an ARM PC already installs the ARM build; it also asks the player once whether to switch to the
-  ARM downloader (faster), and remembers the answer.
-- An ARM build uploaded without `--platform` is refused, so that it cannot replace the default build by mistake.
+- The dashboard shows every build of a game in one card, with a total row: what the builds take **on disk** (shared
+  files counted once) and what storing them once **saves**.
+- A game with an ARM build gets an ARM downloader on its download page. An x64 downloader on an ARM PC already
+  installs the ARM build; it also asks the player once whether to switch to the ARM downloader (faster), and remembers
+  the answer.
 - Another program or arguments for one system: `"platforms": { "linux-x64": { "launch": "Game.x86_64" } }` in
   `settings.json`.
 
@@ -155,7 +161,7 @@ Environment variables (all optional):
 |---|---|---|
 | `PUBLIC_BASE_URL` | the request's address | Address players use. With it set, downloaders are built right after each publish. |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
-| `SETTLE_SECONDS` | `60` | How long `incoming/<game>` must be unchanged before it is published. |
+| `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
 | `DOWNLOADER_RIDS` | `win-x64,linux-x64` | Systems to build downloaders for; `win-arm64` and `linux-arm64` work too. |
 

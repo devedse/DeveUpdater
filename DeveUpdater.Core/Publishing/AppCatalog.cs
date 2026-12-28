@@ -334,6 +334,9 @@ public sealed partial class AppCatalog
         return Find(name)!;
     }
 
+    /// <summary>"incoming/game/win-x64", for messages.</summary>
+    private static string RelativeIncoming(AppState app) => $"incoming/{app.Game}/{app.Platform}";
+
     /// <summary>apps/{app}/{system}.</summary>
     private string StoreDirectory(string key)
     {
@@ -345,7 +348,17 @@ public sealed partial class AppCatalog
     public PublishOutcome Publish(AppState app, CancellationToken token = default)
     {
         var snapshot = app.Seen ?? SourceSnapshot.Take(app.IncomingDirectory, app.Store.Ignore.IsIgnored);
-        app.Activity = AppActivity.Publishing;
+        lock (app)
+        {
+            // Queued before an upload of the same build started (UploadReceiver.Start takes the same lock).
+            if (app.Upload != null || app.Activity is AppActivity.Uploading or AppActivity.Publishing)
+            {
+                return PublishOutcome.Busy;
+            }
+
+            app.Activity = AppActivity.Publishing;
+        }
+
         app.ActivityText = $"Preparing the new build: copying and hashing {snapshot.Entries.Count:N0} files ({Format.Bytes(snapshot.TotalSize)}). Players get the current build meanwhile.";
         app.ResetPublishProgress(snapshot.TotalSize);
         try
@@ -367,10 +380,10 @@ public sealed partial class AppCatalog
 
             return outcome;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
             app.Activity = AppActivity.Failed;
-            app.ActivityText = $"Publishing failed: {e.Message} It is tried again when the files in incoming/{app.Name} change.";
+            app.ActivityText = $"Publishing failed: {e.Message} It is tried again when the files in {RelativeIncoming(app)} change.";
             app.FailedHash = snapshot.Hash;
             return PublishOutcome.SourceChanged;
         }
