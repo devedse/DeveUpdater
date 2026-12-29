@@ -1,0 +1,159 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="using:DeveUpdater.Client.Dampf"
+             xmlns:c="using:DeveUpdater.Client.Dampf.Controls"
+             xmlns:v="using:DeveUpdater.Client.Dampf.Views"
+             x:Class="DeveUpdater.Client.Dampf.Views.DampfView"
+             x:DataType="d:DampfViewModel"
+             FontFamily="avares://DeveUpdater.Client/Dampf/Fonts#Figtree"
+             Foreground="{DynamicResource DampfSteam}"
+             Background="{DynamicResource DampfNight}">
+  <UserControl.Styles>
+    <StyleInclude Source="avares://DeveUpdater.Client/Dampf/Views/DampfStyles.axaml" />
+  </UserControl.Styles>
+  <UserControl.DataTemplates>
+    <DataTemplate DataType="d:GameViewModel"><v:GameView /></DataTemplate>
+  </UserControl.DataTemplates>
+  <Grid>
+    <!-- The games and the settings. -->
+    <Grid x:Name="Deck" RowDefinitions="58,14,*,14,64" IsVisible="{Binding !IsSignIn}">
+      <!-- The header: Dampf, the pages, and news about Dampf itself. -->
+      <Border Background="#0f1318">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="16,0,18,0">
+          <StackPanel x:Name="LogoArea" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Width="232" Background="Transparent" Cursor="Hand"
+                      ToolTip.Tip="Toot!">
+            <c:Locomotive x:Name="Logo" ShowTender="False" Width="62" Height="38" PuffSize="0.35" />
+            <TextBlock Classes="title" Text="Dampf" FontSize="27" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <Button Classes="nav" Classes.on="{Binding IsLibrary}" Content="Library" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Library}"
+                    ToolTip.Tip="Your games." />
+            <Button Classes="nav" Classes.on="{Binding IsSettings}" Content="Settings" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Settings}"
+                    ToolTip.Tip="Updates, the tray, starting with the system, sound and smoke, and where games go." />
+          </StackPanel>
+          <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+            <Border IsVisible="{Binding HasDampfUpdate}" Background="#2a2315" BorderBrush="{DynamicResource DampfBrass}" BorderThickness="1" CornerRadius="8" Padding="12,0,4,0" Height="38">
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock Text="{Binding DampfUpdateText}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                <ProgressBar Width="80" Value="{Binding DampfUpdateProgress}" IsVisible="{Binding UpdatingDampf}" VerticalAlignment="Center"
+                             ToolTip.Tip="Downloading the new Dampf." />
+                <Button Classes="brass" Height="30" Padding="14,0" Content="Update Dampf" Command="{Binding UpdateDampfCommand}" VerticalAlignment="Center"
+                        IsVisible="{Binding !UpdatingDampf}"
+                        ToolTip.Tip="Downloads the new Dampf and starts it. Your games are not touched." />
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="fog" Text="{Binding ServerText}" VerticalAlignment="Center" FontSize="13" />
+          </StackPanel>
+        </Grid>
+      </Border>
+      <c:SteamPipe x:Name="TopPipe" Grid.Row="1" Orientation="Horizontal" Vents="0.16 0.43 0.71 0.93" VentSide="Down" ValveAt="0.27" />
+
+      <Grid Grid.Row="2" ColumnDefinitions="264,14,*">
+        <!-- The games. -->
+        <DockPanel Background="{DynamicResource DampfPanel}">
+          <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,16" Spacing="4">
+            <TextBlock Text="{Binding Library}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Library}" />
+            <TextBlock Classes="fog" Text="{Binding FreeSpaceText}" FontSize="12.5" />
+          </StackPanel>
+          <TextBlock DockPanel.Dock="Top" Classes="fog" Text="Your games" FontWeight="SemiBold" FontSize="13" Margin="18,16,18,8" />
+          <TextBlock DockPanel.Dock="Top" Classes="problem" Text="{Binding ListProblem}" FontSize="12" Margin="18,0,18,8"
+                     IsVisible="{Binding ListProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+          <ListBox Classes="games" ItemsSource="{Binding Games}" SelectedItem="{Binding Selected}">
+            <ListBox.ItemTemplate>
+              <DataTemplate DataType="d:GameViewModel">
+                <Grid ColumnDefinitions="44,*" ColumnSpacing="12">
+                  <Border Width="44" Height="44" CornerRadius="11" ClipToBounds="True" Background="#222a35">
+                    <Image Source="{Binding Icon}" Stretch="UniformToFill" />
+                  </Border>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                               Classes.ready="{Binding Mood, Converter={x:Static d:MoodIs.Ready}}"
+                               Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
+                               Classes.busy="{Binding Mood, Converter={x:Static d:MoodIs.Busy}}"
+                               Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}" />
+                      <TextBlock Text="{Binding Status}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                                 Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
+                                 Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}" />
+                    </StackPanel>
+                    <c:PipeBar Height="7" Lively="False" Value="{Binding Main.Progress}" IsVisible="{Binding IsWorking}" Margin="0,4,0,0"
+                               ToolTip.Tip="How far its update is." />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+            <ListBox.Styles>
+              <Style Selector="Ellipse">
+                <Setter Property="Fill" Value="{DynamicResource DampfDim}" />
+              </Style>
+              <Style Selector="Ellipse.ready"><Setter Property="Fill" Value="{DynamicResource DampfMint}" /></Style>
+              <Style Selector="Ellipse.news">
+                <Setter Property="Fill" Value="{DynamicResource DampfBrass}" />
+                <Style.Animations>
+                  <Animation Duration="0:0:2" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                    <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.45" /></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                  </Animation>
+                </Style.Animations>
+              </Style>
+              <Style Selector="Ellipse.busy">
+                <Setter Property="Fill" Value="#8fd0ea" />
+                <Style.Animations>
+                  <Animation Duration="0:0:1.1" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                    <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.25" /></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1" /></KeyFrame>
+                  </Animation>
+                </Style.Animations>
+              </Style>
+              <Style Selector="Ellipse.trouble"><Setter Property="Fill" Value="{DynamicResource DampfRed}" /></Style>
+              <Style Selector="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
+              </Style>
+              <Style Selector="StackPanel > StackPanel > TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource DampfFog}" />
+              </Style>
+              <Style Selector="StackPanel > StackPanel > TextBlock.news"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
+              <Style Selector="StackPanel > StackPanel > TextBlock.trouble"><Setter Property="Foreground" Value="#ff8a7a" /></Style>
+            </ListBox.Styles>
+          </ListBox>
+        </DockPanel>
+        <c:SteamPipe x:Name="SidePipe" Grid.Column="1" Orientation="Vertical" Vents="0.3 0.78" VentSide="Right" ValveAt="0.55" />
+
+        <!-- The selected game, or the settings. -->
+        <Panel Grid.Column="2" ClipToBounds="True">
+          <ContentControl Content="{Binding Selected}" IsVisible="{Binding IsLibrary}" />
+          <StackPanel IsVisible="{Binding NoGames}" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+            <TextBlock Classes="title" Text="No games yet" FontSize="36" HorizontalAlignment="Center" />
+            <TextBlock Classes="fog" Text="As soon as there is a game on the server, it shows up here." HorizontalAlignment="Center" />
+          </StackPanel>
+          <v:SettingsView IsVisible="{Binding IsSettings}" />
+        </Panel>
+      </Grid>
+
+      <c:SteamPipe x:Name="BottomPipe" Grid.Row="3" Orientation="Horizontal" Vents="0.08 0.58" VentSide="Up" ValveAt="0.86" />
+
+      <!-- The status bar: the little train pulls the current update along. -->
+      <Border Grid.Row="4" Background="#0f1318">
+        <Grid ColumnDefinitions="*,Auto" Margin="16,0,20,0">
+          <c:ProgressTrain x:Name="StripTrain" Height="40" VerticalAlignment="Bottom" Margin="0,0,24,6"
+                           Value="{Binding Busy.Main.Progress, FallbackValue=0}" Running="{Binding HasBusy}" Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="300" Spacing="2">
+            <TextBlock IsVisible="{Binding HasBusy}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding Busy.StripText}" />
+            <TextBlock Classes="fog" Text="{Binding Busy.SpeedText}" IsVisible="{Binding HasBusy}" FontSize="12.5" />
+            <TextBlock Classes="fog" Text="{Binding LineText}" IsVisible="{Binding LineText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="12.5" />
+            <TextBlock Classes="fog" Text="{Binding IdleText}" IsVisible="{Binding !HasBusy}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- The station, before the first sign-in. -->
+    <v:StationView IsVisible="{Binding IsSignIn}" />
+
+    <!-- Steam and smoke, over everything. -->
+    <c:SmokeLayer x:Name="Smoke" />
+  </Grid>
+</UserControl>

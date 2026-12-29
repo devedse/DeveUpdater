@@ -1,0 +1,299 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using Avalonia.Media.Imaging;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DeveUpdater.Client.ViewModels;
+using DeveUpdater.Core;
+
+namespace DeveUpdater.Client.Dampf;
+
+/// <summary>How a game's line in the list looks.</summary>
+public enum GameMood
+{
+    Quiet,
+    Ready,
+    News,
+    Busy,
+    Trouble,
+}
+
+/// <summary>
+/// One game in Dampf: the game's own downloader logic (<see cref="MainViewModel"/>, the same as its single downloader:
+/// check, install, update, repair, play, the Windows build on Linux), plus Dampf's queue (one game updates at a time),
+/// its line in the list, and its pictures.
+/// </summary>
+public sealed partial class GameViewModel : ObservableObject, IViewServices
+{
+    private readonly DampfViewModel _owner;
+    private CancellationTokenSource? _waiting;
+    private ScreenState _lastState;
+
+    public GameViewModel(DampfViewModel owner, ClientContext context, AppInfo? info, Func<ClientContext, MainViewModel> newMain)
+    {
+        _owner = owner;
+        Context = context;
+        Info = info;
+        Main = newMain(context);
+        Main.View = this;
+        _lastState = Main.State;
+        Main.PropertyChanged += OnMainChanged;
+    }
+
+    public ClientContext Context { get; }
+
+    /// <summary>The game's downloader logic.</summary>
+    public MainViewModel Main { get; }
+
+    public string Name => Context.App;
+
+    public string DisplayName => Info?.DisplayName ?? Context.DisplayName;
+
+    /// <summary>What the server's list says about the game's build for this PC.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayName), nameof(Facts), nameof(SizeText), nameof(Status), nameof(SystemText), nameof(ServerText))]
+    private AppInfo? _info;
+
+    [ObservableProperty]
+    private Bitmap? _icon;
+
+    [ObservableProperty]
+    private Bitmap? _haze;
+
+    /// <summary>Waiting for another game's update to finish first.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(IsBusy))]
+    private bool _isWaiting;
+
+    /// <summary>Whether it is working or waiting its turn (the big button then stops it).</summary>
+    public bool IsBusy => IsWaiting || Main.State == ScreenState.Working;
+
+    public bool IsWorking => Main.State == ScreenState.Working;
+
+    /// <summary>The line under the game's name in the list.</summary>
+    public string Status => IsWaiting ? "Waiting in line"
+        : Main.State switch
+        {
+            ScreenState.Checking => "Asking the server…",
+            ScreenState.NotInstalled => Info is { TotalSize: > 0 } i ? $"Not installed, {Format.Bytes(i.TotalSize)}" : "Not installed",
+            ScreenState.UpdateAvailable => "Update ready",
+            ScreenState.NeedsRepair => "Needs a repair",
+            ScreenState.UpToDate => Main.Error != null ? "Playable, server not reachable" : "Ready to play",
+            ScreenState.Working => $"Updating, {Main.Progress:0}%",
+            ScreenState.NoBuild => "No build yet",
+            ScreenState.WaitingForBuild => "New build coming",
+            ScreenState.OtherBuildOffered => "Windows build only",
+            _ => "Something went wrong",
+        };
+
+    /// <summary>"Lowbeam: Updating, 61%", for the status bar.</summary>
+    public string StripText => $"{DisplayName}: {Status}";
+
+    public GameMood Mood => IsWaiting ? GameMood.News
+        : Main.State switch
+        {
+            ScreenState.UpToDate => GameMood.Ready,
+            ScreenState.UpdateAvailable or ScreenState.NeedsRepair or ScreenState.WaitingForBuild => GameMood.News,
+            ScreenState.Working or ScreenState.Checking => GameMood.Busy,
+            ScreenState.Failed => GameMood.Trouble,
+            _ => GameMood.Quiet,
+        };
+
+    /// <summary>The big button: Install, Update, Repair, Play, Stop, Try again…</summary>
+    public string ButtonText => IsWaiting ? "Leave the line"
+        : Main.State switch
+        {
+            ScreenState.Working => "Stop",
+            ScreenState.Failed or ScreenState.NoBuild => "Try again",
+            _ => Main.ButtonText,
+        };
+
+    public string ButtonTip => IsWaiting ? "Another game is updating first; this one starts right after it. Click to take it out of the line." : Main.ButtonTip;
+
+    public bool CanPress => Main.State != ScreenState.Checking && !(Main.State == ScreenState.WaitingForBuild && !Main.Installed);
+
+    /// <summary>The system of the build ("Windows x64"), or the systems there are builds for when there is none for this PC ("Only for Windows x64").</summary>
+    public string? SystemText => Info switch
+    {
+        { Fingerprint: null, Systems.Count: > 0 } i => "Only for " + string.Join(", ", i.Systems.Select(Platforms.Label)),
+        { Fingerprint: not null, Platform: { } p } => Platforms.Label(p),
+        _ => null,
+    };
+
+    /// <summary>What the server has: the build ("Build of 26 Dec 2026 03:50 · 11.3 GB · 71 files"), or for which systems.</summary>
+    public string ServerText => Main.BuildText
+        ?? (Info?.Systems is { Count: > 0 } systems ? "Builds for " + string.Join(", ", systems.Select(Platforms.Label)) + ", not for this PC's system." : "Nothing yet.");
+
+    public string? SizeText => Info is { TotalSize: > 0 } i ? Format.Bytes(i.TotalSize) : null;
+
+    /// <summary>When the build was published ("Updated today at 01:28").</summary>
+    public string? Facts => Info?.PublishedAt is { } at ? "Published " + When(at.ToLocalTime()) : null;
+
+    public bool ShowGauges => Main.State == ScreenState.Working;
+
+    /// <summary>The download gauge's needle (0–1), on a scale that grows with the speed (10, 25, 50, 100, 250… MB/s).</summary>
+    public double SpeedNeedle => Main.Speed / Scale(Main.Speed);
+
+    public string SpeedText => Main.Speed > 0 ? $"{Format.Bytes((long)Main.Speed)}/s" : "–";
+
+    public double BuildNeedle => Main.BuildSpeed / Scale(Main.BuildSpeed);
+
+    public string BuildSpeedText => Main.BuildSpeed > 0 ? $"{Format.Bytes((long)Main.BuildSpeed)}/s" : "–";
+
+    private static double Scale(double speed)
+    {
+        foreach (double mb in (double[])[10, 25, 50, 100, 250, 500, 1000, 2500, 5000])
+        {
+            if (speed <= mb * 1024 * 1024 * 0.9)
+            {
+                return mb * 1024 * 1024;
+            }
+        }
+
+        return 10_000.0 * 1024 * 1024;
+    }
+
+    private static string When(DateTimeOffset at)
+    {
+        var today = DateTimeOffset.Now.Date;
+        return at.Date == today ? $"today at {at:HH:mm}"
+            : at.Date == today.AddDays(-1) ? $"yesterday at {at:HH:mm}"
+            : at.Year == today.Year ? $"{at:d MMMM} at {at:HH:mm}" : $"{at:d MMMM yyyy}";
+    }
+
+    /// <summary>Asks the server about this game (quietly when it was asked before).</summary>
+    public Task<bool> CheckAsync(bool quiet = false) => Main.CheckAsync(quiet: quiet);
+
+    /// <summary>The big button.</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task PressAsync()
+    {
+        if (IsWaiting)
+        {
+            _waiting?.Cancel();
+            return;
+        }
+
+        switch (Main.State)
+        {
+            case ScreenState.NotInstalled or ScreenState.UpdateAvailable or ScreenState.NeedsRepair:
+                await UpdateAsync(checkAll: false);
+                break;
+            case ScreenState.Failed or ScreenState.NoBuild:
+                await Main.CheckAsync();
+                break;
+            case ScreenState.Checking:
+                break;
+            default:
+                // Play, stop, wait for a build, take the Windows build: as in the game's own downloader.
+                await Main.MainActionCommand.ExecuteAsync(null);
+                break;
+        }
+    }
+
+    /// <summary>Reads every file and repairs what is damaged (in the line like an update).</summary>
+    [RelayCommand]
+    private Task CheckAllFilesAsync() => UpdateAsync(checkAll: true);
+
+    [RelayCommand]
+    private Task ChangeFolderAsync() => Main.ChangeFolderCommand.ExecuteAsync(null);
+
+    [RelayCommand]
+    private void OpenFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(Main.InstallDirectory);
+            Process.Start(new ProcessStartInfo(Main.InstallDirectory) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            Main.Error = "The folder could not be opened: " + e.Message;
+        }
+    }
+
+    /// <summary>Waits for its turn (one game updates at a time), then updates.</summary>
+    public async Task UpdateAsync(bool checkAll)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        using var waiting = _waiting = new CancellationTokenSource();
+        IsWaiting = true;
+        bool got = false;
+        try
+        {
+            await _owner.Line.WaitAsync(waiting.Token);
+            got = true;
+            IsWaiting = false;
+            _owner.Started(this);
+            await Main.UpdateAsync(checkAll);
+        }
+        catch (OperationCanceledException) when (waiting.IsCancellationRequested)
+        {
+            // Taken out of the line.
+        }
+        finally
+        {
+            IsWaiting = false;
+            _waiting = null;
+            if (got)
+            {
+                _owner.Line.Release();
+            }
+        }
+    }
+
+    private void OnMainChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(MainViewModel.State):
+                var before = _lastState;
+                _lastState = Main.State;
+                OnPropertyChanged(nameof(Status));
+                OnPropertyChanged(nameof(StripText));
+                OnPropertyChanged(nameof(Mood));
+                OnPropertyChanged(nameof(ButtonText));
+                OnPropertyChanged(nameof(ButtonTip));
+                OnPropertyChanged(nameof(CanPress));
+                OnPropertyChanged(nameof(IsBusy));
+                OnPropertyChanged(nameof(IsWorking));
+                OnPropertyChanged(nameof(ShowGauges));
+                _owner.StateChanged(this, before, Main.State);
+                break;
+            case nameof(MainViewModel.Progress):
+                OnPropertyChanged(nameof(Status));
+                OnPropertyChanged(nameof(StripText));
+                break;
+            case nameof(MainViewModel.Error):
+                OnPropertyChanged(nameof(Status));
+                break;
+            case nameof(MainViewModel.Installed):
+                OnPropertyChanged(nameof(CanPress));
+                break;
+            case nameof(MainViewModel.BuildText):
+                OnPropertyChanged(nameof(ServerText));
+                break;
+            case nameof(MainViewModel.ButtonText):
+                OnPropertyChanged(nameof(ButtonText));
+                OnPropertyChanged(nameof(ButtonTip));
+                break;
+            case nameof(MainViewModel.Speed):
+                OnPropertyChanged(nameof(SpeedNeedle));
+                OnPropertyChanged(nameof(SpeedText));
+                break;
+            case nameof(MainViewModel.BuildSpeed):
+                OnPropertyChanged(nameof(BuildNeedle));
+                OnPropertyChanged(nameof(BuildSpeedText));
+                break;
+        }
+    }
+
+    Task<string?> IViewServices.PickFolderAsync(string title, string start) => _owner.View?.PickFolderAsync(title, start) ?? Task.FromResult<string?>(null);
+
+    /// <summary>The game's downloader closes itself after starting the game; Dampf toots and steps aside instead.</summary>
+    void IViewServices.Close() => _owner.GameStarted(this);
+}

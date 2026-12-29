@@ -15,6 +15,7 @@
     <EmbeddedResource Include="..\Assets\dampf.png" LogicalName="Dampf.icon.png" />
     <EmbeddedResource Include="..\Assets\locomotive.svg" LogicalName="Dampf.locomotive.svg" />
     <EmbeddedResource Include="Dashboard\dampf.html" LogicalName="Dashboard.dampf.html" />
+    <EmbeddedResource Include="..\DeveUpdater.Client\Dampf\Fonts\AlfaSlabOne-Regular.ttf" LogicalName="Dampf.slab.ttf" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DeveUpdater.Server.Tests" />

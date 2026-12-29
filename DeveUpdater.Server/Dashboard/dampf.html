@@ -9,8 +9,10 @@
   :root {
     --night: #161c26; --deep: #0d1219; --steam: #eaf0f6; --fog: #93a0b2; --dim: #66748a;
     --brass: #d9a84e; --brass-hi: #f6d58b; --brass-lo: #8f6420; --red: #c0392b; --line: #2c384a;
-    --slab: Rockwell, "Rockwell Nova", "Roboto Slab", "Bitter", "Zilla Slab", "DejaVu Serif", Georgia, serif;
+    --slab: "Alfa Slab One", Rockwell, "Rockwell Nova", "Roboto Slab", "Bitter", "Zilla Slab", "DejaVu Serif", Georgia, serif;
   }
+  /* The app's nameplate font, from this server (one weight, used for every weight so the browser does not fake bold). */
+  @font-face { font-family: "Alfa Slab One"; src: url("dampf/slab.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
   body {

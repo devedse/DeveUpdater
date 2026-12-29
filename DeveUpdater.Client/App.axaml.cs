@@ -23,6 +23,27 @@ public sealed class App : Application
                 fluent.PreferSystemTheme = true;
             }
 
+            // Dampf: the same program, built for every game at once.
+            if (Program.Context is { IsDampf: true } dampf)
+            {
+                var dampfModel = new Dampf.DampfViewModel(dampf);
+                var dampfWindow = new Dampf.Views.DampfWindow(dampfModel, minimized: dampf.Arguments.Contains(Dampf.StartWithSystem.Switch));
+                Dispatcher.UIThread.UnhandledException += (_, e) =>
+                {
+                    e.Handled = true;
+                    Trace.WriteLine(e.Exception);
+                    dampfModel.ShowError(e.Exception);
+                };
+                TaskScheduler.UnobservedTaskException += (_, e) =>
+                {
+                    Trace.WriteLine(e.Exception);
+                    e.SetObserved();
+                };
+                desktop.MainWindow = dampfWindow;
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             var window = new MainWindow();
             MainViewModel? model = null;
             if (Program.Context is { } context)

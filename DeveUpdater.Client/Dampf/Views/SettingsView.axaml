@@ -1,0 +1,124 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="using:DeveUpdater.Client.Dampf"
+             xmlns:c="using:DeveUpdater.Client.Dampf.Controls"
+             x:Class="DeveUpdater.Client.Dampf.Views.SettingsView"
+             x:DataType="d:DampfViewModel">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="14.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
+    </Style>
+    <Style Selector="TextBlock.explain">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Foreground" Value="{DynamicResource DampfFog}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="0,2,0,0" />
+    </Style>
+    <Style Selector="ToggleSwitch">
+      <Setter Property="OnContent" Value="" />
+      <Setter Property="OffContent" Value="" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Margin" Value="18,0,0,0" />
+    </Style>
+    <Style Selector="c|Plate.section">
+      <Setter Property="Padding" Value="24,20" />
+      <Setter Property="Margin" Value="0,0,0,16" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="48,38,48,36" MaxWidth="760" HorizontalAlignment="Left">
+      <TextBlock Classes="title" Text="Settings" FontSize="44" Margin="0,0,0,22" />
+
+      <c:Plate Classes="section">
+        <StackPanel Spacing="16">
+          <TextBlock Classes="heading" Text="Updates" Margin="0" />
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="Update games by themselves" />
+              <TextBlock Classes="explain" Text="When a game you have gets a new build, Dampf downloads it without asking (one game at a time). Off: the game says &quot;Update&quot; and waits for you." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding UpdateGames}" ToolTip.Tip="Update installed games by themselves when there is a new build. Off by default." />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="Update Dampf itself when it starts" />
+              <TextBlock Classes="explain" Text="Off: Dampf tells you when there is a new version of itself, and you choose when." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding UpdateDampf}" ToolTip.Tip="Update Dampf itself as soon as it starts and there is a new version. Off by default." />
+          </Grid>
+        </StackPanel>
+      </c:Plate>
+
+      <c:Plate Classes="section">
+        <StackPanel Spacing="16">
+          <TextBlock Classes="heading" Text="This computer" Margin="0" />
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="Keep running in the system tray" />
+              <TextBlock Classes="explain" Text="Closing the window keeps Dampf in the tray (next to the clock), where it can update games by itself. Quit it from the tray icon." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Tray}" ToolTip.Tip="Keep Dampf in the system tray when its window is closed. Off by default." />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding CanStartWithSystem}">
+            <StackPanel>
+              <TextBlock Classes="label" Text="{Binding StartWithSystemLabel}" />
+              <TextBlock Classes="explain" Text="Dampf starts when you log in: in the tray when that is on, else minimised." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding StartsWithSystem}" ToolTip.Tip="Start Dampf when you log in. Off by default." />
+          </Grid>
+          <TextBlock Classes="problem" Text="{Binding SettingsProblem}" IsVisible="{Binding SettingsProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+        </StackPanel>
+      </c:Plate>
+
+      <c:Plate Classes="section">
+        <StackPanel Spacing="16">
+          <TextBlock Classes="heading" Text="Steam and whistles" Margin="0" />
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="Sound effects" />
+              <TextBlock Classes="explain" Text="Toots, chuffs, hisses and the station bell." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Sound}" ToolTip.Tip="Play Dampf's sound effects." />
+          </Grid>
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" IsVisible="{Binding Sound}">
+            <TextBlock Classes="label" Text="Volume" VerticalAlignment="Center" />
+            <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Volume}" ToolTip.Tip="How loud the sound effects are. Let go to hear it." />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Classes="label" Text="Smoke and steam" />
+              <TextBlock Classes="explain" Text="Steam from the pipes and smoke drifting through the window. Turn it off on a slow computer." />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Smoke}" ToolTip.Tip="Show smoke and steam drifting through the window." />
+          </Grid>
+        </StackPanel>
+      </c:Plate>
+
+      <c:Plate Classes="section">
+        <StackPanel Spacing="10">
+          <TextBlock Classes="heading" Text="Where new games go" Margin="0" />
+          <TextBlock Text="{Binding Library}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.9" />
+          <TextBlock Classes="explain" Text="{Binding FreeSpaceText}" />
+          <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+            <Button Classes="iron" Content="Change…" Command="{Binding ChangeLibraryCommand}"
+                    ToolTip.Tip="Choose another folder for new games. Installed games stay where they are." />
+            <Button Classes="iron" Content="Open folder" Command="{Binding OpenLibraryCommand}" ToolTip.Tip="Opens the folder with the games." />
+          </StackPanel>
+        </StackPanel>
+      </c:Plate>
+
+      <c:Plate Classes="section">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel>
+            <TextBlock Classes="label" Text="{Binding ServerText, StringFormat='Signed in to {0}'}" />
+            <TextBlock Classes="explain" Text="{Binding VersionText}" />
+          </StackPanel>
+          <Button Grid.Column="1" Classes="iron" Content="Sign out" Command="{Binding SignOutCommand}" VerticalAlignment="Center"
+                  ToolTip.Tip="Forget the password on this computer. Installed games stay; you need the password again to see the list." />
+        </Grid>
+      </c:Plate>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

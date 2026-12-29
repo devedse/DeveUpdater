@@ -85,6 +85,9 @@ public sealed class DampfTests
         using var games = await host.Client.SendAsync(Get("api/dampf/games", Dampf.TicketFor("anything")));
         Assert.AreEqual(HttpStatusCode.Unauthorized, games.StatusCode);
         StringAssert.Contains(await host.Client.GetStringAsync("dampf"), "DAMPF_PASSWORD", "the page says Dampf is not switched on yet");
+        using var font = await host.Client.GetAsync("dampf/slab.ttf");
+        Assert.AreEqual("font/ttf", font.Content.Headers.ContentType?.MediaType, "the page's nameplate font is served");
+        Assert.IsTrue((await font.Content.ReadAsByteArrayAsync()).Length > 10_000);
         Assert.IsFalse((await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.DampfPasswordSet);
     }
 

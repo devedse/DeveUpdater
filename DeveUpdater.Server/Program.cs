@@ -358,6 +358,13 @@ app.MapGet("/dampf", (HttpContext context, DownloaderBuilder downloaders)
     => context.Request.Path.Value!.EndsWith('/')
         ? Results.Redirect("../dampf")
         : Results.Content(Dashboard.DampfPage(downloaders, options), "text/html; charset=utf-8"));
+// Dampf's nameplate font (Alfa Slab One, SIL Open Font License), for its page.
+var dampfFont = Icons.ReadResource("Dampf.slab.ttf");
+app.MapGet("/dampf/slab.ttf", (HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.Bytes(dampfFont, "font/ttf");
+});
 app.MapGet("/icon/{name}", (string name) =>
 {
     if (name == Dampf.Name)

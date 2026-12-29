@@ -126,6 +126,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool HasBuildBar => BuildDetail != null && IsWorking;
 
+    /// <summary>How fast the current step goes, in bytes per second (the download while downloading); 0 when not known.</summary>
+    [ObservableProperty]
+    private double _speed;
+
+    /// <summary>How fast the new files are built from the player's own files, in bytes per second, while downloading.</summary>
+    [ObservableProperty]
+    private double _buildSpeed;
+
     [ObservableProperty]
     private string? _error;
 
@@ -658,6 +666,7 @@ public sealed partial class MainViewModel : ObservableObject
             var plan = await engine.UpdateAsync(checkAll, progress, cancel.Token);
             Progress = 100;
             IsIndeterminate = false;
+            Speed = BuildSpeed = 0;
             StepText = null;
             Detail = plan.NothingToDo ? "Nothing needed to change." : $"Downloaded {Format.Bytes(plan.DownloadBytes)}; {Format.Bytes(plan.LocalBytes)} came from files you already had.";
             State = ScreenState.UpToDate;
@@ -670,6 +679,7 @@ public sealed partial class MainViewModel : ObservableObject
             Status = "Stopped. What was downloaded so far is kept and used next time.";
             StepText = null;
             Detail = null;
+            Speed = BuildSpeed = 0;
         }
         catch (Exception e)
         {
@@ -712,6 +722,8 @@ public sealed partial class MainViewModel : ObservableObject
         Detail = both && detail != null ? "Downloading: " + detail : detail;
         BuildProgress = p.BuildFraction * 100;
         BuildDetail = both ? "From your files: " + _buildRate.Describe(p.BuildDone, p.BuildTotal) : null;
+        Speed = p.Stage == UpdateStage.Installing ? 0 : _rate.Speed;
+        BuildSpeed = both ? _buildRate.Speed : 0;
     }
 
     /// <summary>
@@ -723,6 +735,9 @@ public sealed partial class MainViewModel : ObservableObject
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private (TimeSpan Time, long Done)? _from;
 
+        /// <summary>The speed worked out by the last <see cref="Describe"/>, in bytes per second (0 before it is known, and once done).</summary>
+        public double Speed { get; private set; }
+
         public string Describe(long done, long total)
         {
             var now = _clock.Elapsed;
@@ -730,13 +745,14 @@ public sealed partial class MainViewModel : ObservableObject
             string text = $"{Format.Bytes(done)} of {Format.Bytes(total)}";
             if (done >= total)
             {
+                Speed = 0;
                 return text + " · done";
             }
 
             double seconds = (now - _from.Value.Time).TotalSeconds;
             if (seconds > 0.5 && done > _from.Value.Done)
             {
-                double speed = (done - _from.Value.Done) / seconds;
+                double speed = Speed = (done - _from.Value.Done) / seconds;
                 text += $" · {Format.Bytes((long)speed)}/s · about {Format.Duration(TimeSpan.FromSeconds((total - done) / speed))} left";
             }
 
@@ -750,11 +766,15 @@ public sealed partial class MainViewModel : ObservableObject
         {
             using var engine = NewEngine(_context.PublicKey ?? []);
             engine.FinishInterruptedInstall(); // an install that was interrupted half-way is finished before the game starts
-            if (engine.Launch() == null)
+            if (engine.Launch() is not { } game)
             {
                 Error = "The server does not say which program starts the game. Ask the server owner to set \"launch\" in the app's settings.json.";
                 return;
             }
+
+            // Dampf stays open while the game runs: it collects the game's process when the game ends (on Linux it
+            // would otherwise linger as a zombie until Dampf closes).
+            _ = game.WaitForExitAsync().ContinueWith(_ => game.Dispose(), TaskScheduler.Default);
 
             View?.Close();
         }
@@ -779,6 +799,7 @@ public sealed partial class MainViewModel : ObservableObject
         StepText = null;
         Detail = null;
         IsIndeterminate = false;
+        Speed = BuildSpeed = 0;
     }
 
     /// <summary>

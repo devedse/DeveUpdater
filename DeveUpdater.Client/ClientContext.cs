@@ -48,9 +48,21 @@ public sealed record ClientContext
     /// <summary>Where this downloader keeps its own settings: %LOCALAPPDATA%\DeveUpdater\{app}\settings.json.</summary>
     public string SettingsPath
     {
-        get => _settingsPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeveUpdater", App, "settings.json");
+        get => _settingsPath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "DeveUpdater", App, "settings.json");
         init => _settingsPath = value;
     }
+
+    /// <summary>
+    /// Whether this program is Dampf (every game of the server in one app) rather than one game's downloader: the
+    /// server builds Dampf under the reserved app name <see cref="Core.Dampf.Name"/>.
+    /// </summary>
+    public bool IsDampf => App == Core.Dampf.Name;
+
+    /// <summary>
+    /// The folder Dampf installs games into (each in a subfolder named after it), for a game managed by Dampf; null
+    /// for a game's own downloader. It is then the default install folder.
+    /// </summary>
+    public string? Library { get; init; }
 
     /// <summary>The folder this downloader program is in (null for a development build started through dotnet).</summary>
     public string? ProgramDirectory { get; init; } = SelfUpdate.Program is { } program ? Path.GetDirectoryName(program) : null;
@@ -68,6 +80,11 @@ public sealed record ClientContext
     {
         get
         {
+            if (Library != null)
+            {
+                return Path.Combine(Library, FolderName);
+            }
+
             if (ProgramDirectory is { } here)
             {
                 string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -76,7 +93,7 @@ public sealed record ClientContext
                 return isShared ? Path.Combine(here, FolderName) : here;
             }
 
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
             return OperatingSystem.IsWindows() ? Path.Combine(local, "Programs", FolderName) : Path.Combine(local, FolderName);
         }
     }

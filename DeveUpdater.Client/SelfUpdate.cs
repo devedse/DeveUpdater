@@ -77,13 +77,30 @@ public static class SelfUpdate
     /// </summary>
     /// <param name="progress">Reports the download once it starts (not while only asking whether there is one).</param>
     public static async Task<bool> TryUpdateAsync(ClientContext context, ServerClient server, IProgress<UpdateProgress>? progress, CancellationToken token)
+        => await FindUpdateAsync(context, server, token).ConfigureAwait(false) is { } update
+           && await InstallUpdateAsync(context, server, update, progress, token).ConfigureAwait(false);
+
+    /// <summary>A newer version of this program on the server: the system it is for, and the server's signed facts about it.</summary>
+    public sealed record Update(string Rid, DownloaderInfo Info);
+
+    /// <summary>
+    /// The newer version of this program the server has, or null (none, not a released program, or the server could
+    /// not say). Changes nothing. Dampf prefers the version made for this PC's processor (an x64 Dampf on Windows on
+    /// ARM takes the ARM one as its update).
+    /// </summary>
+    public static async Task<Update?> FindUpdateAsync(ClientContext context, ServerClient server, CancellationToken token)
     {
         if (!context.Branded || Program is not { } program || context.PublicKey is not { } key)
         {
-            return false;
+            return null;
         }
 
         string own = RuntimeInformation.RuntimeIdentifier, rid = own;
+        if (context.IsDampf && Platforms.Known.Contains(Platforms.Current))
+        {
+            rid = Platforms.Current;
+        }
+
         var info = await server.GetDownloaderInfoAsync(rid, token).ConfigureAwait(false);
 
         // A Windows ARM downloader whose game no longer has an ARM build: the x64 one, which runs here, keeps it current.
@@ -92,15 +109,16 @@ public static class SelfUpdate
             (rid, info) = ("win-x64", x64);
         }
 
-        // Only a rebuild of this very downloader is compared by its file; the x64 one above is only taken when newer.
-        if (info == null || !Verified(context.App, key, rid, info)
-            || !await Task.Run(() => Wanted(info, ClientContext.Version, () => rid == own ? OwnSha256(program) : null), token).ConfigureAwait(false))
-        {
-            return false;
-        }
-
-        return await InstallAsync(server, program, rid, info, context.Arguments, progress, token).ConfigureAwait(false);
+        // Only a rebuild of this very program is compared by its file; another system's is taken when at least as new
+        // (Dampf moving to its native version) or newer (the x64 downloader above).
+        string? Sha() => rid == own ? OwnSha256(program) : context.IsDampf ? "another system's program" : null;
+        return info != null && Verified(context.App, key, rid, info)
+            && await Task.Run(() => Wanted(info, ClientContext.Version, Sha), token).ConfigureAwait(false) ? new Update(rid, info) : null;
     }
+
+    /// <summary>Downloads <paramref name="update"/> and starts it to take this program's place; true when this process should exit now.</summary>
+    public static Task<bool> InstallUpdateAsync(ClientContext context, ServerClient server, Update update, IProgress<UpdateProgress>? progress, CancellationToken token)
+        => Program is { } program ? InstallAsync(server, program, update.Rid, update.Info, context.Arguments, progress, token) : Task.FromResult(false);
 
     /// <summary>
     /// Whether to take the downloader <paramref name="offered"/>: a newer version, or the same version with another file

@@ -22,6 +22,9 @@
     <_ILLinkSuppressions Include="ILLink.Suppressions.xml" />
     <EmbeddedResource Include="$(BrandingIcon)" LogicalName="DeveUpdater.Icon.ico" />
     <EmbeddedResource Include="$(BrandingFile)" LogicalName="DeveUpdater.Branding.json" Condition="'$(BrandingFile)' != ''" />
+    <!-- Dampf (the same program, built under the app name "dampf"): its icon for the tray and window, and its fonts. -->
+    <EmbeddedResource Include="..\Assets\dampf.ico" LogicalName="DeveUpdater.Dampf.ico" />
+    <AvaloniaResource Include="Dampf\Fonts\*.ttf" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />

@@ -1,0 +1,116 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="using:DeveUpdater.Client.Dampf"
+             xmlns:c="using:DeveUpdater.Client.Dampf.Controls"
+             x:Class="DeveUpdater.Client.Dampf.Views.GameView"
+             x:DataType="d:GameViewModel">
+  <Grid>
+    <!-- The game's own colours, as a cloud of steam behind it. -->
+    <Image x:Name="HazeImage" Source="{Binding Haze}" Stretch="UniformToFill" Opacity="0.62" VerticalAlignment="Top" Height="520" Margin="-80,-170,-80,0"
+           RenderOptions.BitmapInterpolationMode="HighQuality" IsHitTestVisible="False" />
+    <Border IsHitTestVisible="False">
+      <Border.Background>
+        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+          <GradientStop Offset="0" Color="#0014181f" />
+          <GradientStop Offset="0.22" Color="#5514181f" />
+          <GradientStop Offset="0.5" Color="#ff14181f" />
+        </LinearGradientBrush>
+      </Border.Background>
+    </Border>
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="48,42,48,36">
+        <!-- The game: icon in a brass frame, its name like a nameplate, and its build. -->
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="30">
+          <Panel>
+            <!-- The shock wave when the game arrives. -->
+            <Border x:Name="Ring" Width="164" Height="164" CornerRadius="44" BorderThickness="6" BorderBrush="#f6d58b" Opacity="0" IsHitTestVisible="False" />
+            <Border x:Name="IconFrame" Width="164" Height="164" CornerRadius="38" BorderThickness="5" ClipToBounds="True" Cursor="Hand"
+                    BorderBrush="{DynamicResource DampfBrassFace}" Background="#222a35" BoxShadow="0 18 44 0 #a0000000">
+              <Image Source="{Binding Icon}" Stretch="UniformToFill" ToolTip.Tip="{Binding DisplayName}" />
+            </Border>
+          </Panel>
+          <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Spacing="10">
+            <TextBlock x:Name="Title" Classes="title" Text="{Binding DisplayName}" FontSize="64" TextTrimming="CharacterEllipsis" Margin="0,0,0,-6" />
+            <WrapPanel x:Name="FactsLine" ItemSpacing="22" LineSpacing="4">
+              <TextBlock Classes="fog" Text="{Binding SystemText}" IsVisible="{Binding SystemText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />
+              <TextBlock Classes="fog" Text="{Binding SizeText}" IsVisible="{Binding SizeText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />
+              <TextBlock Classes="fog" Text="{Binding Facts}" IsVisible="{Binding Facts, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />
+            </WrapPanel>
+          </StackPanel>
+        </Grid>
+
+        <!-- The big brass button, and what is going on. -->
+        <Grid x:Name="Actions" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12" Margin="0,32,0,0">
+          <Button x:Name="Primary" Classes="brass big" Content="{Binding ButtonText}" Command="{Binding PressCommand}" IsEnabled="{Binding CanPress}"
+                  ToolTip.Tip="{Binding ButtonTip}" />
+          <Button Grid.Column="1" Classes="iron" Width="56" Height="56" CornerRadius="11" Content="•••" FontSize="13"
+                  ToolTip.Tip="More: check every file, choose another folder, open the folder.">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                <MenuItem Header="Check all files" Command="{Binding CheckAllFilesCommand}" IsEnabled="{Binding Main.ShowCheckAll}"
+                          ToolTip.Tip="Reads every file of the game and repairs what is damaged, downloading only what is needed." />
+                <MenuItem Header="Choose another folder…" Command="{Binding ChangeFolderCommand}" IsEnabled="{Binding Main.CanChangeFolder}"
+                          ToolTip.Tip="Install somewhere else. A folder that already has the game (from a USB stick, or its own downloader) is used as it is: only what differs is downloaded." />
+                <MenuItem Header="Open the folder" Command="{Binding OpenFolderCommand}"
+                          ToolTip.Tip="Opens the game's folder." />
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
+          <TextBlock Grid.Column="2" Text="{Binding Main.Status}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0,0,0"
+                     Foreground="{DynamicResource DampfSteam}" Opacity="0.85" FontSize="14.5" />
+        </Grid>
+
+        <!-- While it updates: the steps, two bars like gauge glasses, and two pressure gauges. -->
+        <c:Plate Margin="0,26,0,0" Padding="24,22" IsVisible="{Binding Main.IsWorking}">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="26">
+            <StackPanel Spacing="8">
+              <TextBlock Text="{Binding Main.StepText}" FontWeight="Bold" FontSize="15" TextWrapping="Wrap"
+                         IsVisible="{Binding Main.StepText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              <c:PipeBar Value="{Binding Main.Progress}" IsIndeterminate="{Binding Main.IsIndeterminate}" Fill="#8fd0ea" Margin="0,4,0,0"
+                         ToolTip.Tip="How far the current step is. While downloading, this is the download." />
+              <TextBlock Classes="fog" Text="{Binding Main.Detail}" TextWrapping="Wrap"
+                         IsVisible="{Binding Main.Detail, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              <c:PipeBar Value="{Binding Main.BuildProgress}" Fill="#ff9f43" Margin="0,6,0,0" IsVisible="{Binding Main.HasBuildBar}"
+                         ToolTip.Tip="Building the new files from the parts you already have, at the same time as the download." />
+              <TextBlock Classes="fog" Text="{Binding Main.BuildDetail}" TextWrapping="Wrap" IsVisible="{Binding Main.HasBuildBar}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center" IsVisible="{Binding ShowGauges}">
+              <c:PressureGauge Width="116" Height="116" Caption="Download" Value="{Binding SpeedNeedle}" Reading="{Binding SpeedText}" Accent="#8fd0ea"
+                               ToolTip.Tip="How fast it downloads." />
+              <c:PressureGauge Width="116" Height="116" Caption="Build" Value="{Binding BuildNeedle}" Reading="{Binding BuildSpeedText}" Accent="#ff9f43"
+                               IsVisible="{Binding Main.HasBuildBar}"
+                               ToolTip.Tip="How fast the new files are built from the files you already have." />
+            </StackPanel>
+          </Grid>
+        </c:Plate>
+
+        <TextBlock Classes="problem" Text="{Binding Main.Error}" Margin="0,16,0,0" FontSize="14"
+                   IsVisible="{Binding Main.Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+        <!-- The build on the server, and the game on this PC. -->
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="18" Margin="0,26,0,0">
+          <c:Plate Padding="22,18">
+            <StackPanel>
+              <TextBlock Classes="heading" Text="On the server" />
+              <TextBlock Text="{Binding ServerText}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.85" />
+            </StackPanel>
+          </c:Plate>
+          <c:Plate Grid.Column="1" Padding="22,18">
+            <StackPanel>
+              <TextBlock Classes="heading" Text="On this PC" />
+              <TextBlock Text="{Binding Main.InstallDirectory}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.85" />
+              <WrapPanel Margin="-10,8,0,0">
+                <Button Classes="quiet" Content="Open folder" Command="{Binding OpenFolderCommand}" ToolTip.Tip="Opens the game's folder." />
+                <Button Classes="quiet" Content="Check all files" Command="{Binding CheckAllFilesCommand}" IsEnabled="{Binding Main.ShowCheckAll}"
+                        ToolTip.Tip="Reads every file of the game and repairs what is damaged, downloading only what is needed." />
+                <Button Classes="quiet" Content="Change…" Command="{Binding ChangeFolderCommand}" IsEnabled="{Binding Main.CanChangeFolder}"
+                        ToolTip.Tip="Install somewhere else. A folder that already has the game is used as it is: only what differs is downloaded." />
+              </WrapPanel>
+            </StackPanel>
+          </c:Plate>
+        </Grid>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

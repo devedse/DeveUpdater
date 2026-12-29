@@ -449,6 +449,10 @@ Check(installedHere.InstallDirectory == Path.Combine(install.Path, "Unreal Game 
 Check(inFolder.InstallDirectory == Path.Combine(install.Path, "Unreal Game 1"), "elsewhere, the folder the game was installed to is remembered (no second install): " + inFolder.InstallDirectory);
 
 Console.WriteLine("All downloader checks passed.");
+
+// Dampf (every game in one app), and its sound effects.
+DeveUpdater.Client.Tests.SoundChecks.Run();
+DeveUpdater.Client.Tests.DampfChecks.Run(output);
 return 0;
 
 static void Pump()
