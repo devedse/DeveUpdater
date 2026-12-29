@@ -28,6 +28,7 @@ var compressions = new SemaphoreSlim(Math.Max(2, Environment.ProcessorCount));
 builder.Services.AddSingleton<DownloaderBuilder>();
 builder.Services.AddSingleton<UploaderFiles>();
 builder.Services.AddSingleton<StorageMeter>();
+builder.Services.AddSingleton<DampfGate>();
 builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
 {
@@ -61,6 +62,19 @@ forwarded.KnownProxies.Clear();
 app.UseForwardedHeaders(forwarded);
 string dashboardHtml = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.index.html"));
 string visitorJs = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.visitor.js"));
+
+// Reads a small request body from anyone: at most max bytes (null when there is more).
+static async Task<byte[]?> ReadSmallBodyAsync(HttpContext context, int max)
+{
+    var body = new byte[max + 1];
+    int length = 0;
+    for (int n; length < body.Length && (n = await context.Request.Body.ReadAsync(body.AsMemory(length), context.RequestAborted)) > 0;)
+    {
+        length += n;
+    }
+
+    return length > max ? null : body[..length];
+}
 
 // The dashboard is protected when ADMIN_PASSWORD is set; uploads need it (without it they are switched off);
 // everything players need stays public.
@@ -96,7 +110,63 @@ app.Use(async (context, next) =>
 
 var api = app.MapGroup("/api");
 api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
-api.MapGet("/apps", () => catalog.Games.Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList());
+// The list of every game: for whoever may see the dashboard (the admin password, when there is one) and for Dampf
+// (signed in). The routes per game stay public: a game's own link is enough to get it.
+api.MapGet("/apps", (HttpContext context, DampfGate dampf) =>
+{
+    if (options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password) && !dampf.IsSignedIn(context))
+    {
+        context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
+        return Results.Text("The list of games needs the admin password, or Dampf's sign-in.", statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    return Results.Json(catalog.Games.Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList(), DeveUpdaterJson.Default.ListAppInfo);
+});
+
+// Dampf (every game in one program): sign in once with the Dampf password, then the ticket gets the list of games.
+api.MapPost("/dampf/sign-in", async (HttpContext context, DampfGate dampf) =>
+{
+    if (await ReadSmallBodyAsync(context, 4 << 10) is not { } body)
+    {
+        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    DampfSignIn? request;
+    try
+    {
+        request = JsonSerializer.Deserialize(body, DeveUpdaterJson.Default.DampfSignIn);
+    }
+    catch (JsonException)
+    {
+        request = null;
+    }
+
+    if (request?.Password is not { } password)
+    {
+        return Results.BadRequest("Not a sign-in.");
+    }
+
+    var (outcome, ticket) = await dampf.SignInAsync(password, ClientAddresses.Of(context).Player ?? "unknown", context.RequestAborted);
+    return outcome switch
+    {
+        DampfGate.Outcome.Signed => Results.Json(new DampfTicket { Ticket = ticket! }, DeveUpdaterJson.Default.DampfTicket),
+        DampfGate.Outcome.NoPassword => Results.Text("This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status503ServiceUnavailable),
+        DampfGate.Outcome.TooMany => Results.Text("Too many wrong passwords from your address. Wait a minute and try again.", statusCode: StatusCodes.Status429TooManyRequests),
+        _ => Results.Text("That is not the password.", statusCode: StatusCodes.Status401Unauthorized),
+    };
+});
+api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dampf) =>
+{
+    if (!dampf.IsSignedIn(context))
+    {
+        context.Response.Headers.WWWAuthenticate = "Bearer realm=\"Dampf\"";
+        return Results.Text(dampf.Enabled ? "Sign in to Dampf first: the password has changed or was never given." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform)).OfType<AppInfo>()
+        .OrderBy(g => g.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
+    return Results.Json(games, DeveUpdaterJson.Default.ListAppInfo);
+});
 // ?platform=win-arm64: the build for that system (see Platforms.TryChoose); without it (an old downloader) the Windows
 // x64 build. "empty" with the systems there are builds for when there is none for it.
 api.MapGet("/apps/{name}", (string name, string? platform)
@@ -205,15 +275,7 @@ api.MapPost("/apps/{name}/sessions/{id}", async (string name, string id, HttpCon
     }
 
     // A report is a few hundred bytes and comes from anyone: read at most 64 KB of it.
-    const int Max = 64 << 10;
-    var body = new byte[Max + 1];
-    int length = 0;
-    for (int n; length < body.Length && (n = await context.Request.Body.ReadAsync(body.AsMemory(length), context.RequestAborted)) > 0;)
-    {
-        length += n;
-    }
-
-    if (length > Max)
+    if (await ReadSmallBodyAsync(context, 64 << 10) is not { } body)
     {
         return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
     }
@@ -221,7 +283,7 @@ api.MapPost("/apps/{name}/sessions/{id}", async (string name, string id, HttpCon
     SessionReport? report;
     try
     {
-        report = JsonSerializer.Deserialize(body.AsSpan(0, length), DeveUpdaterJson.Default.SessionReport);
+        report = JsonSerializer.Deserialize(body, DeveUpdaterJson.Default.SessionReport);
     }
     catch (JsonException)
     {
@@ -237,29 +299,33 @@ api.MapPost("/apps/{name}/sessions/{id}", async (string name, string id, HttpCon
     return Results.NoContent();
 });
 
-// The game's downloaders and how far each is (for the download page, which shows a downloader that is being built).
-api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloaders) => catalog.FindGame(name) is { } g
-    ? Results.Json(downloaders.RidsFor(g).Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(g.Name, r)), downloaders.Progress(g.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
+// What a downloader is built for: a game's, or Dampf (every game in one program, under the reserved name "dampf").
+DownloaderTarget? TargetOf(string name, DownloaderBuilder downloaders)
+    => name == Dampf.Name ? DownloaderBuilder.Dampf : catalog.FindGame(name) is { } g ? downloaders.TargetFor(g) : null;
+
+// The game's downloaders (or Dampf's) and how far each is (for the download page, which shows one that is being built).
+api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloaders) => TargetOf(name, downloaders) is { } t
+    ? Results.Json(t.Rids.Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(t.Name, r)), downloaders.Progress(t.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
     : Results.NotFound());
 
 // Downloaders: the info (for self-update) only answers when the downloader is built; the download waits for the build.
 api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (catalog.FindGame(name) is not { } a || !downloaders.Available || !downloaders.RidsFor(a).Contains(rid))
+    if (TargetOf(name, downloaders) is not { } target || !downloaders.Available || !target.Rids.Contains(rid))
     {
         return Results.NotFound();
     }
 
-    var job = downloaders.GetAsync(a, rid, Dashboard.ServerUrl(context, options), CancellationToken.None);
+    var job = downloaders.GetAsync(target, rid, Dashboard.ServerUrl(context, options), CancellationToken.None);
     await Task.WhenAny(job, Task.Delay(TimeSpan.FromSeconds(1)));
     return job.IsCompletedSuccessfully
-        ? Results.Json(downloaders.Describe(name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
+        ? Results.Json(downloaders.Describe(target.Name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
         : Results.Text("The downloader is being built; ask again in a few minutes.", statusCode: StatusCodes.Status503ServiceUnavailable);
 });
 
 app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (catalog.FindGame(name) is not { } a)
+    if (TargetOf(name, downloaders) is not { } a)
     {
         return Results.NotFound();
     }
@@ -286,8 +352,19 @@ app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext
 
 app.MapGet("/get/{name}", (string name, DownloaderBuilder downloaders)
     => catalog.FindGame(name) is { } a ? Results.Content(Dashboard.GetPage(a, downloaders.RidsFor(a)), "text/html; charset=utf-8") : Results.NotFound());
+
+// Dampf's page: the link to give players for every game at once. Its links are relative to /dampf.
+app.MapGet("/dampf", (HttpContext context, DownloaderBuilder downloaders)
+    => context.Request.Path.Value!.EndsWith('/')
+        ? Results.Redirect("../dampf")
+        : Results.Content(Dashboard.DampfPage(downloaders, options), "text/html; charset=utf-8"));
 app.MapGet("/icon/{name}", (string name) =>
 {
+    if (name == Dampf.Name)
+    {
+        return Results.Bytes(Icons.DampfPng, "image/png");
+    }
+
     if (catalog.FindGame(name) is not { } a)
     {
         return Results.NotFound();
@@ -453,7 +530,11 @@ public partial class Program;
 
 namespace DeveUpdater.Server
 {
-    /// <summary>The dashboard's view of the server: one row per app, and the uploader to download.</summary>
+    /// <summary>
+    /// The dashboard's view of the server: one row per app, and the uploader to download. <see cref="DampfPasswordSet"/>
+    /// says whether Dampf (every game in one program) can sign in; <see cref="Problems"/> are the server's problems that
+    /// belong to no game.
+    /// </summary>
     public sealed record DashboardModel(
         string Version,
         string DataDirectory,
@@ -462,7 +543,9 @@ namespace DeveUpdater.Server
         IReadOnlyList<DashboardApp> Apps,
         bool UploadsEnabled,
         IReadOnlyList<DashboardUploader> Uploaders,
-        DashboardStorage? Storage = null);
+        DashboardStorage? Storage = null,
+        bool DampfPasswordSet = false,
+        IReadOnlyList<string>? Problems = null);
 
     public sealed record DashboardApp(
         string Name,
@@ -673,7 +756,9 @@ namespace DeveUpdater.Server
                 apps,
                 options.AdminPassword != null,
                 uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList(),
-                DashboardStorage.Sum(apps.Select(a => a.Storage)));
+                DashboardStorage.Sum(apps.Select(a => a.Storage)),
+                options.DampfPassword != null,
+                catalog.Problems);
         }
 
         public static string Csv(IEnumerable<SessionEntry> entries)
@@ -727,6 +812,33 @@ namespace DeveUpdater.Server
 
         private static readonly string UploaderTemplate = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.uploader.html"));
 
+        private static readonly string DampfTemplate = Encoding.UTF8.GetString(Icons.ReadResource("Dashboard.dampf.html"));
+
+        private static readonly string Locomotive = Encoding.UTF8.GetString(Icons.ReadResource("Dampf.locomotive.svg"));
+
+        /// <summary>
+        /// Dampf's public page (/dampf): the locomotive, and Dampf for every system (the visitor's own first), each
+        /// built when first asked for. Says so when the server has no Dampf password yet (Dampf cannot sign in then).
+        /// </summary>
+        public static string DampfPage(DownloaderBuilder downloaders, ServerOptions options)
+        {
+            static string Html(string text) => System.Net.WebUtility.HtmlEncode(text);
+            var target = DownloaderBuilder.Dampf;
+            string buttons = string.Concat(target.Rids.Select(r =>
+                $"<a class=\"btn\" data-rid=\"{r}\" data-label=\"{Html(RidLabel(r))}\" data-state=\"{Html(DownloaderBuilder.PublicState(downloaders.Status(target.Name, r)))}\" href=\"download/{target.Name}/{r}\" title=\"Download Dampf for {Html(RidLabel(r))}\">Download for {Html(RidLabel(r))}</a>"));
+            string notice = (options.DampfPassword == null
+                    ? "<p class=\"notice\">Dampf is not switched on here yet: the server's owner still has to set a Dampf password (DAMPF_PASSWORD).</p>"
+                    : string.Empty)
+                + (!downloaders.Available
+                    ? "<p class=\"notice\">This server cannot build Dampf (it has no DOWNLOADER_PROJECT): the downloads below will not work.</p>"
+                    : string.Empty);
+            return DampfTemplate
+                .Replace("{{locomotive}}", Locomotive[Locomotive.IndexOf("<svg", StringComparison.Ordinal)..], StringComparison.Ordinal)
+                .Replace("{{buttons}}", buttons, StringComparison.Ordinal)
+                .Replace("{{notice}}", notice, StringComparison.Ordinal)
+                .Replace("{{version}}", Html(DownloaderBuilder.Version), StringComparison.Ordinal);
+        }
+
         /// <summary>A small public page with the app's icon and its downloader per system: the link you give players.</summary>
         public static string GetPage(GameView a, IReadOnlyList<string> rids)
         {
@@ -753,12 +865,15 @@ namespace DeveUpdater.Server
                   .spin { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
                   @keyframes spin { to { transform: rotate(360deg); } }
                   #note { min-height: 1.5em; font-size: 14px; }
+                  .dampf { margin-top: 28px; font-size: 14px; }
+                  .dampf a { color: var(--accent); }
                 </style></head><body><main>
                 <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
                 <h1>{{name}}</h1>
                 <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
                 <div id="buttons" data-app="{{System.Net.WebUtility.HtmlEncode(a.Name)}}">{{buttons}}</div>
                 <p id="note"></p>
+                <p class="dampf"><a href="../dampf">Want every game in one app? Get Dampf</a></p>
                 <script src="../visitor.js"></script>
                 <script>
                 // The download for the player's PC first, the others smaller (see visitor.js). When none of them runs on
@@ -843,8 +958,8 @@ namespace DeveUpdater.Server
     }
 
     /// <summary>
-    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish or upload), so
-    /// the first player does not wait for the build. Without it the address is only known from a request, so
+    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish or upload),
+    /// and Dampf for every system (at start), so the first player does not wait for the build. Without it the address is only known from a request, so
     /// downloaders are built on first download.
     /// </summary>
     public sealed class DownloaderPrebuilder(AppCatalog catalog, DownloaderBuilder downloaders, ServerOptions options, PublishService publisher, UploadReceiver uploads, ILogger<DownloaderPrebuilder> log) : BackgroundService
@@ -867,22 +982,26 @@ namespace DeveUpdater.Server
                     pending.Writer.TryWrite(g.Name);
                 }
 
+                // Dampf (every game in one program) for every system, after the games' downloaders: a new server version
+                // is a new Dampf, which players' Dampfs update themselves to.
+                pending.Writer.TryWrite(Dampf.Name);
                 await foreach (var name in pending.Reader.ReadAllAsync(stoppingToken))
                 {
-                    if (catalog.FindGame(name) is not { } a)
+                    var target = name == Dampf.Name ? DownloaderBuilder.Dampf : catalog.FindGame(name) is { } g ? downloaders.TargetFor(g) : null;
+                    if (target == null)
                     {
                         continue;
                     }
 
-                    foreach (var rid in downloaders.RidsFor(a))
+                    foreach (var rid in target.Rids)
                     {
                         try
                         {
-                            await downloaders.GetAsync(a, rid, url, stoppingToken);
+                            await downloaders.GetAsync(target, rid, url, stoppingToken);
                         }
                         catch (Exception e) when (e is not OperationCanceledException)
                         {
-                            log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, a.Name, e.Message);
+                            log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, target.Name, e.Message);
                         }
                     }
                 }

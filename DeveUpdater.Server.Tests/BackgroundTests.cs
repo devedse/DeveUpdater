@@ -139,4 +139,40 @@ public sealed class BackgroundTests
         var dashboard = (await client.GetFromJsonAsync("api/dashboard", ServerJson.Default.DashboardModel))!;
         Assert.AreEqual("ready", dashboard.Apps.Single().Downloaders.Single().Status, "the first build is still the current one (same icon)");
     }
+
+    [TestMethod]
+    [Timeout(600_000, CooperativeCancellation = true)]
+    public async Task Dampf_IsBuiltWithItsLocomotive_AndSignedForItsSelfUpdate()
+    {
+        using var data = new TestFolder();
+        using var factory = Host(
+            data,
+            ("RUN_WATCHER", "false"),
+            ("DOWNLOADER_PROJECT", Path.Combine(RepositoryRoot, "DeveUpdater.Client", "DeveUpdater.Client.csproj")),
+            ("DOWNLOADER_RIDS", "win-x64"));
+        using var client = factory.CreateClient();
+        var signer = (BuildSigner)factory.Services.GetService(typeof(BuildSigner))!;
+
+        // Dampf is offered for every system, whatever DOWNLOADER_RIDS says (that is for the games' downloaders).
+        var all = (await client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
+        CollectionAssert.AreEqual(Core.Platforms.Known.ToArray(), all.Select(d => d.Rid).ToArray());
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("download/dampf/osx-arm64")).StatusCode);
+
+        using var response = await client.GetAsync("download/dampf/win-arm64");
+        string log = Directory.EnumerateFiles(data["server"], "build.log", SearchOption.AllDirectories).Select(File.ReadAllText).FirstOrDefault() ?? string.Empty;
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, log);
+        Assert.AreEqual("Dampf.exe", response.Content.Headers.ContentDisposition!.FileName);
+        byte[] exe = await response.Content.ReadAsByteArrayAsync();
+        data.Write("Dampf.exe", exe);
+        CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(RepositoryRoot, "Assets", "dampf.ico")), PeIcons.Extract(data["Dampf.exe"]), "Dampf has its locomotive icon");
+        Assert.IsTrue(Directory.Exists(data["server/downloaders/dampf/win-arm64"]));
+
+        var info = (await client.GetFromJsonAsync("api/apps/dampf/downloader/win-arm64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual(exe.Length, info.Size);
+        Assert.AreEqual(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(exe)), info.Sha256);
+        Assert.IsTrue(BuildSigner.Verify(signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(Dampf.Name, "win-arm64", info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature)),
+            "signed as \"dampf\", so Dampf's self-update accepts it");
+        var ready = (await client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
+        Assert.AreEqual("ready", ready.Single(d => d.Rid == "win-arm64").State);
+    }
 }

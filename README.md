@@ -30,6 +30,7 @@ services:
     environment:
       PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into the downloaders)
       ADMIN_PASSWORD: "change-me"                      # protects the dashboard; downloads stay public
+      DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf (every game in one app)
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long
 ```
 
@@ -58,6 +59,18 @@ Coming from a version before 1.0.19, which had a "default" build without a syste
 itself when it starts: the default build becomes the build of the system its program is for (usually `win-x64`),
 `incoming/mygame/` moves to `incoming/mygame/win-x64/`, and `incoming/mygame@linux-x64/` to
 `incoming/mygame/linux-x64/`. The builds keep their ids, so players stay up to date.
+
+## Dampf: every game in one app
+
+Send players to `http://server:8080/dampf` instead, and give them the Dampf password (`DAMPF_PASSWORD`). Dampf is one
+program for Windows and Linux (x64 and ARM): it puts every game of the server into a folder next to itself, keeps
+them up to date and starts them. They enter the password once (the steam train toots and leaves), and Dampf keeps a
+ticket instead of the password. Dampf updates itself like the downloaders do: the server builds it for every system,
+and a new server version is a new Dampf.
+
+The Dampf password only shows the list of games; it is not the admin password. Changing it signs every Dampf out (it
+asks for the new one). Without `DAMPF_PASSWORD`, Dampf cannot sign in. The list of every game (`api/apps`) needs the
+admin password or Dampf's sign-in; each game's own page and downloads stay public. No game can be called `dampf`.
 
 ## Upload a build (instead of copying)
 
@@ -161,6 +174,7 @@ Environment variables (all optional):
 |---|---|---|
 | `PUBLIC_BASE_URL` | the request's address | Address players use. With it set, downloaders are built right after each publish. |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
+| `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games. |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
 | `DOWNLOADER_RIDS` | `win-x64,linux-x64` | Systems to build downloaders for; `win-arm64` and `linux-arm64` work too. |

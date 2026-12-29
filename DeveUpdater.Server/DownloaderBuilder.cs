@@ -14,6 +14,12 @@ namespace DeveUpdater.Server;
 public sealed record BuiltDownloader(string Path, string FileName, string Version, long Size, string Sha256);
 
 /// <summary>
+/// What a downloader is built for: a game (its name, display name, icon and systems), or Dampf, the app with every
+/// game (<see cref="DownloaderBuilder.Dampf"/>), which is the same program under the reserved name "dampf".
+/// </summary>
+public sealed record DownloaderTarget(string Name, string DisplayName, byte[] Icon, IReadOnlyList<string> Rids);
+
+/// <summary>
 /// Builds the branded downloader of an app: the DeveUpdater.Client project, published as one self-contained program
 /// with the app's icon and with the app's name, the server's address and the server's public key inside it.
 /// </summary>
@@ -40,6 +46,12 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
     public static string Version { get; } = typeof(DownloaderBuilder).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
 
     public bool Available => options.DownloaderProject != null && File.Exists(options.DownloaderProject);
+
+    /// <summary>Dampf: built for every system, with its locomotive icon; the program turns into Dampf by its name.</summary>
+    public static DownloaderTarget Dampf { get; } = new(Core.Dampf.Name, Core.Dampf.DisplayName, Icons.Dampf, Platforms.Known);
+
+    /// <summary>What <paramref name="game"/>'s downloaders are built with.</summary>
+    public DownloaderTarget TargetFor(GameView game) => new(game.Name, game.DisplayName, Icons.For(game).Ico, RidsFor(game));
 
     public IReadOnlyList<string> Rids => options.DownloaderRids;
 
@@ -79,26 +91,30 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
     /// <summary>The downloader of <paramref name="app"/> for <paramref name="rid"/>, built first when needed.</summary>
     /// <param name="serverUrl">The address built into it.</param>
     public Task<BuiltDownloader> GetAsync(GameView app, string rid, Uri serverUrl, CancellationToken token)
+        => GetAsync(TargetFor(app), rid, serverUrl, token);
+
+    /// <summary>The downloader of <paramref name="target"/> (a game's, or <see cref="Dampf"/>) for <paramref name="rid"/>, built first when needed.</summary>
+    /// <param name="serverUrl">The address built into it.</param>
+    public Task<BuiltDownloader> GetAsync(DownloaderTarget target, string rid, Uri serverUrl, CancellationToken token)
     {
         if (!Available)
         {
             throw new InvalidOperationException("This server has no downloader source (DOWNLOADER_PROJECT), so it cannot build downloaders.");
         }
 
-        var rids = RidsFor(app);
-        if (!rids.Contains(rid))
+        if (!target.Rids.Contains(rid))
         {
-            throw new ArgumentException($"There is no downloader for {rid}; this server builds {string.Join(", ", rids)}.", nameof(rid));
+            throw new ArgumentException($"There is no downloader for {rid}; this server builds {string.Join(", ", target.Rids)}.", nameof(rid));
         }
 
-        var (ico, _) = Icons.For(app);
-        var branding = new Branding { App = app.Name, DisplayName = app.DisplayName, ServerUrl = serverUrl.AbsoluteUri, PublicKey = Convert.ToBase64String(signer.PublicKey) };
+        byte[] ico = target.Icon;
+        var branding = new Branding { App = target.Name, DisplayName = target.DisplayName, ServerUrl = serverUrl.AbsoluteUri, PublicKey = Convert.ToBase64String(signer.PublicKey) };
         byte[] brandingJson = JsonSerializer.SerializeToUtf8Bytes(branding, DeveUpdaterJson.Default.Branding);
         string key = Key(rid, brandingJson, ico);
-        string folder = Path.Combine(options.DataDirectory, "server", "downloaders", app.Name, rid, key);
+        string folder = Path.Combine(options.DataDirectory, "server", "downloaders", target.Name, rid, key);
         if (TryLoad(folder) is { } done)
         {
-            _status[(app.Name, rid)] = "ready";
+            _status[(target.Name, rid)] = "ready";
             return Task.FromResult(done);
         }
 
@@ -115,7 +131,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         {
             try
             {
-                return await BuildAsync(app, rid, folder, brandingJson, ico, lifetime?.ApplicationStopping ?? CancellationToken.None);
+                return await BuildAsync(target, rid, folder, brandingJson, ico, lifetime?.ApplicationStopping ?? CancellationToken.None);
             }
             finally
             {
@@ -164,7 +180,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         }
     }
 
-    private async Task<BuiltDownloader> BuildAsync(GameView app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
+    private async Task<BuiltDownloader> BuildAsync(DownloaderTarget app, string rid, string folder, byte[] branding, byte[] ico, CancellationToken token)
     {
         _status[(app.Name, rid)] = "waiting for another build";
         try
@@ -240,7 +256,7 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
                 sha = await SHA256.HashDataAsync(stream, token);
             }
 
-            var built = new BuiltDownloader(target, FileNameFor(app.DisplayName, rid), Version, new FileInfo(target).Length, Convert.ToHexStringLower(sha));
+            var built = new BuiltDownloader(target, FileNameFor(app, rid), Version, new FileInfo(target).Length, Convert.ToHexStringLower(sha));
             await File.WriteAllTextAsync(Path.Combine(folder, "downloader.json"), JsonSerializer.Serialize(built, ServerJson.Default.BuiltDownloader), CancellationToken.None);
             Directory.Delete(work, recursive: true);
             DeleteOlder(folder);
@@ -266,6 +282,10 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
             _one.Release();
         }
     }
+
+    /// <summary>The file name of <paramref name="target"/>'s downloader: <see cref="FileNameFor(string, string)"/>, or "Dampf.exe" / "Dampf" for Dampf.</summary>
+    public static string FileNameFor(DownloaderTarget target, string rid)
+        => target.Name == Core.Dampf.Name ? (rid.StartsWith("win", StringComparison.Ordinal) ? "Dampf.exe" : "Dampf") : FileNameFor(target.DisplayName, rid);
 
     /// <summary>"Unreal Game 1 Downloader.exe" (Windows) or "Unreal-Game-1-downloader" (Linux).</summary>
     public static string FileNameFor(string displayName, string rid)

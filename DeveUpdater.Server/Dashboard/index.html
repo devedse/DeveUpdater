@@ -18,6 +18,11 @@
   header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
   header h1 { font-size: 18px; margin: 0; font-weight: 600; }
   header .meta { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+  header .dampf { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--text); text-decoration: none; font-weight: 600; }
+  header .dampf:hover { border-color: var(--accent); }
+  header .dampf img { width: 22px; height: 22px; }
+  #problems:empty { display: none; }
+  #problems { padding: 12px 16px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); background: var(--card); }
   main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
   #apps { display: grid; gap: 16px; }
   .empty { padding: 32px; text-align: center; color: var(--muted); background: var(--card); border-radius: 8px; border: 1px solid var(--line); }
@@ -90,10 +95,13 @@
 <header>
   <img src="favicon.ico" alt="" width="32" height="32">
   <h1>DeveUpdater</h1>
+  <a class="dampf" href="dampf" title="Dampf: one program with every game on this server, for players. Give them this link and the Dampf password."><img src="icon/dampf" alt="">Dampf</a>
   <div class="meta" id="meta" title="The server's version and where it keeps its files.">Loading…</div>
 </header>
 <main>
+  <div id="problems"></div>
   <section class="app" id="uploader" hidden></section>
+  <section class="app" id="dampf" hidden></section>
   <div id="apps"><div class="empty">Loading…</div></div>
 </main>
 <dialog id="ignore">
@@ -261,6 +269,22 @@ function uploaderCard(model) {
     <div class="actions">${buttons}<a class="btn" href="uploader" title="A page on how to upload builds, with the downloads and the commands (the password shown as ******). Public: give this link to whoever uploads builds.">Instructions page</a></div>`;
 }
 
+// Dampf: every game in one program, for players. They sign in once with the Dampf password.
+let dampfHtml = '';
+function dampfCard(model) {
+  return `<div class="row">
+      <img src="icon/dampf" alt="">
+      <div>
+        <div class="title"><h2>Dampf</h2><span class="badge" title="Dampf is built together with this server, for Windows and Linux, x64 and ARM.">${esc(model.version)}</span></div>
+        <div class="hint">One program with every game on this server: it installs them into a folder next to itself and keeps them up to date. Give players the <a href="dampf">Dampf page</a> and the Dampf password.</div>
+        ${model.dampfPasswordSet
+          ? '<div class="hint" title="Set with DAMPF_PASSWORD in docker-compose.yml.">✓ The Dampf password is set: players can sign in.</div>'
+          : '<div class="problem" title="Set DAMPF_PASSWORD in docker-compose.yml (not the admin password: whoever has it can only see and download games).">⚠ No Dampf password yet: set DAMPF_PASSWORD so players can sign in.</div>'}
+      </div>
+    </div>
+    <div class="actions"><a class="btn" href="dampf" title="Dampf's public page with the downloads: give this link to players.">Dampf page</a></div>`;
+}
+
 async function refresh() {
   try {
     const response = await fetch('api/dashboard', { cache: 'no-store' });
@@ -271,6 +295,10 @@ async function refresh() {
     $('#meta').textContent = `Version ${model.version} · data in ${model.dataDirectory}${disk} · a build is published ${model.settleSeconds} s after its files stop changing`;
     const uploader = uploaderCard(model);
     if (uploader !== uploaderHtml) { $('#uploader').innerHTML = uploaderHtml = uploader; $('#uploader').hidden = false; }
+    const dampf = dampfCard(model);
+    if (dampf !== dampfHtml) { $('#dampf').innerHTML = dampfHtml = dampf; $('#dampf').hidden = false; }
+    const problems = (model.problems ?? []).map(p => `<div>⚠ ${esc(p)}</div>`).join('');
+    if ($('#problems').innerHTML !== problems) $('#problems').innerHTML = problems;
     const openNow = [...document.querySelectorAll('details')].map(d => d.open);
     $('#apps').innerHTML = model.apps.length
       ? model.apps.map(a => appCard(a, model)).join('')

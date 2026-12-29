@@ -14,6 +14,12 @@ public static class Icons
     /// <summary>DeveUpdater's own icon (a download arrow).</summary>
     public static byte[] Default { get; } = ReadResource("Default.icon.ico");
 
+    /// <summary>Dampf's icon (a steam locomotive with its smoke), built into Dampf.</summary>
+    public static byte[] Dampf { get; } = ReadResource("Dampf.icon.ico");
+
+    /// <summary>Dampf's icon as a 256 px PNG, for its page.</summary>
+    public static byte[] DampfPng { get; } = ReadResource("Dampf.icon.png");
+
     /// <summary>The icon for <paramref name="app"/> as an .ico file, and where it came from ("icon.ico", "Game.exe", "default").</summary>
     /// <summary>
     /// The icon of a game: icon.ico in apps/{app}/, else the icon of the program of its builds (the default build's

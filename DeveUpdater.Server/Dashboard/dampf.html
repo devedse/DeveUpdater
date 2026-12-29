@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dampf: every game, by steam</title>
+<link rel="icon" href="icon/dampf">
+<style>
+  :root {
+    --night: #161c26; --deep: #0d1219; --steam: #eaf0f6; --fog: #93a0b2; --dim: #66748a;
+    --brass: #d9a84e; --brass-hi: #f6d58b; --brass-lo: #8f6420; --red: #c0392b; --line: #2c384a;
+    --slab: Rockwell, "Rockwell Nova", "Roboto Slab", "Bitter", "Zilla Slab", "DejaVu Serif", Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    min-height: 100vh; overflow-x: hidden; color: var(--steam);
+    font: 16px/1.55 "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
+    background: radial-gradient(120% 80% at 75% -10%, #2b3a52 0%, var(--night) 48%, var(--deep) 100%) fixed;
+  }
+  a { color: var(--brass-hi); }
+  .stars { position: absolute; inset: 0 0 auto 0; height: 560px; pointer-events: none; }
+  .stars i { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; opacity: .55; animation: twinkle 4s ease-in-out infinite; }
+  @keyframes twinkle { 50% { opacity: .15; } }
+
+  header { position: relative; z-index: 2; text-align: center; padding: 56px 20px 0; }
+  h1 { margin: 0; font: 800 clamp(72px, 13vw, 136px)/.86 var(--slab); letter-spacing: .01em; text-shadow: 0 5px 0 rgba(0,0,0,.35); }
+  .tag { margin: 18px auto 0; max-width: 34ch; font-size: clamp(18px, 2.4vw, 22px); color: var(--fog); }
+
+  /* The scene: hills and rails roll by, the locomotive chuffs on the spot, smoke drifts back. */
+  .scene { position: relative; height: 330px; margin-top: 18px; } /* smoke may rise over the title; the page does not scroll sideways */
+  .hills, .trees, .rails { position: absolute; left: 0; right: 0; background-repeat: repeat-x; }
+  .hills { bottom: 52px; height: 150px; opacity: .9;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='150'%3E%3Cpath d='M0 150 L0 96 Q90 40 190 86 T380 70 Q470 30 560 80 T760 64 Q840 50 900 96 L900 150Z' fill='%231b2433'/%3E%3C/svg%3E"); }
+  .trees { bottom: 52px; height: 70px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='70'%3E%3Cg fill='%23121923'%3E%3Cpath d='M20 70 L38 14 L56 70Z'/%3E%3Cpath d='M60 70 L74 30 L88 70Z'/%3E%3Cpath d='M150 70 L172 6 L194 70Z'/%3E%3Cpath d='M196 70 L210 34 L224 70Z'/%3E%3Cpath d='M300 70 L316 22 L332 70Z'/%3E%3Cpath d='M336 70 L346 44 L356 70Z'/%3E%3Crect x='0' y='62' width='420' height='8'/%3E%3C/g%3E%3C/svg%3E"); }
+  .rails { bottom: 0; height: 60px; background-color: #10151d;
+    background-image: linear-gradient(#9aa3ad, #9aa3ad), repeating-linear-gradient(90deg, #4a3a2e 0 18px, transparent 18px 46px);
+    background-size: 100% 5px, 100% 16px; background-position: 0 10px, 0 16px; background-repeat: no-repeat, repeat-x; }
+  .train { position: absolute; left: 50%; bottom: 28px; width: min(600px, 92vw); transform: translateX(-50%); filter: drop-shadow(0 14px 18px rgba(0,0,0,.45)); }
+  .train svg { display: block; width: 100%; height: auto; }
+  .train svg > rect:first-of-type, .train svg > g:first-of-type { display: none; } /* the scene has its own rails */
+  .puff { position: absolute; border-radius: 50%; pointer-events: none; will-change: transform, opacity; filter: blur(1.5px);
+    background: radial-gradient(closest-side, rgba(244,247,250,.9), rgba(214,222,231,.6) 45%, rgba(170,182,196,.18) 75%, rgba(170,182,196,0)); }
+  .lamp { position: absolute; width: 260px; height: 90px; pointer-events: none;
+    background: radial-gradient(ellipse at 0% 50%, rgba(255,226,150,.35), rgba(255,226,150,0) 70%); }
+
+  main { position: relative; z-index: 2; max-width: 860px; margin: 0 auto; padding: 34px 20px 60px; text-align: center; }
+  .notice { margin: 0 auto 26px; max-width: 60ch; padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(217,168,78,.5); background: rgba(217,168,78,.08); }
+
+  /* Brass plate buttons, with rivets. */
+  #buttons { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 14px; }
+  .btn { position: relative; display: inline-block; min-width: 240px; padding: 16px 34px; border-radius: 10px; text-decoration: none;
+    font: 800 21px/1.25 var(--slab); color: #2b1a00; border: 2px solid var(--brass-lo);
+    background: linear-gradient(180deg, var(--brass-hi) 0%, var(--brass) 52%, #b4822f 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 6px 0 #6d4b17, 0 14px 26px rgba(0,0,0,.45);
+    transition: transform .08s, box-shadow .08s; }
+  .btn::before, .btn::after { content: ""; position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #fff3c4, #8f6420 70%); box-shadow: 0 1px 1px rgba(0,0,0,.4); }
+  .btn::before { left: 10px; } .btn::after { right: 10px; }
+  .btn:hover { transform: translateY(-1px); }
+  .btn:active { transform: translateY(5px); box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 1px 0 #6d4b17, 0 6px 12px rgba(0,0,0,.4); }
+  .btn:focus-visible { outline: 3px solid var(--steam); outline-offset: 4px; }
+  .btn.other { min-width: 0; padding: 9px 22px; font-size: 15px; color: var(--brass-hi); background: rgba(217,168,78,.08); box-shadow: none; border-color: rgba(217,168,78,.55); }
+  .btn.other::before, .btn.other::after { display: none; }
+  .btn .state { display: block; margin-top: 4px; font: 500 13px/1.3 "Segoe UI", system-ui, sans-serif; }
+  .btn .bar { display: block; height: 5px; margin-top: 6px; border-radius: 3px; overflow: hidden; background: rgba(0,0,0,.2); }
+  .btn .bar > span { display: block; height: 100%; background: var(--red); transition: width 1.4s linear; }
+  .below { flex-basis: 100%; margin: -4px 0 4px; font-size: 14px; color: var(--fog); }
+  #note { min-height: 1.6em; color: var(--fog); }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 46px 0 0; padding: 0; list-style: none; text-align: left; counter-reset: step; }
+  .steps li { position: relative; padding: 18px 18px 18px 62px; border-radius: 12px; background: rgba(27,35,48,.75); border: 1px solid var(--line); }
+  .steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 16px; top: 16px; width: 32px; height: 32px; border-radius: 50%;
+    display: grid; place-items: center; font: 800 17px var(--slab); color: #fff; background: var(--red); box-shadow: inset 0 -3px 0 rgba(0,0,0,.25); }
+  .steps b { display: block; margin-bottom: 2px; }
+  .steps span { color: var(--fog); font-size: 15px; }
+  footer { margin-top: 40px; color: var(--dim); font-size: 13px; }
+  @media (max-width: 700px) { .steps { grid-template-columns: 1fr; } .scene { height: 250px; } }
+</style>
+</head>
+<body>
+<div class="stars" id="stars"></div>
+<header>
+  <h1>Dampf</h1>
+  <p class="tag">Every game on this server in one program. Full steam ahead.</p>
+</header>
+
+<div class="scene" id="scene" aria-hidden="true">
+  <div class="hills" id="hills"></div>
+  <div class="trees" id="trees"></div>
+  <div class="rails" id="rails"></div>
+  <div class="lamp" id="lamp"></div>
+  <div class="train" id="train">{{locomotive}}</div>
+</div>
+
+<main>
+  {{notice}}
+  <div id="buttons" data-app="dampf">{{buttons}}</div>
+  <p id="note"></p>
+  <ol class="steps">
+    <li><b>Download Dampf</b><span>One file. Put it in the folder where your games should go.</span></li>
+    <li><b>Start it</b><span>It makes a folder next to itself and installs every game in there.</span></li>
+    <li><b>Show your ticket</b><span>Enter the password you got from the server's owner, once. Toot toot.</span></li>
+  </ol>
+  <p style="margin-top:26px;color:var(--fog)">Dampf keeps every game up to date by downloading only what changed, and keeps itself up to date too. For Windows and Linux, on x64 and ARM.</p>
+  <footer>Dampf {{version}}</footer>
+</main>
+
+<script src="visitor.js"></script>
+<script>
+// The player's own download first and big; the others small (see visitor.js).
+(async () => {
+  const buttons = [...document.querySelectorAll('#buttons [data-rid]')];
+  const suggestion = suggestDownload(buttons.map(b => b.dataset.rid), await visitorSystem()) ?? { rid: 'win-x64', emulated: false };
+  const mine = buttons.find(b => b.dataset.rid === suggestion.rid) ?? buttons[0];
+  if (!mine) return;
+  mine.parentElement.prepend(mine);
+  buttons.forEach(b => b.classList.toggle('other', b !== mine));
+  const below = document.createElement('div');
+  below.className = 'below';
+  below.textContent = suggestion.emulated ? 'Your PC has an ARM processor: this version runs on it too.' : 'Other systems:';
+  mine.after(below);
+  window.dampfMine = mine.dataset.rid;
+  window.dampfWarm?.();
+})();
+
+// A steam whistle, made up on the spot (only after a click: browsers do not play sound before one).
+function toot() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  const ctx = new Ctx(), now = ctx.currentTime, out = ctx.createGain();
+  out.gain.value = 0.22;
+  out.connect(ctx.destination);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass'; filter.frequency.value = 2400; filter.Q.value = 0.7;
+  filter.connect(out);
+  // Two blasts: a short one and a long one. A chime whistle sounds a chord.
+  for (const [start, length] of [[0, 0.32], [0.45, 0.95]]) {
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, now + start);
+    env.gain.linearRampToValueAtTime(1, now + start + 0.06);
+    env.gain.setValueAtTime(1, now + start + length - 0.12);
+    env.gain.linearRampToValueAtTime(0, now + start + length);
+    env.connect(filter);
+    for (const f of [311, 370, 415, 494]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.94, now + start);
+      osc.frequency.linearRampToValueAtTime(f, now + start + 0.08);
+      const g = ctx.createGain(); g.gain.value = 0.12;
+      osc.connect(g); g.connect(env);
+      osc.start(now + start); osc.stop(now + start + length + 0.05);
+    }
+    // The breath of the steam.
+    const noise = ctx.createBufferSource(), buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate), data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    noise.buffer = buffer;
+    const band = ctx.createBiquadFilter(); band.type = 'bandpass'; band.frequency.value = 1800; band.Q.value = 0.8;
+    const ng = ctx.createGain(); ng.gain.value = 0.08;
+    noise.connect(band); band.connect(ng); ng.connect(env);
+    noise.start(now + start); noise.stop(now + start + length);
+  }
+  setTimeout(() => ctx.close(), 2000);
+  window.dampfBurst?.();
+}
+
+// A download the server is still building shows how far it is. Clicking one that is not ready starts its build and
+// the download, once it is ready (without script the link simply waits for it).
+(() => {
+  const box = document.getElementById('buttons'), note = document.getElementById('note');
+  const api = 'api/apps/dampf';
+  let wanted = null, timer = null, states = {};
+  async function poll() {
+    let list = [];
+    try { list = await (await fetch(`${api}/downloaders`, { cache: 'no-store' })).json(); } catch { }
+    let busy = false;
+    for (const d of list) {
+      const b = box.querySelector(`[data-rid="${d.rid}"]`);
+      if (!b) continue;
+      states[d.rid] = b.dataset.state = d.state;
+      const preparing = d.state === 'building' || d.state === 'waiting' || (wanted === d.rid && d.state !== 'ready' && d.state !== 'failed');
+      let s = b.querySelector('.state');
+      if (preparing) {
+        busy = true;
+        if (!s) { s = document.createElement('span'); s.className = 'state'; b.append(s); }
+        const pct = d.progress == null ? null : Math.round(d.progress * 100);
+        s.innerHTML = `${d.state === 'waiting' ? 'Waiting at the signal…' : 'Stoking the boiler' + (pct == null ? '…' : `: ${pct}%`)}<span class="bar"><span style="width:${pct ?? 3}%"></span></span>`;
+      } else if (s) {
+        s.remove();
+      }
+      if (wanted === d.rid && d.state === 'ready') { wanted = null; note.textContent = 'Your Dampf is on its way.'; location.href = b.href; }
+      if (wanted === d.rid && d.state === 'failed') { wanted = null; note.textContent = 'This Dampf could not be built. Try again in a minute.'; }
+    }
+    clearTimeout(timer);
+    if (busy) timer = setTimeout(poll, 1500);
+  }
+  box.addEventListener('click', e => {
+    const b = e.target.closest('[data-rid]');
+    if (!b) return;
+    toot();
+    if (!['building', 'waiting', 'not built yet', 'failed'].includes(b.dataset.state)) return;
+    e.preventDefault();
+    wanted = b.dataset.rid;
+    note.textContent = `Getting the ${b.dataset.label} Dampf ready: the download starts by itself when it is (about a minute).`;
+    fetch(`${api}/downloader/${b.dataset.rid}/info`, { cache: 'no-store' }).catch(() => { }).finally(poll);
+  });
+  // The player's own Dampf is started on its way as soon as the page knows which one it is.
+  window.dampfWarm = async () => {
+    await poll();
+    const rid = window.dampfMine;
+    if (rid && states[rid] === 'not built yet') fetch(`${api}/downloader/${rid}/info`, { cache: 'no-store' }).catch(() => { }).finally(poll);
+  };
+  poll();
+})();
+
+// The scene: the wheels turn and the rods follow, the land rolls by, and every quarter turn the chimney puffs.
+(() => {
+  const scene = document.getElementById('scene'), svg = document.querySelector('#train svg');
+  const stars = document.getElementById('stars');
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 70; i++) {
+    const s = document.createElement('i');
+    s.style.left = `${random() * 100}%`; s.style.top = `${random() * 100}%`; s.style.animationDelay = `${random() * 4}s`;
+    if (random() > .8) { s.style.width = s.style.height = '3px'; }
+    stars.append(s);
+  }
+  if (!svg) return;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wheels = [...svg.querySelectorAll('.wheel')].map(g => ({ g, r: parseFloat(g.querySelector('circle').getAttribute('r')) }));
+  const rods = svg.querySelector('#rods'), coupling = rods?.querySelector('rect'), main = rods?.querySelector('path'), pins = rods ? [...rods.querySelectorAll('circle')] : [];
+  const R = 12.5, L = Math.hypot(424 - 372, 184 - 194.5), period = 1.15; // crank throw, main rod length, seconds per turn
+  const hills = document.getElementById('hills'), trees = document.getElementById('trees'), rails = document.getElementById('rails'), lamp = document.getElementById('lamp');
+  let angle = Math.PI / 2, ground = 0, last = performance.now(), nextPuff = 0, burst = 0;
+
+  function chimney() {
+    const box = svg.getBoundingClientRect(), sb = scene.getBoundingClientRect(), k = box.width / 480;
+    return { x: box.left - sb.left + 435 * k, y: box.top - sb.top + 52 * k, k, lampX: box.left - sb.left + 466 * k, lampY: box.top - sb.top + 115 * k };
+  }
+  function puff(big) {
+    for (let i = 0; i < 3; i++) blob(big, i);
+  }
+  function blob(big, i) {
+    const c = chimney(), p = document.createElement('div'), size = (big ? 46 : 30) * c.k * (0.6 + random() * 0.6);
+    p.className = 'puff';
+    p.style.width = p.style.height = `${size}px`;
+    p.style.left = `${c.x - size / 2 + (random() - .5) * 10 * c.k}px`; p.style.top = `${c.y - size / 2 - i * 6 * c.k}px`;
+    scene.append(p);
+    const drift = -(160 + random() * 120) * c.k * (big ? 1.4 : 1), rise = -(120 + random() * 90) * c.k, grow = 3 + random() * 2.5;
+    p.animate([
+      { transform: 'translate(0,0) scale(.5)', opacity: 0 },
+      { transform: `translate(${drift * .15}px,${rise * .3}px) scale(1.1)`, opacity: big ? .95 : .8, offset: .12 },
+      { transform: `translate(${drift}px,${rise}px) scale(${grow})`, opacity: 0 },
+    ], { duration: (big ? 3600 : 2600) + random() * 900, easing: 'cubic-bezier(.2,.6,.4,1)' }).onfinish = () => p.remove();
+  }
+  window.dampfBurst = () => { burst = 6; };
+
+  function place(theta) {
+    for (const w of wheels) w.g.style.transform = `rotate(${(theta - Math.PI / 2) * (30 / w.r) * 180 / Math.PI}deg)`;
+    if (!coupling) return;
+    const dx = R * Math.cos(theta), dy = R * Math.sin(theta) - R;
+    coupling.setAttribute('transform', `translate(${dx} ${dy})`);
+    pins.forEach(p => p.setAttribute('transform', `translate(${dx} ${dy})`));
+    const px = 372 + R * Math.cos(theta), py = 182 + R * Math.sin(theta), cross = px + Math.sqrt(L * L - (184 - py) ** 2);
+    main.setAttribute('d', `M${px} ${py} L${cross} 184`);
+  }
+  // The wheels stand on the scene's rails (their top 50 px above its bottom; the drawing's rails are at y 212 of 230).
+  const train = document.getElementById('train');
+  function seat() { train.style.bottom = `${50 - 18 * svg.getBoundingClientRect().width / 480}px`; }
+  seat();
+  addEventListener('resize', seat);
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    angle += dt * 2 * Math.PI / period;
+    place(angle);
+    const c = chimney(), speed = 2 * Math.PI * 30 * c.k / period; // pixels per second at the rails
+    ground -= speed * dt;
+    rails.style.backgroundPosition = `0 10px, ${ground}px 16px`;
+    trees.style.backgroundPositionX = `${ground * 0.45}px`;
+    hills.style.backgroundPositionX = `${ground * 0.18}px`;
+    lamp.style.left = `${c.lampX}px`; lamp.style.top = `${c.lampY - 45}px`;
+    if (now >= nextPuff) {
+      puff(burst > 0);
+      if (burst > 0) { burst--; puff(true); }
+      nextPuff = now + period * 1000 / 4;
+    }
+    requestAnimationFrame(frame);
+  }
+  if (still) {
+    place(angle);
+    const c = chimney();
+    lamp.style.left = `${c.lampX}px`; lamp.style.top = `${c.lampY - 45}px`;
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+</body>
+</html>

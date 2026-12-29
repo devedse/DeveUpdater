@@ -14,6 +14,7 @@ namespace DeveUpdater.Server;
 /// SCAN_INTERVAL_SECONDS    5             how often incoming/ is looked at
 /// BLOCK_SIZE               64KiB         block size of new builds (changing it changes every fingerprint)
 /// ADMIN_PASSWORD(_FILE)    (none)        protects the dashboard; downloads stay public
+/// DAMPF_PASSWORD(_FILE)    (none)        the password players enter once in Dampf (the app with every game) to see the games
 /// DOWNLOADER_PROJECT       (in image)    the downloader's .csproj, built per app with its icon
 /// DOWNLOADER_RIDS          win-x64,linux-x64
 /// UPLOADER_DIR             (in image)    the command line tool per system, {dir}/{rid}/deveupdater(.exe), offered for download
@@ -33,6 +34,12 @@ public sealed class ServerOptions
 
     public string? AdminPassword { get; init; }
 
+    /// <summary>
+    /// The password players enter in Dampf to see the list of games (see <see cref="Core.Dampf"/>); null: Dampf cannot
+    /// sign in. Not the admin password: whoever has this one can only see and download games.
+    /// </summary>
+    public string? DampfPassword { get; init; }
+
     public string? DownloaderProject { get; init; }
 
     public IReadOnlyList<string> DownloaderRids { get; init; } = ["win-x64", "linux-x64"];
@@ -45,11 +52,18 @@ public sealed class ServerOptions
 
     public static ServerOptions FromConfiguration(IConfiguration config)
     {
-        string? password = config["ADMIN_PASSWORD"];
-        if (string.IsNullOrEmpty(password) && config["ADMIN_PASSWORD_FILE"] is { Length: > 0 } file && File.Exists(file))
+        static string? Secret(IConfiguration config, string name)
         {
-            password = File.ReadAllText(file).Trim();
+            string? value = config[name];
+            if (string.IsNullOrEmpty(value) && config[name + "_FILE"] is { Length: > 0 } file && File.Exists(file))
+            {
+                value = File.ReadAllText(file).Trim();
+            }
+
+            return string.IsNullOrEmpty(value) ? null : value;
         }
+
+        string? password = Secret(config, "ADMIN_PASSWORD");
 
         string? project = config["DOWNLOADER_PROJECT"];
         if (string.IsNullOrEmpty(project) && File.Exists("/src/DeveUpdater.Client/DeveUpdater.Client.csproj"))
@@ -64,7 +78,8 @@ public sealed class ServerOptions
             Settle = TimeSpan.FromSeconds(double.Parse(config["SETTLE_SECONDS"] ?? "60", CultureInfo.InvariantCulture)),
             ScanInterval = TimeSpan.FromSeconds(double.Parse(config["SCAN_INTERVAL_SECONDS"] ?? "5", CultureInfo.InvariantCulture)),
             BlockSize = ParseSize(config["BLOCK_SIZE"] ?? "64KiB"),
-            AdminPassword = string.IsNullOrEmpty(password) ? null : password,
+            AdminPassword = password,
+            DampfPassword = Secret(config, "DAMPF_PASSWORD"),
             DownloaderProject = string.IsNullOrEmpty(project) ? null : project,
             DownloaderRids = (config["DOWNLOADER_RIDS"] ?? "win-x64,linux-x64").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             UploaderDirectory = config["UPLOADER_DIR"] is { Length: > 0 } uploader ? uploader : Path.Combine(AppContext.BaseDirectory, "uploader"),

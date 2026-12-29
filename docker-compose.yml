@@ -10,4 +10,5 @@ services:
     environment:
       PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into the downloaders)
       ADMIN_PASSWORD: "change-me"                      # protects the dashboard; downloads stay public
+      DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf (every game in one app)
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long

@@ -11,6 +11,10 @@
     <EmbeddedResource Include="Dashboard\visitor.js" LogicalName="Dashboard.visitor.js" />
     <EmbeddedResource Include="Dashboard\uploader.html" LogicalName="Dashboard.uploader.html" />
     <EmbeddedResource Include="..\Assets\icon.ico" LogicalName="Default.icon.ico" />
+    <EmbeddedResource Include="..\Assets\dampf.ico" LogicalName="Dampf.icon.ico" />
+    <EmbeddedResource Include="..\Assets\dampf.png" LogicalName="Dampf.icon.png" />
+    <EmbeddedResource Include="..\Assets\locomotive.svg" LogicalName="Dampf.locomotive.svg" />
+    <EmbeddedResource Include="Dashboard\dampf.html" LogicalName="Dashboard.dampf.html" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DeveUpdater.Server.Tests" />

@@ -177,6 +177,7 @@ public sealed partial class AppCatalog
     private readonly object _lock = new();
     private readonly Dictionary<string, AppState> _apps = new(StringComparer.Ordinal);
     private Dictionary<string, string> _problems = new(StringComparer.Ordinal);
+    private IReadOnlyList<string> _generalProblems = [];
     private readonly BuildSigner _signer;
 
     public AppCatalog(string dataDirectory, TimeSpan settle, int blockSize, BuildSigner signer)
@@ -235,9 +236,14 @@ public sealed partial class AppCatalog
         }
     }
 
-    /// <summary>The app (game) <paramref name="name"/> with its builds, or null.</summary>
+    /// <summary>The app (game) <paramref name="name"/> with its builds, or null (also for the reserved name "dampf").</summary>
     public GameView? FindGame(string name)
     {
+        if (IsReservedName(name))
+        {
+            return null;
+        }
+
         lock (_lock)
         {
             var slots = _apps.Values.Where(a => a.Game == name).OrderBy(s => Platforms.Order(s.Platform)).ToList();
@@ -256,17 +262,40 @@ public sealed partial class AppCatalog
     /// <summary>App names are folder names that also work in URLs: letters, digits, '.', '-' and '_'.</summary>
     public static bool IsValidName(string name) => name.Length is > 0 and <= 64 && NamePattern().IsMatch(name);
 
+    /// <summary>
+    /// Whether <paramref name="name"/> is taken by the server itself, so no game can have it: "dampf" is the name Dampf
+    /// (the app with every game) is built and updated under (see <see cref="Dampf"/>).
+    /// </summary>
+    public static bool IsReservedName(string name) => string.Equals(name, Dampf.Name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Problems that belong to no game: folders the server cannot use as a game (a game named after Dampf), for the
+    /// dashboard. A game's own problems are on the game (<see cref="GameView.Problem"/>).
+    /// </summary>
+    public IReadOnlyList<string> Problems
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _generalProblems;
+            }
+        }
+    }
+
     /// <summary>"{app}@{system}": the build of one system (see <see cref="Platforms.SlotKey"/>).</summary>
     public static bool IsValidSlotKey(string key)
     {
         var (game, platform) = Platforms.SplitSlotKey(key);
-        return IsValidName(game) && Platforms.IsValid(platform);
+        return IsValidName(game) && !IsReservedName(game) && Platforms.IsValid(platform);
     }
 
     /// <summary>Why <paramref name="key"/> is not a valid build name, for error messages.</summary>
     public static string InvalidSlotKeyMessage(string key)
         => Platforms.SplitSlotKey(key) is var (game, platform) && !IsValidName(game)
             ? $"'{game}' is not a valid app name: use letters, digits, '.', '-' and '_' (at most 64)."
+            : IsReservedName(game)
+                ? $"'{game}' is the name of the Dampf app on this server, so no game can have it: give the game another name (for example {game}-game)."
             : platform == null
                 ? $"Say which system this build of {game} is for: win-x64, win-arm64, linux-x64 or linux-arm64 (--platform; deveupdater 1.0.19 and newer work it out from the game's program)."
                 : $"'{platform}' is not a system: use win-x64, win-arm64, linux-x64 or linux-arm64.";
@@ -398,6 +427,7 @@ public sealed partial class AppCatalog
     {
         var names = new SortedSet<string>(StringComparer.Ordinal);
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var general = new List<string>();
         var oldStyle = new List<(string Game, string Folder)>();
         foreach (var dir in Directory.Exists(IncomingDirectory) ? Directory.EnumerateDirectories(IncomingDirectory) : [])
         {
@@ -409,6 +439,12 @@ public sealed partial class AppCatalog
                     oldStyle.Add((named, game));
                 }
 
+                continue;
+            }
+
+            if (IsReservedName(game))
+            {
+                general.Add($"incoming/{game} is not published: \"{game}\" is the name of the Dampf app (every game in one program). Give the game another folder name, for example incoming/{game}-game.");
                 continue;
             }
 
@@ -440,7 +476,11 @@ public sealed partial class AppCatalog
         foreach (var dir in Directory.Exists(AppsDirectory) ? Directory.EnumerateDirectories(AppsDirectory) : [])
         {
             string game = Path.GetFileName(dir);
-            if (IsValidName(game))
+            if (IsReservedName(game))
+            {
+                general.Add($"apps/{game} is not served: \"{game}\" is the name of the Dampf app. Move the game to another name.");
+            }
+            else if (IsValidName(game))
             {
                 foreach (var platform in Directory.EnumerateDirectories(dir).Select(Path.GetFileName).Where(Platforms.IsValid))
                 {
@@ -461,6 +501,7 @@ public sealed partial class AppCatalog
         lock (_lock)
         {
             _problems = problems;
+            _generalProblems = general;
 
             // apps/{app}/{system} was deleted (the incoming folder stays, the server makes it): the build is gone.
             foreach (var deleted in _apps.Values.Where(a => a.Store.Current != null && !Directory.Exists(a.Store.Directory) && a.Activity is not (AppActivity.Publishing or AppActivity.Uploading)).ToList())
