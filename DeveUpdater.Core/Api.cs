@@ -128,6 +128,45 @@ public sealed record Branding
     public required string PublicKey { get; init; }
 }
 
+/// <summary>
+/// Dampf: one program that installs, updates and starts every game on the server. The server builds it like a game's
+/// downloader, under the reserved app name <see cref="Name"/> (so it updates itself the same way), for every system.
+/// Players sign in once with the server's Dampf password (DAMPF_PASSWORD) to see the list of games.
+/// </summary>
+/// <remarks>
+/// <code>
+/// POST api/dampf/sign-in                ← DampfSignIn → DampfTicket; 401 wrong password; 503 no DAMPF_PASSWORD set
+/// GET  api/dampf/games?platform={system}  with "Authorization: Bearer {ticket}" → AppInfo per game (401: sign in again)
+/// GET  api/apps/dampf/downloader/{rid}/info, download/dampf/{rid}: Dampf itself, as for a game's downloader
+/// </code>
+/// </remarks>
+public static class Dampf
+{
+    /// <summary>The app name Dampf is built and updated under; no game can have it.</summary>
+    public const string Name = "dampf";
+
+    public const string DisplayName = "Dampf";
+
+    /// <summary>
+    /// The ticket for <paramref name="password"/>: what the server hands out at sign-in and Dampf keeps (not the
+    /// password itself). It follows from the password, so a new password makes every old ticket invalid.
+    /// </summary>
+    public static string TicketFor(string password)
+        => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password), "Dampf ticket"u8));
+}
+
+/// <summary>Dampf's sign-in: the server's Dampf password.</summary>
+public sealed record DampfSignIn
+{
+    public required string Password { get; init; }
+}
+
+/// <summary>The answer to a good sign-in: the ticket to send with every list of games (see <see cref="Dampf.TicketFor"/>).</summary>
+public sealed record DampfTicket
+{
+    public required string Ticket { get; init; }
+}
+
 /// <summary>JSON for everything above, generated at compile time (works in trimmed programs).</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(AppInfo))]
@@ -135,6 +174,8 @@ public sealed record Branding
 [JsonSerializable(typeof(SessionReport))]
 [JsonSerializable(typeof(DownloaderInfo))]
 [JsonSerializable(typeof(Branding))]
+[JsonSerializable(typeof(DampfSignIn))]
+[JsonSerializable(typeof(DampfTicket))]
 [JsonSerializable(typeof(Publishing.AppSettings))]
 [JsonSerializable(typeof(Publishing.CurrentBuildRecord))]
 [JsonSerializable(typeof(Client.InstallState))]
