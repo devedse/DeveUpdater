@@ -86,6 +86,10 @@ public sealed partial class DampfViewModel : ObservableObject
             SettingsProblem = $"{DampfSettings.FileName} could not be read ({problem}). Dampf leaves it as it is; fix it and start Dampf again.";
             SignInProblem = SettingsProblem;
         }
+        else if (File.Exists(_settingsPath) && DampfSettings.Relative(_settings.GamesFolder, _baseDirectory) is var relative && relative != _settings.GamesFolder)
+        {
+            Change(s => s); // a games folder below Dampf's is written relative to it (saving does that)
+        }
 
         _page = DampfPage.SignIn; // every start begins at the station: the train leaves (after the password, the first time)
         ApplySound();
@@ -420,6 +424,7 @@ public sealed partial class DampfViewModel : ObservableObject
         PublicKey = _context.PublicKey,
         Library = Library,
         InstallDirectoryOverride = Path.Combine(Library, game.Name),
+        RemembersInstallDirectory = false,
         ProgramDirectory = null,
         Arguments = [],
         SettingsPath = Path.Combine(_dataDirectory, "games", game.Name, "settings.json"),
@@ -772,7 +777,8 @@ public sealed partial class DampfViewModel : ObservableObject
         }
         else
         {
-            _settings = change(onDisk is { } read ? Scrub(read) : _settings);
+            var changed = change(onDisk is { } read ? Scrub(read) : _settings);
+            _settings = changed with { GamesFolder = DampfSettings.Relative(changed.GamesFolder, _baseDirectory) };
             _settings.Save(_settingsPath);
         }
 

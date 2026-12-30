@@ -75,7 +75,8 @@ admin password or Dampf's sign-in; each game's own page and downloads stay publi
 Games go into the `Games` folder next to Dampf, each in its own folder named after the game (installs made with a
 game's own downloader are not looked at). All of Dampf's settings are in `dampf-settings.json` next to it (its other
 data in `.dampf` beside it), so the folder can be copied or moved as a whole; set `gamesFolder` there to put the games
-elsewhere (a folder next to Dampf, or a full path) and start Dampf again. Nothing is kept in the registry except
+elsewhere and start Dampf again. A folder below Dampf's is written relative to it (`Games`, `My/Games`); one elsewhere
+(another disk) stays a full path. No other full paths are kept. Nothing is kept in the registry except
 "start with Windows". When Dampf's folder cannot be written (Program Files), the settings are in
 `%LOCALAPPDATA%\Dampf` (`~/.local/share/Dampf`). One game updates at a
 time, the others wait in line. Every start begins at the station: the train toots and leaves (started with the

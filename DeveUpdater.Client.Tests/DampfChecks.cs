@@ -212,6 +212,9 @@ internal static class DampfChecks
         Await(waiting);
         Check(lowbeam.Main.State == ScreenState.UpToDate && friday.Main.State == ScreenState.UpToDate, "both are installed, one after the other");
         Check(File.Exists(Path.Combine(model.Library, "lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in Games");
+        string gameSettings = Path.Combine(home.Path, "dampf", "games", "lowbeam", "settings.json");
+        Check(!File.Exists(gameSettings) || !File.ReadAllText(gameSettings).Contains("installDirectory", StringComparison.OrdinalIgnoreCase),
+            "no full path is kept for a game (Dampf's folder can be moved)");
 
         // A new build of Lowbeam where only part of the big file changed: downloaded and built from what is there.
         var old = TestFolder.Random(6_000_000, "lowbeam".Length + 7);
@@ -433,6 +436,21 @@ internal static class DampfChecks
               && DampfSettings.ResolveFolder(Path.Combine(root, "Elsewhere"), folder) == Path.Combine(root, "Elsewhere")
               && DampfSettings.ResolveFolder("~/Spiele", folder) == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Spiele"),
             "gamesFolder is a folder next to Dampf, a full path, or one in the home folder (~)");
+
+        Check(DampfSettings.Relative(Path.Combine(folder, "MyGames"), folder) == "MyGames"
+              && DampfSettings.Relative(Path.Combine(folder, "My", "Games"), folder) == "My/Games"
+              && DampfSettings.Relative(Path.Combine(root, "Elsewhere"), folder) == Path.Combine(root, "Elsewhere")
+              && DampfSettings.Relative("Games", folder) == "Games",
+            "a games folder below Dampf's is written relative to it; one elsewhere stays a full path");
+
+        new DampfSettings { GamesFolder = Path.Combine(folder, "MyGames") }.Save(file);
+        var context0 = new ClientContext { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, Server = FakeServer.Address, ProgramDirectory = null };
+        var normalised = new DampfViewModel(context0, file);
+        Check(DampfSettings.Load(file).GamesFolder == "MyGames" && normalised.Library == Path.Combine(folder, "MyGames"),
+            "a full path below Dampf's folder in the file becomes relative when Dampf starts (the same folder)");
+        new DampfSettings { GamesFolder = Path.Combine(root, "Elsewhere") }.Save(file);
+        _ = new DampfViewModel(context0, file);
+        Check(DampfSettings.Load(file).GamesFolder == Path.Combine(root, "Elsewhere"), "one elsewhere is left as it is");
 
         new DampfSettings().Save(file);
         string text = File.ReadAllText(file);

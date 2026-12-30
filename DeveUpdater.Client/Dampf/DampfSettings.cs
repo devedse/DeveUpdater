@@ -69,9 +69,9 @@ public sealed record DampfSettings
     /// <summary>What the top of the file says (JSON comments, which Dampf skips when reading).</summary>
     private const string Header = """
         // Dampf's settings. Change them here, then start Dampf again.
-        //   gamesFolder:  where games are installed, each in its own folder. A folder next to Dampf ("Games"),
-        //                 or a full path ("D:\\Games", "/home/me/Games"). Games in the old folder are not moved:
-        //                 move them along yourself, or Dampf installs them again.
+        //   gamesFolder:  where games are installed, each in its own folder: a folder below Dampf's, written
+        //                 relative to it ("Games"), or a full path elsewhere ("D:\\Games"). Games in the old
+        //                 folder are not moved: move them along yourself, or Dampf installs them again.
         //   updateGames, updateDampfItself, tray, startWithSystem, sound, volume (0 to 1), smoke: as in Settings.
         //   ticket:       Dampf's sign-in (not the password). Remove it to be asked for the password again.
 
@@ -181,6 +181,37 @@ public sealed record DampfSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return false; // only a convenience: Dampf works without them
+        }
+    }
+
+    /// <summary>
+    /// How <paramref name="folder"/> is written in the file: relative to <paramref name="baseDirectory"/> (Dampf's
+    /// folder) when it is below it ("Games", "Games/Old", with forward slashes, which Windows understands too), so the
+    /// whole folder can be moved; as it is when it is anywhere else (another disk, or beside Dampf's folder).
+    /// </summary>
+    public static string Relative(string? folder, string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return "Games";
+        }
+
+        try
+        {
+            string full = ResolveFolder(folder, baseDirectory), root = Path.GetFullPath(baseDirectory);
+            string relative = Path.GetRelativePath(root, full);
+            bool below = !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && !relative.StartsWith("../", StringComparison.Ordinal);
+            if (!below)
+            {
+                return folder; // elsewhere: a full path (or what was written, such as ~/Games)
+            }
+
+            return OperatingSystem.IsWindows() ? relative.Replace('\\', '/') : relative;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return folder;
         }
     }
 

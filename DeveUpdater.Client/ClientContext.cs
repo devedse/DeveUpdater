@@ -122,7 +122,19 @@ public sealed record ClientContext
     }
 
     /// <summary>Remembers <paramref name="folder"/> as the install folder (after choosing it, and after installing there).</summary>
-    public void RememberInstallDirectory(string folder) => Remember(s => s with { InstallDirectory = folder });
+    public void RememberInstallDirectory(string folder)
+    {
+        if (RemembersInstallDirectory)
+        {
+            Remember(s => s with { InstallDirectory = folder });
+        }
+    }
+
+    /// <summary>
+    /// Whether the install folder is remembered (a game's own downloader: yes). Dampf decides it from its games folder
+    /// every time, so no full path ends up in its files (its folder can be moved).
+    /// </summary>
+    public bool RemembersInstallDirectory { get; init; } = true;
 
     /// <summary>Whether the player chose to keep this downloader rather than switch to one made for their processor.</summary>
     public bool KeepsThisDownloader => ClientSettings.Load(SettingsPath).KeepDownloader == System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
