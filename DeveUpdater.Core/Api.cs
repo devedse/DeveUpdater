@@ -49,6 +49,12 @@ public sealed record AppInfo
     /// writes them (saves, logs, settings), also when an older build still contained them.
     /// </summary>
     public string? Ignore { get; init; }
+
+    /// <summary>
+    /// A short fingerprint of the game's icon, in Dampf's list of games: it changes when the icon does (a new icon.ico,
+    /// or a build whose program has another icon), so Dampf fetches the icon again then, and only then.
+    /// </summary>
+    public string? Icon { get; init; }
 }
 
 /// <summary>
@@ -167,6 +173,22 @@ public sealed record DampfTicket
     public required string Ticket { get; init; }
 }
 
+/// <summary>
+/// What the uploader changes about a game (PUT api/admin/apps/{game}/settings): what is set here is saved into its
+/// settings.json, the rest stays. <see cref="Launch"/> is for the build of <see cref="Platform"/> (the one uploaded).
+/// </summary>
+public sealed record AppSettingsChange
+{
+    /// <summary>The name players see.</summary>
+    public string? DisplayName { get; init; }
+
+    /// <summary>The system whose build <see cref="Launch"/> is for (win-x64, linux-x64, …).</summary>
+    public string? Platform { get; init; }
+
+    /// <summary>The program that starts the game, as a path in the build ("MyGame.exe", "Binaries/Win64/MyGame.exe").</summary>
+    public string? Launch { get; init; }
+}
+
 /// <summary>JSON for everything above, generated at compile time (works in trimmed programs).</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(AppInfo))]
@@ -176,6 +198,7 @@ public sealed record DampfTicket
 [JsonSerializable(typeof(Branding))]
 [JsonSerializable(typeof(DampfSignIn))]
 [JsonSerializable(typeof(DampfTicket))]
+[JsonSerializable(typeof(AppSettingsChange))]
 [JsonSerializable(typeof(Publishing.AppSettings))]
 [JsonSerializable(typeof(Publishing.CurrentBuildRecord))]
 [JsonSerializable(typeof(Client.InstallState))]

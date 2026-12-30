@@ -56,6 +56,38 @@
 </ul>
 <p>That's it. deveupdater sees from the game's program which system the build is for (Windows or Linux, x64 or ARM)
 and sends only what changed. Add <code class="i">--dry-run</code> to see what it would send first.</p>
+
+<h2>3. The game's program, icon and name</h2>
+<p>Give these with the first upload of a game; they are kept, so later uploads don't need them (give them again to
+change them).</p>
+<div class="label">Windows, all three</div>
+<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --launch "MyGame.exe" --icon icon.png --name "My Game" --password ******</code><button data-copy>Copy</button></div>
+<ul>
+  <li><b>--launch</b>: the program that starts the game, as a path in the build folder, like
+    <code class="i">MyGame.exe</code> or <code class="i">Binaries/Win64/MyGame-Win64-Shipping.exe</code>. Without it,
+    deveupdater takes the one program at the top of the build (helpers such as
+    <code class="i">UnityCrashHandler64.exe</code> or Godot's <code class="i">MyGame.console.exe</code> don't count).
+    When it can't tell which one it is, the upload stops before sending anything and lists the programs it found:
+    then add <code class="i">--launch</code>. It is kept for the build of that system (a Linux build has its own).</li>
+  <li><b>--icon</b>: the icon players see in Dampf, a square <code class="i">.png</code> (256×256 looks best) or an
+    <code class="i">.ico</code> file. Without it, players see the icon of the game's program, if it has one.</li>
+  <li><b>--name</b>: the name players see. Without it, NAME.</li>
+</ul>
+
+<h2>4. A build for every system (strongly advised)</h2>
+<p>Upload the game for Windows and Linux, both x64 and ARM: <code class="i">win-x64</code>,
+<code class="i">win-arm64</code>, <code class="i">linux-x64</code> and <code class="i">linux-arm64</code>. Every player then
+gets a build made for their PC. Without one for their system, Dampf offers one that only runs with help (on Linux the
+Windows build through Proton or Wine, on ARM the x64 build through emulation), which is slower and doesn't always work.
+What the builds share is sent and stored once, so the extra systems cost little.</p>
+<p>Build the game for each system (in Unreal and Unity, a build target or platform per system), then upload each build
+folder under the same NAME. deveupdater sees which system each one is for:</p>
+<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --dir Build\Windows-x64 --password ******
+.\deveupdater.exe upload --server {{server}} --app NAME --dir Build\Windows-ARM64 --password ******
+.\deveupdater.exe upload --server {{server}} --app NAME --dir Build\Linux-x64 --password ******
+.\deveupdater.exe upload --server {{server}} --app NAME --dir Build\Linux-ARM64 --password ******</code><button data-copy>Copy</button></div>
+<p class="note">A build whose programs don't say which system they are for needs <code class="i">--platform win-x64</code>
+(or <code class="i">win-arm64</code>, <code class="i">linux-x64</code>, <code class="i">linux-arm64</code>).</p>
 </main>
 <script src="visitor.js"></script>
 <script>

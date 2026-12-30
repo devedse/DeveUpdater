@@ -61,6 +61,27 @@ public static class Icons
         return (Default, "default");
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Key, string Stamp)> s_stamps = new();
+
+    /// <summary>
+    /// A short fingerprint of <paramref name="game"/>'s icon (see <see cref="Core.AppInfo.Icon"/>). Worked out again only
+    /// when what it comes from changes (icon.ico, or one of the game's builds), since Dampf asks every minute.
+    /// </summary>
+    public static string Stamp(GameView game)
+    {
+        string icon = game.Main.Store.IconPath;
+        var file = new FileInfo(icon);
+        string key = (file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-") + "|" + string.Join(",", game.Slots.Select(s => s.Store.Current?.Fingerprint));
+        if (s_stamps.TryGetValue(game.Name, out var known) && known.Key == key)
+        {
+            return known.Stamp;
+        }
+
+        string stamp = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(For(game).Ico))[..12];
+        s_stamps[game.Name] = (key, stamp);
+        return stamp;
+    }
+
     /// <summary>The largest image of an .ico file when it is a PNG (as modern icons are), for the dashboard; otherwise null.</summary>
     public static byte[]? LargestPng(byte[] ico) => IcoFile.LargestPng(ico);
 

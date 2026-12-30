@@ -3,81 +3,67 @@ using DeveUpdater.Core.Client;
 namespace DeveUpdater.Client.Dampf;
 
 /// <summary>
-/// One update as a trip along the status bar's line, from the left (it starts) to the right (it is done), for the
-/// little train and the track gang. Each step of the update has its own stretch: asking the server and looking at the
-/// player's files first; then the long stretch where the train brings what is downloaded while the track gang, on a
-/// second track, builds the rest from the player's own files (both at once, each at its own pace); then the signal,
-/// which clears once both are done; then putting the new files in place, up to the end of the line.
+/// One update as the building of a line to the new version, for the status bar (see
+/// <see cref="Controls.ProgressTrain"/>). Each step of the update is a crew working its way along the whole line,
+/// in the order the steps come: the ground crew while Dampf looks at the files the player already has (quick when
+/// there are none), the track gang while the new parts are downloaded and the rest is built from the player's own
+/// files (both at once: the gang is as far as both together), and the train when the line is finished, while the new
+/// files are put in place. Asking the server needs no crew: it takes a moment.
 /// </summary>
 /// <remarks>
-/// Nothing ever goes back during one trip: a step that starts over (a newer build was published meanwhile, a few parts
-/// are downloaded again) waits where it is until it gets further than that.
+/// Nothing ever goes back during one update: a step that starts over (a newer build was published meanwhile, a few
+/// parts are downloaded again) waits where it is until it gets further than that. A step that comes means the ones
+/// before it are done.
 /// </remarks>
 public sealed class Trip
 {
-    /// <summary>Where the downloading and building start, as a part of the whole line.</summary>
-    public const double WorkStart = 0.14;
+    /// <summary>How far the ground crew is, 0 to 1; -1 before it starts.</summary>
+    public double Ground { get; private set; } = -1;
 
-    /// <summary>Where the signal stands: the end of the downloading and building.</summary>
-    public const double WorkEnd = 0.84;
+    /// <summary>How far the track gang is (downloading and building from the player's files together), 0 to 1; -1 before it starts.</summary>
+    public double Track { get; private set; } = -1;
 
-    /// <summary>How far along the line the train is, 0 (the start) to 1 (done).</summary>
+    /// <summary>How far the train is along the line (putting the new files in place), 0 to 1.</summary>
     public double Train { get; private set; }
 
-    /// <summary>
-    /// How far the track gang is along its stretch (the downloading and building), 0 to 1; -1 when nothing on this trip
-    /// is built from the player's files.
-    /// </summary>
-    public double Gang { get; private set; } = -1;
-
-    /// <summary>Whether the signal shows the way is clear: downloading and building are both done.</summary>
+    /// <summary>Whether the signal shows the way is clear: the line is finished.</summary>
     public bool Clear { get; private set; }
 
-    /// <summary>A new trip: back to the start, no gang, the signal at stop.</summary>
+    /// <summary>A new update: nothing built yet.</summary>
     public void Reset()
     {
+        Ground = Track = -1;
         Train = 0;
-        Gang = -1;
         Clear = false;
     }
 
     /// <summary>Moves on with a progress report of the update.</summary>
     public void Report(UpdateProgress progress)
     {
-        double target;
         switch (progress.Stage)
         {
             case UpdateStage.Checking:
-                target = 0;
                 break;
             case UpdateStage.Scanning:
-                target = WorkStart * progress.Fraction;
+                Ground = Math.Max(Ground, progress.Fraction);
                 break;
             case UpdateStage.Downloading:
-                target = Along(progress.Fraction);
-                if (progress.BuildTotal > 0)
-                {
-                    Gang = Math.Max(Gang, progress.BuildFraction); // building at the same time
-                }
-
-                break;
             case UpdateStage.Building:
-                target = WorkEnd; // nothing to download: the train goes up to the signal and waits for the gang
-                Gang = Math.Max(Gang, progress.Fraction);
+                Ground = 1;
+                long total = progress.Total + (progress.Stage == UpdateStage.Downloading ? progress.BuildTotal : 0);
+                long done = progress.Done + (progress.Stage == UpdateStage.Downloading ? progress.BuildDone : 0);
+                Track = Math.Max(Track, total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0);
                 break;
             default:
-                Clear = true;
-                if (Gang >= 0)
+                Ground = 1;
+                if (Track >= 0)
                 {
-                    Gang = 1;
+                    Track = 1;
                 }
 
-                target = WorkEnd + ((1 - WorkEnd) * progress.Fraction);
+                Clear = true;
+                Train = Math.Max(Train, progress.Fraction);
                 break;
         }
-
-        Train = Math.Max(Train, target);
     }
-
-    private static double Along(double fraction) => WorkStart + ((WorkEnd - WorkStart) * fraction);
 }

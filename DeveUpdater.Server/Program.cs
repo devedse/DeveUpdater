@@ -180,7 +180,7 @@ api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dam
         return Results.Text(dampf.Enabled ? "Sign in to Dampf first: the password has changed or was never given." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform)).OfType<AppInfo>()
+    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g) } : null).OfType<AppInfo>()
         .OrderBy(g => g.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
     return Results.Json(games, DeveUpdaterJson.Default.ListAppInfo);
 });
@@ -446,6 +446,131 @@ admin.MapPost("/apps/{name}/uploads", async (string name, HttpContext context) =
         return Results.Conflict(e.Message);
     }
 });
+// A game's settings for whoever uploads it (they may have no access to the server's files): the name players see,
+// the program that starts the build of a system, and the icon. Saved into apps/{game}/ (settings.json, icon.ico), like
+// writing those files by hand, and applied to the current builds right away. {name} may be "{game}@{system}".
+string? GameNameOf(string name) => Platforms.SplitSlotKey(name).Game is var game && AppCatalog.IsValidName(game) && !AppCatalog.IsReservedName(game) ? game : null;
+string SettingsFileOf(string game) => Path.Combine(options.DataDirectory, "apps", game, "settings.json");
+async Task ApplySettingsAsync(string game)
+{
+    if (catalog.FindGame(game) is { } g)
+    {
+        await Task.Run(() =>
+        {
+            foreach (var slot in g.Slots)
+            {
+                catalog.ApplySettingsNow(slot);
+            }
+        });
+    }
+}
+
+admin.MapGet("/apps/{name}/settings", (string name) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    var settings = AppSettings.Load(SettingsFileOf(game), out var problem);
+    return problem != null ? Results.Conflict(problem) : Results.Json(settings, DeveUpdaterJson.Default.AppSettings);
+});
+admin.MapPut("/apps/{name}/settings", async (string name, HttpContext context) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    AppSettingsChange? change;
+    try
+    {
+        change = await JsonSerializer.DeserializeAsync(context.Request.Body, DeveUpdaterJson.Default.AppSettingsChange, context.RequestAborted);
+    }
+    catch (JsonException e)
+    {
+        return Results.BadRequest("Not the settings: " + e.Message);
+    }
+
+    if (change == null)
+    {
+        return Results.BadRequest("No settings.");
+    }
+
+    string? displayName = change.DisplayName?.Trim();
+    if (displayName is { } shown && (shown.Length is 0 or > 100 || shown.Any(char.IsControl)))
+    {
+        return Results.BadRequest("The name players see is 1 to 100 characters long, on one line.");
+    }
+
+    string? launch = change.Launch?.Replace('\\', '/').Trim().TrimStart('/');
+    if (launch is { } program && (program.Length is 0 or > 400 || program.Split('/').Any(part => part is "" or "." or "..") || program.Contains(':') || program.Any(char.IsControl)))
+    {
+        return Results.BadRequest($"The program to start is a path in the build, like MyGame.exe or Binaries/Win64/MyGame.exe; not {change.Launch}.");
+    }
+
+    if (launch != null && change.Platform is { } platform && !Platforms.IsValid(platform))
+    {
+        return Results.BadRequest($"{platform} is not a system: win-x64, win-arm64, linux-x64 or linux-arm64.");
+    }
+
+    string file = SettingsFileOf(game);
+    var settings = AppSettings.Load(file, out var problem);
+    if (problem != null)
+    {
+        return Results.Conflict($"The game's settings.json on the server cannot be read, so it is left as it is: fix or remove it there first. ({problem})");
+    }
+
+    if (displayName != null)
+    {
+        settings = settings with { DisplayName = displayName };
+    }
+
+    if (launch != null)
+    {
+        if (change.Platform is { } system)
+        {
+            var platforms = new Dictionary<string, AppSettings>(settings.Platforms ?? []);
+            platforms[system] = (platforms.GetValueOrDefault(system) ?? new AppSettings()) with { Launch = launch };
+            settings = settings with { Platforms = platforms };
+        }
+        else
+        {
+            settings = settings with { Launch = launch };
+        }
+    }
+
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    string temporary = file + ".new";
+    await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(settings, DeveUpdaterJson.Default.AppSettings), context.RequestAborted);
+    File.Move(temporary, file, overwrite: true);
+    await ApplySettingsAsync(game);
+    return Results.Json(settings, DeveUpdaterJson.Default.AppSettings);
+});
+admin.MapPut("/apps/{name}/icon", async (string name, HttpContext context) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    if (await ReadSmallBodyAsync(context, 2 << 20) is not { } body)
+    {
+        return Results.Text("An icon is at most 2 MB.", statusCode: StatusCodes.Status413PayloadTooLarge);
+    }
+
+    if (IcoFile.From(body) is not { } ico)
+    {
+        return Results.BadRequest("That is not an icon: give an .ico file, or a .png (square, 256x256 looks best).");
+    }
+
+    string file = Path.Combine(options.DataDirectory, "apps", game, "icon.ico");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    await File.WriteAllBytesAsync(file + ".new", ico, context.RequestAborted);
+    File.Move(file + ".new", file, overwrite: true);
+    return Results.Text("Saved: players see the new icon.", "text/plain; charset=utf-8");
+});
+
 // The app's ignore list (the same for all its builds; {name} may be "{app}@{system}").
 admin.MapGet("/apps/{name}/ignore", (string name)
     => Results.Text(catalog.FindGame(Platforms.SplitSlotKey(name).Game)?.Main.Store.Ignore.Text ?? string.Empty, "text/plain; charset=utf-8"));

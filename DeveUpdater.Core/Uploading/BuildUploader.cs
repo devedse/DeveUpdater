@@ -60,6 +60,18 @@ public sealed record UploadOptions
 
     /// <summary>The uploader's own program file, left out of the build when it is in the folder (default: this process).</summary>
     public string? Program { get; init; } = Environment.ProcessPath;
+
+    /// <summary>The program that starts the game, as a path in the build (saved for this system's build); null: as set, or the guess.</summary>
+    public string? Launch { get; init; }
+
+    /// <summary>The name players see; null: as it is.</summary>
+    public string? DisplayName { get; init; }
+
+    /// <summary>The game's icon: an .ico, or a .png (see <see cref="IcoFile.From"/>); null: as it is.</summary>
+    public byte[]? Icon { get; init; }
+
+    /// <summary>Stop before uploading when it is not clear which program starts the game (tests of other things turn it off).</summary>
+    public bool CheckLaunch { get; init; } = true;
 }
 
 /// <summary>
@@ -132,11 +144,95 @@ public sealed class BuildUploader : IDisposable
         return string.Equals(full, Path.GetFullPath(program), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Uploads the folder and returns the final status (published).</summary>
-    /// <exception cref="UpdateException">The server refused or could not be reached; the message says why.</exception>
+    /// <summary>The program players' Dampf starts, as found before uploading (see <see cref="FindLaunchAsync"/>).</summary>
+    public string? Launch { get; private set; }
+
+    /// <summary>
+    /// Which program will start the game: <see cref="UploadOptions.Launch"/>, else what the game's settings on the
+    /// server say for this system, else the guess (see <see cref="LaunchDetector"/>); with the reason when it cannot tell.
+    /// Looks at the names of the files only (and the first bytes of the ones at the top), so it is quick.
+    /// </summary>
+    public async Task<(string? Launch, string? Problem)> FindLaunchAsync(CancellationToken token = default)
+    {
+        string? configured = _options.Launch;
+        if (configured == null)
+        {
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/settings"), token).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+            {
+                configured = (await ReadJsonAsync(response, DeveUpdaterJson.Default.AppSettings, token).ConfigureAwait(false)).For(_options.Platform).Launch;
+            }
+            else if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.Conflict)
+            {
+                await EnsureSuccessAsync(response).ConfigureAwait(false); // the password, or a broken settings.json: say so now
+            }
+        }
+
+        var files = BuildIndexer.ListFiles(_options.Folder, p => IsSelf(p) || BuildPaths.IsStateFolder(p))
+            .Select(f => (f.Path, Executable: f.Path.Count(c => c == '/') <= 1 && StartsLikeAProgram(f.FullPath)))
+            .ToList();
+        string? launch = LaunchDetector.Choose(files, configured, out string? problem);
+        if (_options.Launch != null && launch != _options.Launch.Replace('\\', '/').TrimStart('/'))
+        {
+            var programs = LaunchDetector.Programs(files);
+            return (null, $"--launch {_options.Launch} is not a file in the build." + (programs.Count > 0 ? $" Programs in the build: {string.Join(", ", programs.Take(6))}." : string.Empty));
+        }
+
+        return (launch, launch == null ? problem : null);
+    }
+
+    private static bool StartsLikeAProgram(string path)
+    {
+        try
+        {
+            Span<byte> start = stackalloc byte[4];
+            using var file = File.OpenRead(path);
+            int read = file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false);
+            return ExecutableDetector.LooksExecutable(start[..read]);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Saves the name players see, the program to start (for this system's build) and the icon, as far as given.</summary>
+    private async Task SaveSettingsAsync(CancellationToken token)
+    {
+        string game = Uri.EscapeDataString(_options.App);
+        if (_options.DisplayName != null || _options.Launch != null)
+        {
+            var change = new AppSettingsChange { DisplayName = _options.DisplayName, Platform = _options.Launch == null ? null : _options.Platform, Launch = _options.Launch };
+            using var content = JsonContent.Create(change, DeveUpdaterJson.Default.AppSettingsChange);
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/settings") { Content = content }, token).ConfigureAwait(false);
+            await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
+        }
+
+        if (_options.Icon is { } icon)
+        {
+            using var content = new ByteArrayContent(icon);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/icon") { Content = content }, token).ConfigureAwait(false);
+            await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
+        }
+    }
+
+    private static Task EnsureSettingsSavedAsync(HttpResponseMessage response)
+        => response.StatusCode == HttpStatusCode.NotFound
+            ? throw new UpdateException("This server cannot save a game's name, program or icon yet: update the server first (or leave out --launch, --icon and --name).")
+            : EnsureSuccessAsync(response);
+
+    /// <summary>
+    /// Uploads the folder and returns the final status (published). First it checks which program will start the game
+    /// (a game players cannot start is not uploaded), and saves the name, program and icon it was given.
+    /// </summary>
+    /// <exception cref="UpdateException">The server refused or could not be reached, or it is not clear which program starts the game; the message says why.</exception>
     public async Task<UploadStatus> UploadAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
     {
         CheckNames();
+        var (launch, problem) = await FindLaunchAsync(token).ConfigureAwait(false);
+        Launch = launch ?? (_options.CheckLaunch ? throw new UpdateException("Which program starts the game? " + problem) : null);
+        await SaveSettingsAsync(token).ConfigureAwait(false);
 
         // 1. Hash the build.
         var (info, index) = await HashAsync(progress, token).ConfigureAwait(false);
@@ -193,6 +289,8 @@ public sealed class BuildUploader : IDisposable
     public async Task<UploadPreview> PreviewAsync(IProgress<UploadProgress>? progress = null, CancellationToken token = default)
     {
         CheckNames();
+        var (launch, problem) = await FindLaunchAsync(token).ConfigureAwait(false);
+        Launch = launch;
         var (_, index) = await HashAsync(progress, token).ConfigureAwait(false);
         progress?.Report(new UploadProgress(UploadStage.Comparing, 0, 0, "The server compares the build with what it already has"));
         using var content = new ByteArrayContent(index.ToBytes());
@@ -201,7 +299,12 @@ public sealed class BuildUploader : IDisposable
         await EnsureSuccessAsync(response).ConfigureAwait(false);
         var preview = await ReadJsonAsync(response, DeveUpdaterJson.Default.UploadPreview, token).ConfigureAwait(false);
         var known = preview.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
-        return preview with { Files = [.. preview.Files, .. Ignored.Where(i => !known.Contains(i.Path)).Select(i => new FileDifference(i.Path, FileChange.Ignored, i.Size, 0, 0))] };
+        return preview with
+        {
+            Files = [.. preview.Files, .. Ignored.Where(i => !known.Contains(i.Path)).Select(i => new FileDifference(i.Path, FileChange.Ignored, i.Size, 0, 0))],
+            Launch = launch, // with --launch, as it would be after the upload
+            LaunchProblem = launch == null ? problem : null,
+        };
     }
 
     /// <summary>The files the app's ignore list (.dupignore on the server) leaves out, with their sizes; known after hashing.</summary>

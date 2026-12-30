@@ -410,7 +410,12 @@ public sealed partial class DampfViewModel : ObservableObject
             }
             else if (info != null)
             {
+                bool newIcon = info.Icon != null && info.Icon != game.Info?.Icon;
                 game.Info = info;
+                if (newIcon)
+                {
+                    _ = LoadArtAsync(game); // a new icon on the server: fetched again (not every minute)
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ public static class Program
         deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files] [--platform SYSTEM] [--dampf-password PASSWORD]
         deveupdater play    --dir FOLDER
         deveupdater upload  --server URL --app NAME [--dir BUILD] [--platform SYSTEM [--force]] [--no-compression]
+                            [--launch PATH] [--icon FILE] [--name "NAME PLAYERS SEE"]
         deveupdater verify  --dir FOLDER
 
         --dry-run (update, upload)   only say what would happen, per file; change nothing
@@ -38,6 +39,12 @@ public static class Program
                                      list and the shell history)
         --dampf-password PASSWORD    check, update: the server's Dampf password (the games are only for Dampf).
                                      Better: set DEVEUPDATER_DAMPF_PASSWORD
+        --launch PATH                upload: the program that starts the game, as a path in BUILD (MyGame.exe,
+                                     Binaries/Win64/MyGame.exe). Kept for this system's build; without it, the
+                                     one at the top of BUILD (the upload stops when it cannot tell which)
+        --icon FILE                  upload: the game's icon, an .ico or a .png (square, 256x256); without it, the
+                                     icon of the program that starts the game
+        --name "NAME PLAYERS SEE"    upload: the game's name as players see it in Dampf; without it, NAME
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -63,7 +70,7 @@ public static class Program
         ["update"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], ["--check-all-files", "--dry-run", "--all"]),
         ["play"] = (["--dir"], []),
         ["verify"] = (["--dir"], []),
-        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform"], ["--no-compression", "--dry-run", "--all", "--force"]),
+        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name"], ["--no-compression", "--dry-run", "--all", "--force"]),
     };
 
     /// <summary>What goes after an option that takes a value, in messages.</summary>
@@ -75,6 +82,9 @@ public static class Program
         "--key" => "BASE64",
         "--platform" => "SYSTEM",
         "--password" or "--dampf-password" => "PASSWORD",
+        "--launch" => "PATH",
+        "--icon" => "FILE",
+        "--name" => "\"NAME PLAYERS SEE\"",
         _ => "VALUE",
     };
 
@@ -249,7 +259,7 @@ public static class Program
 
         if (command == "upload")
         {
-            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), token);
+            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name")), token);
         }
 
         platform ??= Platforms.Current;
@@ -408,11 +418,39 @@ public static class Program
         return result.Problems.Count == 0 && containers.Count == 0 ? 0 : 3;
     }
 
-    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force, CancellationToken token)
+    private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force,
+        (string? Launch, string? Icon, string? Name) game, CancellationToken token)
     {
         if (!Directory.Exists(folder))
         {
             Console.Error.WriteLine($"{folder} does not exist.");
+            return 2;
+        }
+
+        // The icon: an .ico, or a .png (made into one).
+        byte[]? icon = null;
+        if (game.Icon is { } iconFile)
+        {
+            try
+            {
+                icon = IcoFile.From(await File.ReadAllBytesAsync(iconFile, token));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"--icon {iconFile} cannot be read: {e.Message}");
+                return 2;
+            }
+
+            if (icon == null)
+            {
+                Console.Error.WriteLine($"--icon {iconFile} is not an icon: give an .ico file, or a .png (square, 256x256 looks best).");
+                return 2;
+            }
+        }
+
+        if (game.Name is { } name && (name.Trim().Length is 0 or > 100))
+        {
+            Console.Error.WriteLine("--name is the name players see: 1 to 100 characters.");
             return 2;
         }
 
@@ -452,7 +490,18 @@ public static class Program
             return 2;
         }
 
-        using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions { Server = server, App = app, Platform = platform, Password = password, Folder = folder, Compress = compress });
+        using var uploader = new Core.Uploading.BuildUploader(new Core.Uploading.UploadOptions
+        {
+            Server = server,
+            App = app,
+            Platform = platform,
+            Password = password,
+            Folder = folder,
+            Compress = compress,
+            Launch = game.Launch,
+            Icon = icon,
+            DisplayName = game.Name?.Trim(),
+        });
         string what = $"the {Platforms.Label(platform)} build of {app}";
         Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");
         foreach (var path in uploader.LeftOut)
@@ -468,7 +517,7 @@ public static class Program
                 : preview.ComparedWith is { } other ? $"{what} is not on the server yet; the upload would create it, compared with the {other} build (what they share is not sent):"
                 : $"{what} is not on the server yet; the upload would create it:");
             PrintDifferences(preview.Files, all, "send");
-            Console.WriteLine($"  Downloaders would start: {preview.Launch ?? "(unknown) " + preview.LaunchProblem}");
+            Console.WriteLine(preview.Launch != null ? $"  Players' Dampf would start: {preview.Launch}" : $"  Which program starts the game? {preview.LaunchProblem}");
             Console.WriteLine(preview.Identical
                 ? "Nothing would change: this is exactly the current build."
                 : $"The upload would send {Format.Bytes(preview.NeededBytes)} (before compression); {Format.Bytes(preview.ReusedBytes)} of the {Format.Bytes(preview.BuildBytes)} build is already on the server.");
@@ -485,6 +534,12 @@ public static class Program
 
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
         Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
+        Console.WriteLine($"Players' Dampf starts {uploader.Launch}" + (game.Launch == null ? " (--launch chooses another)." : "."));
+        if (game.Name != null || icon != null)
+        {
+            Console.WriteLine("Saved" + (game.Name != null ? $" the name \"{game.Name.Trim()}\"" : string.Empty) + (game.Name != null && icon != null ? " and" : string.Empty) + (icon != null ? " the icon" : string.Empty) + ".");
+        }
+
         return 0;
     }
 

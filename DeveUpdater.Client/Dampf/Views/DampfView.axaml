@@ -148,9 +148,10 @@
       <Border Grid.Row="4" Background="#0f1318">
         <Grid ColumnDefinitions="*,Auto" Margin="16,0,20,0">
           <c:ProgressTrain x:Name="StripTrain" Height="66" VerticalAlignment="Bottom" Margin="0,0,24,3"
-                           Trip="{Binding Busy.TrainAt, FallbackValue=0}" Gang="{Binding Busy.GangAt, FallbackValue=-1}" Clear="{Binding Busy.SignalClear, FallbackValue=False}"
-                           Running="{Binding HasBusy}" Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" GangPace="{Binding Busy.BuildNeedle, FallbackValue=0}"
-                           ToolTip.Tip="An update is one trip from left to right. The train brings what is downloaded; the track gang behind it builds the rest from the files you already have. The signal clears when both are done, then the new files are put in place." />
+                           Ground="{Binding Busy.GroundAt, FallbackValue=-1}" Track="{Binding Busy.TrackAt, FallbackValue=-1}" Trip="{Binding Busy.TrainAt, FallbackValue=0}"
+                           Clear="{Binding Busy.SignalClear, FallbackValue=False}" Running="{Binding HasBusy}"
+                           Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" GangPace="{Binding Busy.BuildNeedle, FallbackValue=0}"
+                           ToolTip.Tip="An update builds the line to the new version. The ground crew lays the bed while Dampf looks at the files you have; the track gang lays the rails while the new parts are downloaded and built from your own files. Once the line is finished the signal clears, and the train runs over it while the new files are put in place." />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="300" Spacing="2">
             <TextBlock IsVisible="{Binding HasBusy}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding Busy.StripText}" />
             <TextBlock Classes="fog" Text="{Binding Busy.SpeedText}" IsVisible="{Binding HasBusy}" FontSize="12.5" />

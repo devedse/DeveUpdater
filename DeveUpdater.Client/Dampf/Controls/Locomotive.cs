@@ -113,6 +113,14 @@ public sealed class Locomotive : Control
     /// <summary>How big its puffs are (a small train makes small ones).</summary>
     public double PuffSize { get; set; } = 1;
 
+    /// <summary>Whether its chimney smokes also after start-up (the status bar's little train, which shows that Dampf works).</summary>
+    public bool SmokesAlways { get; set; }
+
+    /// <summary>While it stands: a puff every this many seconds, this big (the little train waits a long time: less).</summary>
+    public (double Every, double Size) IdlePuffs { get; set; } = (1.1, 0.5);
+
+    private long _steppedAt;
+
     /// <summary>The angle of the driving wheels, in radians.</summary>
     public double WheelAngle => _angle;
 
@@ -135,6 +143,7 @@ public sealed class Locomotive : Control
     public void Step(double seconds)
     {
         seconds = Math.Clamp(seconds, 0, 0.1);
+        _steppedAt = Environment.TickCount64;
         double speed = Speed;
         if (Math.Abs(speed) > 0.01)
         {
@@ -147,10 +156,10 @@ public sealed class Locomotive : Control
                 Chuffed(speed);
             }
         }
-        else if (Smokes && (_sinceIdle += seconds) > 1.1)
+        else if (Smokes && (_sinceIdle += seconds) > IdlePuffs.Every)
         {
             _sinceIdle = 0;
-            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, 0.5 * PuffSize, new Vector(4, -40 * Scale));
+            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, IdlePuffs.Size * PuffSize, new Vector(4, -40 * Scale), SmokesAlways);
         }
 
         if (DrainCocksOpen && Smokes && (_sinceDrain += seconds) > 0.12)
@@ -167,12 +176,14 @@ public sealed class Locomotive : Control
         }
     }
 
-    /// <summary>While it stands: a little smoke now and then, by a timer (no frames needed for that).</summary>
+    /// <summary>While it stands: a little smoke now and then, by a timer (no frames needed for that; with frames, they puff).</summary>
     private void IdleSmoke()
     {
-        if (Animate && Smokes && Math.Abs(Speed) <= 0.01 && IsEffectivelyVisible && TopLevel.GetTopLevel(this) is not Window { WindowState: WindowState.Minimized })
+        if (Animate && Smokes && Math.Abs(Speed) <= 0.01 && Environment.TickCount64 - _steppedAt > 500 && IsEffectivelyVisible
+            && TopLevel.GetTopLevel(this) is not Window { WindowState: WindowState.Minimized } && (_sinceIdle += 1.1) > IdlePuffs.Every)
         {
-            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, 0.5 * PuffSize, new Vector(4, -40 * Scale));
+            _sinceIdle = 0;
+            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, IdlePuffs.Size * PuffSize, new Vector(4, -40 * Scale), SmokesAlways);
         }
     }
 
@@ -181,7 +192,7 @@ public sealed class Locomotive : Control
         if (Smokes)
         {
             double strength = Math.Clamp(0.7 + (Math.Abs(speed) / 300), 0.7, 1.8);
-            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, strength * PuffSize, new Vector(-speed * Scale * 0.3, -150 * Scale));
+            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, strength * PuffSize, new Vector(-speed * Scale * 0.3, -150 * Scale), SmokesAlways);
         }
 
         if (ChuffSound && _sinceChuff > 0.08)

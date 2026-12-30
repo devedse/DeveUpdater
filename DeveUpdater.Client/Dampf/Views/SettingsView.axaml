@@ -89,7 +89,7 @@
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel>
               <TextBlock Classes="label" Text="Smoke and steam" />
-              <TextBlock Classes="explain" Text="Steam and smoke while Dampf starts: at the station, as the train leaves, and for a few moments after. Then the window stays clear." />
+              <TextBlock Classes="explain" Text="Steam and smoke while Dampf starts: at the station, as the train leaves, and for a few moments after. Then the window stays clear, except for the little train in the status bar, which puffs while it works." />
             </StackPanel>
             <ToggleSwitch Grid.Column="1" IsChecked="{Binding Smoke}" ToolTip.Tip="Show steam and smoke while Dampf starts." />
           </Grid>

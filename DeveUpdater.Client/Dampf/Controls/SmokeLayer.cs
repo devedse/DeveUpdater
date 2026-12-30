@@ -61,7 +61,7 @@ public sealed class SmokeLayer : Control
     /// <summary>
     /// Whether there is steam now. Dampf steams at start-up (the station, the train leaving, the first moments with the
     /// games); after that the window stays clear: no new puffs and no clouds drifting through (what is still there drifts
-    /// off).
+    /// off), except the little train in the status bar, which puffs while it works.
     /// </summary>
     public bool Steaming
     {
@@ -115,19 +115,25 @@ public sealed class SmokeLayer : Control
     /// <paramref name="direction"/> (pixels per second; up by default).
     /// </summary>
     /// <param name="strength">About how many puffs, and how big (1 = one ordinary puff).</param>
-    public static void Emit(Visual from, Point at, PuffKind kind, double strength = 1, Vector? direction = null)
+    /// <param name="always">Also after start-up (when <see cref="Steaming"/> is over): the status bar's little train.</param>
+    public static void Emit(Visual from, Point at, PuffKind kind, double strength = 1, Vector? direction = null, bool always = false)
     {
         if (Of(from) is { } layer && from.TranslatePoint(at, layer) is { } point)
         {
-            layer.Add(point, kind, strength, direction);
+            layer.Add(point, kind, strength, direction, always);
         }
     }
 
+    /// <summary>How many times puffs were let through (for tests).</summary>
+    internal int Puffed { get; private set; }
+
     /// <summary>Adds puffs at <paramref name="point"/> (in this layer's coordinates).</summary>
-    public void Add(Point point, PuffKind kind, double strength = 1, Vector? direction = null)
+    /// <param name="always">Also after start-up (when <see cref="Steaming"/> is over).</param>
+    public void Add(Point point, PuffKind kind, double strength = 1, Vector? direction = null, bool always = false)
     {
-        if (_isOn && _steaming)
+        if (_isOn && (_steaming || always))
         {
+            Puffed++;
             _visual?.SendHandlerMessage(new Steamworks.Puffs(point, kind, strength, direction));
         }
     }

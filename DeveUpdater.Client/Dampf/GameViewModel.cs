@@ -83,7 +83,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             ScreenState.NotInstalled => Info is { TotalSize: > 0 } i ? $"Not installed, {Format.Bytes(i.TotalSize)}" : "Not installed",
             ScreenState.UpdateAvailable => "Update ready",
             ScreenState.NeedsRepair => "Needs a repair",
-            ScreenState.UpToDate => Main.Error != null ? "Playable, server not reachable" : "Ready to play",
+            ScreenState.UpToDate => Main.Offline ? "Playable, server not reachable" : Main.Error != null ? "Does not start" : "Ready to play",
             ScreenState.Working => Working,
             ScreenState.NoBuild => "No build yet",
             ScreenState.WaitingForBuild => "New build coming",
@@ -97,7 +97,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     public GameMood Mood => IsWaiting ? GameMood.News
         : Main.State switch
         {
-            ScreenState.UpToDate => GameMood.Ready,
+            ScreenState.UpToDate => Main.Error != null && !Main.Offline ? GameMood.Trouble : GameMood.Ready,
             ScreenState.UpdateAvailable or ScreenState.NeedsRepair or ScreenState.WaitingForBuild => GameMood.News,
             ScreenState.Working or ScreenState.Checking => GameMood.Busy,
             ScreenState.Failed => GameMood.Trouble,
@@ -136,16 +136,19 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     public bool ShowGauges => Main.State == ScreenState.Working;
 
-    /// <summary>The update as a trip along the status bar's line (the little train, the track gang, the signal).</summary>
+    /// <summary>The update as the building of the status bar's line (the ground crew, the track gang, the train, the signal).</summary>
     public Trip Trip { get; } = new();
 
-    /// <summary>How far along the line the little train is, 0 to 1 (never back during one update).</summary>
+    /// <summary>How far the ground crew is, 0 to 1 (-1: not started); never back during one update.</summary>
+    public double GroundAt => Trip.Ground;
+
+    /// <summary>How far the track gang is, 0 to 1 (-1: not started).</summary>
+    public double TrackAt => Trip.Track;
+
+    /// <summary>How far along the finished line the little train is, 0 to 1.</summary>
     public double TrainAt => Trip.Train;
 
-    /// <summary>How far the track gang is along its stretch, 0 to 1; -1 when nothing is built from the player's files.</summary>
-    public double GangAt => Trip.Gang;
-
-    /// <summary>Whether the signal is clear: downloading and building are both done.</summary>
+    /// <summary>Whether the signal is clear: the line is finished.</summary>
     public bool SignalClear => Trip.Clear;
 
     /// <summary>The step of the update going on now (null: not updating, or before its first report).</summary>
@@ -180,8 +183,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     private void OnTripChanged()
     {
+        OnPropertyChanged(nameof(GroundAt));
+        OnPropertyChanged(nameof(TrackAt));
         OnPropertyChanged(nameof(TrainAt));
-        OnPropertyChanged(nameof(GangAt));
         OnPropertyChanged(nameof(SignalClear));
     }
 
@@ -329,7 +333,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
                 OnPropertyChanged(nameof(StripText));
                 break;
             case nameof(MainViewModel.Error):
+            case nameof(MainViewModel.Offline):
                 OnPropertyChanged(nameof(Status));
+                OnPropertyChanged(nameof(Mood));
                 break;
             case nameof(MainViewModel.Installed):
                 OnPropertyChanged(nameof(CanPress));

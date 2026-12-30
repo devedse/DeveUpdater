@@ -415,13 +415,22 @@ public sealed class AppBuildStore
 /// <summary>Decides which program the downloader starts after updating.</summary>
 public static class LaunchDetector
 {
+    /// <summary>How to choose the program yourself, for the messages.</summary>
+    public const string HowToChoose = "Choose it with --launch <path in the build> when uploading (or \"launch\" in the game's settings.json on the server).";
+
     /// <summary>
     /// The configured program when it is part of the build; otherwise the only .exe at the top of the build (an Unreal
-    /// build has exactly one: MyGame.exe; helpers such as UnityCrashHandler64.exe do not count when there is another);
-    /// otherwise the only executable file at the top that is not a library (MyGame.sh, or Unity's MyGame.x86_64 next to
-    /// UnityPlayer.so). Null when it cannot tell, with the reason in <paramref name="problem"/>.
+    /// build has exactly one: MyGame.exe; helpers such as UnityCrashHandler64.exe or Godot's MyGame.console.exe do not
+    /// count when there is another); otherwise the only executable file at the top that is not a library (MyGame.sh,
+    /// or Unity's MyGame.x86_64 next to UnityPlayer.so). A build that is all in one folder (a zip unpacked into
+    /// MyGame/) is looked into. Null when it cannot tell, with the reason in <paramref name="problem"/>.
     /// </summary>
     public static string? Choose(IReadOnlyList<IndexedFile> files, string? configured, out string? problem)
+        => Choose(files.Select(f => (f.Path, f.Executable)).ToList(), configured, out problem);
+
+    /// <inheritdoc cref="Choose(IReadOnlyList{IndexedFile}, string?, out string?)"/>
+    /// <param name="files">The build's files: their paths (with /) and whether each is an executable file.</param>
+    public static string? Choose(IReadOnlyList<(string Path, bool Executable)> files, string? configured, out string? problem)
     {
         problem = null;
         if (!string.IsNullOrWhiteSpace(configured))
@@ -432,11 +441,40 @@ public static class LaunchDetector
                 return path;
             }
 
-            problem = $"The program in settings.json ({configured}) is not part of the build.";
+            problem = $"The program to start ({configured}) is not part of the build.";
         }
 
+        if (ChooseAtTop(files) is { } found)
+        {
+            return found;
+        }
+
+        // All in one folder (a zip unpacked into MyGame/): the program at the top of that folder.
+        if (files.Count > 0 && files.All(f => f.Path.Contains('/')) && files.Select(f => f.Path[..f.Path.IndexOf('/')]).Distinct(StringComparer.Ordinal).ToList() is [var folder]
+            && ChooseAtTop(files.Select(f => (f.Path[(folder.Length + 1)..], f.Executable)).ToList()) is { } inside)
+        {
+            return folder + "/" + inside;
+        }
+
+        var candidates = Programs(files);
+        string found2 = candidates.Count == 0 ? string.Empty : $" Programs in the build: {string.Join(", ", candidates.Take(6))}{(candidates.Count > 6 ? ", …" : string.Empty)}.";
+        var exes = files.Where(f => !f.Path.Contains('/') && IsExe(f.Path)).ToList();
+        problem ??= exes.Count > 1
+            ? $"There are several programs at the top of the build ({string.Join(", ", exes.Select(e => e.Path))}), so which one starts the game?"
+            : "There is no program at the top of the build to start the game.";
+        problem += found2 + " " + HowToChoose;
+        return null;
+    }
+
+    /// <summary>The programs anywhere in the build, the likeliest first (not too deep, not a helper); for hints.</summary>
+    public static IReadOnlyList<string> Programs(IReadOnlyList<(string Path, bool Executable)> files)
+        => files.Where(f => (IsExe(f.Path) || f.Executable) && !IsLibrary(f.Path) && !IsHelper(f.Path))
+            .OrderBy(f => f.Path.Count(c => c == '/')).ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase).Select(f => f.Path).ToList();
+
+    private static string? ChooseAtTop(IReadOnlyList<(string Path, bool Executable)> files)
+    {
         var top = files.Where(f => !f.Path.Contains('/')).ToList();
-        var exes = top.Where(f => f.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
+        var exes = top.Where(f => IsExe(f.Path)).ToList();
         if (exes.Count == 1)
         {
             return exes[0].Path;
@@ -444,7 +482,7 @@ public static class LaunchDetector
 
         if (exes.Count > 1 && exes.Where(f => !IsHelper(f.Path)).ToList() is [var game])
         {
-            return game.Path; // Unity: the game, not UnityCrashHandler64.exe
+            return game.Path; // Unity: the game, not UnityCrashHandler64.exe; Godot: not MyGame.console.exe
         }
 
         var programs = top.Where(f => f.Executable && !IsLibrary(f.Path)).ToList();
@@ -453,21 +491,23 @@ public static class LaunchDetector
             return programs.Count == 1 ? programs[0].Path : programs.First(f => !IsHelper(f.Path)).Path;
         }
 
-        problem ??= exes.Count > 1
-            ? $"There are several programs at the top of the build ({string.Join(", ", exes.Select(e => e.Path))}). Put \"launch\": \"<file>\" in settings.json to choose one."
-            : "There is no program at the top of the build. Put \"launch\": \"<path>\" in settings.json to choose one.";
         return null;
     }
 
+    private static bool IsExe(string path) => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// A program that comes with a game but is not the game: a crash reporter (UnityCrashHandler64.exe, crashpad_handler,
-    /// CrashReportClient), an uninstaller or an installer of runtimes.
+    /// CrashReportClient), an uninstaller, an installer of runtimes or prerequisites, or Godot's console version of the
+    /// game (MyGame.console.exe).
     /// </summary>
     public static bool IsHelper(string path)
     {
         string name = Path.GetFileName(path);
         return name.Contains("crash", StringComparison.OrdinalIgnoreCase) || name.StartsWith("unins", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("redist", StringComparison.OrdinalIgnoreCase) || name.StartsWith("dxsetup", StringComparison.OrdinalIgnoreCase);
+            || name.Contains("redist", StringComparison.OrdinalIgnoreCase) || name.StartsWith("dxsetup", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("prereq", StringComparison.OrdinalIgnoreCase) || name.Contains("setup", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".console.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>A shared library (libGame.so, libfoo.so.1, .dylib, .dll): executable, but not something to start.</summary>

@@ -226,6 +226,19 @@ public sealed class IndexTests
         StringAssert.Contains(p4, "not part of the build");
         Assert.AreEqual("Game.x86_64", LaunchDetector.Choose([F("Game.x86_64", true), F("UnityPlayer.so", true), F("libfmod.so.13", true), F("Game_Data/data.unity3d")], null, out var p5), "a Unity Linux build: the libraries are not programs");
         Assert.IsNull(p5);
+
+        // Godot (MyGame.exe and its console version), Unity, installers of what a game needs: the game.
+        Assert.AreEqual("Tichmuv.exe", LaunchDetector.Choose([F("Tichmuv.exe"), F("Tichmuv.console.exe"), F("Tichmuv.pck")], null, out _));
+        Assert.AreEqual("Game.exe", LaunchDetector.Choose([F("Game.exe"), F("UnityCrashHandler64.exe"), F("UE4PrereqSetup_x64.exe"), F("vc_redist.x64.exe")], null, out _));
+
+        // A build that is all in one folder (a zip unpacked into its own folder): the program in there.
+        Assert.AreEqual("The Broken Wheel/Wheel.exe", LaunchDetector.Choose([F("The Broken Wheel/Wheel.exe"), F("The Broken Wheel/Wheel_Data/a.assets"), F("The Broken Wheel/UnityCrashHandler64.exe")], null, out var p6));
+        Assert.IsNull(p6);
+
+        // When it cannot tell: which programs there are, and how to choose.
+        Assert.IsNull(LaunchDetector.Choose([F("Game/Binaries/Win64/Game.exe"), F("Tools/Editor.exe"), F("readme.txt")], null, out var p7));
+        StringAssert.Contains(p7, "Programs in the build: Tools/Editor.exe, Game/Binaries/Win64/Game.exe.", "the shallowest first");
+        StringAssert.Contains(p7, "--launch");
     }
 
     [TestMethod]

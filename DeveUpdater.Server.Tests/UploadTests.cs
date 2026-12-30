@@ -45,6 +45,7 @@ public sealed class UploadTests
         Handler = handler ?? host.Factory.Server.CreateHandler(),
         Compress = compress,
         Program = program,
+        CheckLaunch = false, // these builds are blocks, not games
     })
     { PollInterval = TimeSpan.FromMilliseconds(20) };
 
@@ -60,6 +61,102 @@ public sealed class UploadTests
         }
 
         return Encoding.UTF8.GetBytes(text.ToString(0, size));
+    }
+
+    /// <summary>A PNG as far as an icon needs (its signature and size); the server keeps it as it is, in an .ico.</summary>
+    private static byte[] Png(int size)
+    {
+        byte[] png = [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R', 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 0, 1, 2, 3, 4, .. TestFolder.Random(500, size)];
+        png[19] = (byte)size;
+        png[18] = (byte)(size >> 8);
+        png[23] = (byte)size;
+        png[22] = (byte)(size >> 8);
+        return png;
+    }
+
+    [TestMethod]
+    public async Task TheProgramNameAndIcon_AreSetWhenUploading_AndAGameNobodyCanStartIsNotUploaded()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("Tichmuv.exe", [1, 2, 3]);
+        build.Write("Editor.exe", [4, 5, 6]);
+        build.Write("data.pck", TestFolder.Random(20_000, 5));
+        BuildUploader Upload(string? launch = null, string? name = null, byte[]? icon = null) => new(new UploadOptions
+        {
+            Server = host.Factory.Server.BaseAddress,
+            App = "tichmuv",
+            Platform = "win-x64",
+            Password = Password,
+            Folder = build.Path,
+            Handler = host.Factory.Server.CreateHandler(),
+            Program = null,
+            Launch = launch,
+            DisplayName = name,
+            Icon = icon,
+        })
+        { PollInterval = TimeSpan.FromMilliseconds(20) };
+
+        // Two programs at the top: which one starts the game? The upload stops before sending anything, and says how to choose.
+        using (var unclear = Upload())
+        {
+            var e = await Assert.ThrowsExactlyAsync<UpdateException>(() => unclear.UploadAsync());
+            StringAssert.Contains(e.Message, "Which program starts the game?");
+            StringAssert.Contains(e.Message, "Editor.exe, Tichmuv.exe");
+            StringAssert.Contains(e.Message, "--launch");
+            Assert.IsNull((await unclear.PreviewAsync()).Launch, "a dry run says so too");
+        }
+
+        Assert.IsNull(host.Catalog.Find("tichmuv@win-x64")?.Store.Current, "nothing was uploaded");
+        using (var typo = Upload(launch: "Tichmov.exe"))
+        {
+            var e = await Assert.ThrowsExactlyAsync<UpdateException>(() => typo.UploadAsync());
+            StringAssert.Contains(e.Message, "--launch Tichmov.exe is not a file in the build. Programs in the build: Editor.exe, Tichmuv.exe.");
+        }
+
+        // With the program, the name players see and an icon (a .png): uploaded, and all saved on the server.
+        byte[] png = Png(256);
+        using (var uploader = Upload(launch: "Tichmuv.exe", name: "The Legend of Tichmuv", icon: IcoFile.From(png)))
+        {
+            Assert.AreEqual("Tichmuv.exe", (await uploader.PreviewAsync()).Launch, "the dry run shows the program it would start");
+            await uploader.UploadAsync();
+            Assert.AreEqual("Tichmuv.exe", uploader.Launch);
+        }
+
+        Assert.AreEqual("Tichmuv.exe", host.Catalog.Find("tichmuv@win-x64")!.Store.Current!.Index.Launch);
+        using var admin = host.Anonymous;
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + Password)));
+        var settings = (await admin.GetFromJsonAsync("api/admin/apps/tichmuv/settings", DeveUpdaterJson.Default.AppSettings))!;
+        Assert.AreEqual("The Legend of Tichmuv", settings.DisplayName);
+        Assert.AreEqual("Tichmuv.exe", settings.Platforms!["win-x64"].Launch, "for this system's build");
+        CollectionAssert.AreEqual(png, await host.Client.GetByteArrayAsync("icon/tichmuv"), "Dampf shows the icon (the .png itself)");
+
+        // The same build again with the other program: nothing to send, but the program changes at once.
+        using (var other = Upload(launch: "Editor.exe", name: "Tichmuv"))
+        {
+            await other.UploadAsync();
+        }
+
+        Assert.AreEqual("Editor.exe", host.Catalog.Find("tichmuv@win-x64")!.Store.Current!.Index.Launch);
+        Assert.AreEqual("Tichmuv", host.Catalog.FindGame("tichmuv")!.DisplayName);
+
+        // What the server refuses: a path out of the build, a name of two lines, something that is not an icon; and not without the password.
+        foreach (var (body, why) in new[] { ("""{ "launch": "../evil.exe" }""", "out of the build"), ("""{ "launch": "C:/Windows/x.exe" }""", "a drive"), ("""{ "displayName": "a\nb" }""", "two lines"), ("""{ "launch": "x.exe", "platform": "mac" }""", "not a system") })
+        {
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            Assert.AreEqual(HttpStatusCode.BadRequest, (await admin.PutAsync("api/admin/apps/tichmuv/settings", content)).StatusCode, why);
+        }
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await admin.PutAsync("api/admin/apps/tichmuv/icon", new ByteArrayContent([1, 2, 3]))).StatusCode);
+        Assert.AreEqual(HttpStatusCode.BadRequest, (await admin.PutAsync("api/admin/apps/dampf/settings", new StringContent("{}", Encoding.UTF8, "application/json"))).StatusCode, "not Dampf's");
+        using var nobody = host.Anonymous;
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.PutAsync("api/admin/apps/tichmuv/icon", new ByteArrayContent(png))).StatusCode);
+        host.Data.Write("apps/tichmuv/settings.json", "{ broken");
+        using (var broken = Upload(name: "X"))
+        {
+            var e = await Assert.ThrowsExactlyAsync<UpdateException>(() => broken.UploadAsync());
+            StringAssert.Contains(e.Message, "settings.json");
+        }
     }
 
     [TestMethod]

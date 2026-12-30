@@ -94,14 +94,16 @@ sound off, after one last sad toot.
 
 Dampf is quiet while it works: the only sound of an update is one toot when the game is installed or updated (by the
 player or by itself), besides a clack when a button is pressed. The steam is for the start: at the station, as the
-train leaves and a few moments after; then the window stays clear.
+train leaves and a few moments after; then the window stays clear, except for the little train in the status bar,
+which puffs (silently) while it works.
 
-The status bar shows the update as one trip of a little train, from the left to the right, and it never drives back.
-The train brings what is downloaded; while part of the game is built from the files the player already has, a track
-gang lays a second track behind it at the same time (their trolley of rails empties as they go). A signal at the end
-of that stretch clears once both are done, and the train goes on while the new files are put in place; then it steams
-off to the right and the next one rolls in. The text beside it names the step its percentage is of ("Downloading,
-46%"). The Settings page shows only the settings: the list of games comes back with the Library.
+The status bar shows an update as building the line to the new version, by a convoy in which nobody passes the one in
+front: a ground crew lays the bed while Dampf looks at the files the player has (quickly when there are none), a track
+gang lays the rails while the new parts are downloaded and built from the player's own files (as far as both together),
+and the train waits at the start behind a red signal. Once the line is finished the signal clears, the train runs over
+it while the new files are put in place, and steams off to the right; the next one rolls in. Each crew works faster
+when its step goes fast, and steps off the line once it is done. The text beside it names the step its percentage is
+of ("Downloading, 46%"). The Settings page shows only the settings: the list of games comes back with the Library.
 
 Only one Dampf runs at a time: starting it again brings the running one up (out of the tray). While it runs, it looks
 for new builds of the games and of itself every minute; it updates itself right away while minimised or in the tray,
@@ -137,11 +139,22 @@ line it asks for it (or set `DEVEUPDATER_PASSWORD`).
 - **While it uploads, Dampf waits** for the new build instead of fetching the old one. Downloads that are already
   running carry on, and players can keep playing.
 - **Stopped half-way?** Run it again: what already arrived is kept.
+- **The game's program, icon and name** come with the upload: `--launch "Binaries/Win64/MyGame.exe"` (the program
+  that starts the game, as a path in the build; kept for that system's build), `--icon icon.png` (a square `.png`,
+  256×256, or an `.ico`) and `--name "My Game"` (the name players see). They are kept, so later uploads don't need
+  them. Without `--launch`, the one program at the top of the build is taken (crash handlers, installers of what the
+  game needs and Godot's `.console.exe` don't count; a build that is all in one folder is looked into). When it can't
+  tell, the upload stops before sending anything and lists the programs it found. Without `--icon`, the icon of the
+  game's program. They are saved in the game's `settings.json` and `icon.ico` on the server (below), which can also be
+  edited there by hand.
 
 It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).
 
 ## A build per system
+
+**Upload a build for every system: strongly advised.** Then every player gets one made for their PC, instead of one
+that only runs with help (slower, and not always working).
 
 Every build is the build of one system: Windows x64, Windows ARM64, Linux x64 or Linux ARM64 (`win-x64`, `win-arm64`,
 `linux-x64`, `linux-arm64`). Upload each one (deveupdater sees which it is), or copy it into

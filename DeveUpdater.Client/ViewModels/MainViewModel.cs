@@ -98,6 +98,10 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private string _status = "Connecting to the server…";
 
+    /// <summary>The server could not be reached at the last check; the installed version can still be played.</summary>
+    [ObservableProperty]
+    private bool _offline;
+
     /// <summary>Details under the bar: "120 MB of 412 MB · 25 MB/s · about 12 s left".</summary>
     [ObservableProperty]
     private string? _detail;
@@ -422,6 +426,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="quiet">Do not show "Connecting…" first (asking again while waiting).</param>
     public async Task<bool> CheckAsync(bool selfUpdate = false, bool quiet = false)
     {
+        Offline = false;
         if (!quiet)
         {
             State = ScreenState.Checking;
@@ -528,6 +533,7 @@ public sealed partial class MainViewModel : ObservableObject
             if (IsOffline(e) && CanPlayOffline())
             {
                 Status = "Could not reach the server. You can still play the version you have.";
+                Offline = true;
                 State = ScreenState.UpToDate;
             }
 
@@ -773,7 +779,7 @@ public sealed partial class MainViewModel : ObservableObject
             engine.FinishInterruptedInstall(); // an install that was interrupted half-way is finished before the game starts
             if (engine.Launch() is not { } game)
             {
-                Error = "The server does not say which program starts the game. Ask the server owner to set \"launch\" in the app's settings.json.";
+                Error = "Nobody has said yet which program starts this game. Whoever uploads it can: deveupdater upload … --launch <the game's program> (the uploader's page explains it).";
                 return;
             }
 

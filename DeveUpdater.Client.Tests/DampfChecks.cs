@@ -64,6 +64,8 @@ internal static class DampfChecks
         using var gate = new ManualResetEventSlim(true);
         int slow = 0; // milliseconds per file request (so the gauges have a speed to show)
         var refused = new System.Collections.Concurrent.ConcurrentQueue<string>(); // requests about a game without the ticket
+        string iconStamp = "first"; // what the list says about the games' icons (see AppInfo.Icon)
+        int iconRequests = 0;
         fake.Intercept = request =>
         {
             string path = request.RequestUri!.AbsolutePath;
@@ -101,12 +103,13 @@ internal static class DampfChecks
                 }
 
                 string? platform = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["platform"];
-                var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform)).ToList();
+                var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform) with { Icon = iconStamp }).ToList();
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(list, DeveUpdaterJson.Default.ListAppInfo) };
             }
 
             if (path.StartsWith("/icon/", StringComparison.Ordinal))
             {
+                Interlocked.Increment(ref iconRequests);
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Icon(path["/icon/".Length..])) };
             }
 
@@ -256,6 +259,16 @@ internal static class DampfChecks
         Check(lowbeam.Main.State == ScreenState.UpToDate && lowbeam.Main.Detail!.Contains("came from files you already had", StringComparison.Ordinal), "the update is done, partly from the files there were: " + lowbeam.Main.Detail);
         slow = 0;
 
+        // A game's icon is fetched once, and again when the server says it changed (the list, every minute, says so).
+        int icons = iconRequests;
+        Await(model.RefreshAsync());
+        Settle(_ => true, model);
+        Check(iconRequests == icons, "the icons are not fetched again every minute");
+        iconStamp = "second";
+        Await(model.RefreshAsync());
+        Settle(m => iconRequests >= icons + m.Games.Count, model);
+        Check(iconRequests == icons + model.Games.Count, "a new icon on the server: Dampf fetches it again, once");
+
         // Settings: the tray goes on and off; starting with the system needs a released Dampf (and says so).
         model.Tray = true;
         model.Tray = false;
@@ -317,7 +330,7 @@ internal static class DampfChecks
         var fourth = NewModel();
         Await(fourth.LoadGamesAsync());
         Check(fourth.ListProblem != null && fourth.Games.Count == 3, "without the server, the games from last time are listed: " + fourth.ListProblem);
-        Check(fourth.Games.Single(g => g.Name == "lowbeam").Main.State == ScreenState.UpToDate, "and an installed game can still be played");
+        Check(fourth.Games.Single(g => g.Name == "lowbeam") is { Main.State: ScreenState.UpToDate, Status: "Playable, server not reachable" }, "and an installed game can still be played (and it says why it is not checked)");
         offline = false;
 
         // Linux, and a game with only a Windows build: it offers the Windows build.
@@ -386,8 +399,8 @@ internal static class DampfChecks
         }
 
         strip.Settle();
-        Check(strip.GangOut && strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * (Trip.WorkStart + ((Trip.WorkEnd - Trip.WorkStart) * 0.46)))) < 1,
-            "downloading and building at once: the train brings the download, a track gang lays the second track, the signal is at stop");
+        Check(strip.TrainX < 1 && strip.SignalArm == 0 && strip.TrackGang.OnTheLine && !strip.GroundCrew.OnTheLine && strip.TrackGang.Head > room * 0.4,
+            "downloading and building: the ground crew is done, the track gang lays the rails (as far as both together), the train waits at the red signal");
         Save(showWindow, output, "dampf-updating");
 
         // The juice and a whole trip (for the film): switching games, turning a valve, then an update from the start:
@@ -444,24 +457,44 @@ internal static class DampfChecks
         Check(!strip.Shunting && strip.TrainX < 1, "a new trip starts at the start of the line");
         l.Main.State = ScreenState.Working;
         l.Main.Status = "Looking at the files you already have";
-        Check(show.Busy == l && l.TrainAt == 0, "a new update, a new trip");
-        Frames(0.8, t => Report(UpdateStage.Scanning, t));
+        Check(show.Busy == l && l.TrainAt == 0 && l.GroundAt < 0, "a new update, a new line to build");
+
+        // Nobody passes the one in front, ever: checked on every frame of the trip.
+        bool passed = false;
+        void Watch()
+        {
+            var (ground, groundOn) = strip.GroundCrew;
+            var (gang, gangOn) = strip.TrackGang;
+            passed |= (groundOn && gangOn && gang > ground - strip.CrewLength + 0.5)
+                || (gangOn && strip.Nose > gang - strip.CrewLength + 0.5)
+                || (groundOn && strip.Nose > ground - strip.CrewLength + 0.5);
+        }
+
+        int puffs = showSmoke.Puffed;
+        Frames(2, t =>
+        {
+            Report(UpdateStage.Scanning, t);
+            Watch();
+        });
+        Check(!showSmoke.Steaming && showSmoke.Puffed > puffs, "after start-up the window is clear, but the little train puffs while it waits to run");
+        Check(strip.GroundCrew.OnTheLine && strip.TrainX < 1 && strip.SignalArm == 0, "looking at the player's files: the ground crew lays the bed; the train waits at the red signal");
         l.Main.Status = "Downloading 1.4 GB and building 9.9 GB from the files you have";
-        double furthest = 0;
-        bool back = false;
         Frames(5.5, t =>
         {
-            Report(UpdateStage.Downloading, t, Math.Min(1, t * 1.8));
-            back |= strip.TrainX < furthest - 0.01;
-            furthest = Math.Max(furthest, strip.TrainX);
+            Report(UpdateStage.Downloading, t, Math.Min(1, t * 1.6));
+            Watch();
         });
-        Frames(1.8); // it catches up, and waits at the signal
-        Check(!back, "the train never goes back during the trip");
-        Check(strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * Trip.WorkEnd)) < 1.5, $"the download is in: the train is at the signal, which waits for the step to end (x {strip.TrainX:0.0} of {room * Trip.WorkEnd:0.0}, arm {strip.SignalArm:0.00})");
+        Check(strip.TrainX < 1 && strip.SignalArm == 0, "while the line is built the train waits");
+        Frames(1.5, _ => Watch()); // the gang reaches the end, and steps off the line
+        Check(!strip.TrackGang.OnTheLine && !strip.GroundCrew.OnTheLine, "both crews are done and off the line");
         l.Main.Status = "Putting the new files in place";
-        Frames(1.2, t => Report(UpdateStage.Installing, t));
-        Frames(1.8);
-        Check(strip.SignalArm > 0.99 && Math.Abs(strip.TrainX - room) < 1.5, "the signal clears, and the train goes on to the end of the line while the files are put in place");
+        Frames(2, t =>
+        {
+            Report(UpdateStage.Installing, t);
+            Watch();
+        });
+        Frames(2.5, _ => Watch());
+        Check(strip.SignalArm > 0.99 && Math.Abs(strip.TrainX - room) < 1.5, $"the line is finished: the signal clears, and the train runs to its end while the new files are put in place (x {strip.TrainX:0.0} of {room:0.0}, arm {strip.SignalArm:0.00})");
         l.Main.Speed = l.Main.BuildSpeed = 0;
         l.Main.State = ScreenState.UpToDate; // arrived
         l.Main.Status = "Up to date. Ready to play.";
@@ -470,27 +503,35 @@ internal static class DampfChecks
         Frames(0.35);
         Save(showWindow, output, "dampf-arrived", drift: false);
         Frames(4.2);
-        Check(!strip.Shunting && !strip.GangOut, "and the next train has rolled in and waits at the start; the gang has gone home");
+        Check(!strip.Shunting && !strip.Building, "and the next train has rolled in and waits at the start of a finished line");
 
-        // A slow disk: the download is in first, and the train waits at the signal until the gang is done.
+        // Steps that go quickly one after another: whoever follows waits behind the crew in front (as the train does).
         l.Main.State = ScreenState.Working;
         l.Main.Speed = 38 * 1024 * 1024;
-        l.Main.BuildSpeed = 30 * 1024 * 1024;
+        Report(UpdateStage.Scanning, 0.3);
+        Frames(1, _ => Watch());
         Report(UpdateStage.Scanning, 1);
-        Report(UpdateStage.Downloading, 1, 0.55);
-        Frames(3);
-        Check(strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * Trip.WorkEnd)) < 1.5 && strip.GangOut, "the train waits at the signal while the gang still builds");
+        Report(UpdateStage.Downloading, 0.9, 0.9);
+        Frames(0.6, _ => Watch());
+        Check(strip.GroundCrew.OnTheLine && strip.TrackGang.OnTheLine, "the track gang catches up with the ground crew, and follows it");
         Save(showWindow, output, "dampf-signal", drift: false);
         Report(UpdateStage.Downloading, 1, 1);
-        Report(UpdateStage.Installing, 0);
-        Frames(1);
-        Check(strip.SignalArm > 0.99, "the gang is done: the signal clears");
         Report(UpdateStage.Installing, 1);
+        Frames(3, _ => Watch());
+        Check(!passed, "nobody passed the one in front: not the gang the ground crew, not the train a crew");
         l.Main.State = ScreenState.UpToDate;
         Frames(4.5);
+        int idle = showSmoke.Puffed;
+        showWindow.GetVisualDescendants().OfType<SteamPipe>().First().Blow(2);
+        Frames(1.5);
+        Check(showSmoke.Puffed == idle, "with nothing to do, no smoke: the little train waits without it, and a pipe blowing makes no steam after start-up");
 
         show.Selected = f;
         Save(showWindow, output, "dampf-ready");
+        f.Main.State = ScreenState.UpToDate; // installed (as staged above; a check of the test game may have changed it)
+        f.Main.Error = "Nobody has said yet which program starts this game.";
+        Check(f is { Status: "Does not start", Mood: GameMood.Trouble }, $"a game that does not start says so (not that the server cannot be reached): {f.Status}, {f.Mood}, {f.Main.State}, offline {f.Main.Offline}");
+        f.Main.Error = null;
         show.ShowPageCommand.Execute(DampfPage.Settings);
         var list = showWindow.View.FindControl<DockPanel>("GamesList")!;
         Pump();
@@ -584,35 +625,32 @@ internal static class DampfChecks
         Pump();
     }
 
-    /// <summary>An update as one trip: never back, a gang only when building from the player's files, the signal.</summary>
+    /// <summary>An update as building a line: a crew per step, in order, never back; the train once the line is finished.</summary>
     private static void TripChecks()
     {
         static UpdateProgress At(UpdateStage stage, double done, double build = -1)
             => new(stage, (long)(done * 1000), 1000, "") { BuildDone = build < 0 ? 0 : (long)(build * 1000), BuildTotal = build < 0 ? 0 : 1000 };
         var trip = new Trip();
         trip.Report(At(UpdateStage.Checking, 0));
-        trip.Report(At(UpdateStage.Scanning, 1));
-        Check(trip.Train == Trip.WorkStart && trip.Gang < 0 && !trip.Clear, "a trip: looking at the files takes the train to where the download starts");
-        trip.Report(At(UpdateStage.Downloading, 0, 0));
-        Check(trip.Train == Trip.WorkStart, "the next step starting at 0 does not send the train back");
-        trip.Report(At(UpdateStage.Downloading, 0.5, 0.8));
-        Check(Math.Abs(trip.Train - ((Trip.WorkStart + Trip.WorkEnd) / 2)) < 1e-9 && trip.Gang == 0.8, "downloading and building at once: the train and the gang each at their own pace");
-        trip.Report(At(UpdateStage.Downloading, 1, 0.9));
+        Check(trip.Ground < 0 && trip.Track < 0 && trip.Train == 0 && !trip.Clear, "asking the server: no crew yet");
+        trip.Report(At(UpdateStage.Scanning, 0.4));
+        Check(trip.Ground == 0.4 && trip.Track < 0, "looking at the player's files: the ground crew lays the bed");
+        trip.Report(At(UpdateStage.Downloading, 0.5, 0.9));
+        Check(trip.Ground == 1 && trip.Track == 0.7 && trip.Train == 0 && !trip.Clear, "downloading and building: the ground crew is done, the track gang is as far as both together");
         trip.Report(At(UpdateStage.Downloading, 0.1)); // a few parts downloaded again (they changed on the disk meanwhile)
-        Check(trip.Train == Trip.WorkEnd && trip.Gang == 0.9 && !trip.Clear, "parts downloaded again: the train waits at the signal, nothing goes back");
         trip.Report(At(UpdateStage.Checking, 0)); // a newer build was published meanwhile
-        trip.Report(At(UpdateStage.Scanning, 0.3));
-        Check(trip.Train == Trip.WorkEnd, "starting over with a newer build: the train waits where it is");
+        trip.Report(At(UpdateStage.Scanning, 0.2));
+        Check(trip.Ground == 1 && trip.Track == 0.7, "parts downloaded again, or starting over with a newer build: nothing goes back");
         trip.Report(At(UpdateStage.Installing, 0.5));
-        Check(trip.Clear && trip.Gang == 1 && Math.Abs(trip.Train - ((Trip.WorkEnd + 1) / 2)) < 1e-9, "installing: the signal is clear, the gang is done, the train goes on");
-        trip.Report(At(UpdateStage.Installing, 1));
-        Check(trip.Train == 1, "done: the end of the line");
+        Check(trip.Clear && trip.Track == 1 && trip.Train == 0.5, "putting the files in place: the line is finished, the signal clears, the train runs");
         trip.Reset();
-        trip.Report(At(UpdateStage.Downloading, 0.3));
-        Check(trip.Gang < 0, "nothing built from the player's files: no gang");
-        trip.Reset();
+        trip.Report(At(UpdateStage.Scanning, 0));
         trip.Report(At(UpdateStage.Building, 0.4));
-        Check(trip.Train == Trip.WorkEnd && trip.Gang == 0.4, "nothing to download: the train goes up to the signal and waits for the gang");
+        Check(trip.Ground == 1 && trip.Track == 0.4, "nothing to download: the track gang lays the rails from the player's own files");
+        trip.Reset();
+        trip.Report(At(UpdateStage.Scanning, 1));
+        trip.Report(At(UpdateStage.Installing, 0));
+        Check(trip.Track < 0 && trip.Clear, "nothing to download or build: no track gang, and the line is finished");
     }
 
     /// <summary>Dampf comes prebuilt; the server puts its address and key at the end of the file, and Dampf takes them from there.</summary>

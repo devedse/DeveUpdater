@@ -183,6 +183,13 @@ public sealed class DampfTests
         CollectionAssert.AreEqual(new[] { "linux-x64" }, games[1].Systems!.ToArray(), "but says which systems it has a build for");
         StringAssert.Contains(games[1].Activity, "no Windows x64 build of tux");
 
+        // Each with a fingerprint of its icon, which changes when the icon does (Dampf then fetches it again).
+        string? icon = games[0].Icon;
+        Assert.IsNotNull(icon);
+        Assert.AreEqual(icon, (await client.GetGamesAsync(ticket, "win-x64", CancellationToken.None))[0].Icon, "the same icon, the same fingerprint");
+        host.Data.Write("apps/zebra/icon.ico", IcoFile.From(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))!);
+        Assert.AreNotEqual(icon, (await client.GetGamesAsync(ticket, "win-x64", CancellationToken.None))[0].Icon, "a new icon.ico: a new fingerprint");
+
         var onLinux = await client.GetGamesAsync(ticket, "linux-x64", CancellationToken.None);
         Assert.AreEqual("ready", onLinux.Single(g => g.Name == "tux").Status);
         Assert.AreEqual(2, onLinux.Single(g => g.Name == "tux").TotalSize);

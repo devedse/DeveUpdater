@@ -325,7 +325,10 @@ public sealed class ServerTests
         StringAssert.Contains(html, ".\\deveupdater.exe upload --server http://localhost/ --app NAME --password ******");
         StringAssert.Contains(html, "\"rid\":\"win-x64\",\"label\":\"Windows x64\",\"url\":\"uploader/win-x64\"");
         StringAssert.Contains(html, "\"rid\":\"linux-arm64\",\"label\":\"Linux ARM64\"");
-        Assert.DoesNotContain("--platform", html, "deveupdater works the system out itself");
+        Assert.DoesNotContain("--app NAME --platform", html, "deveupdater works the system out itself");
+        StringAssert.Contains(html, "--launch \"MyGame.exe\" --icon icon.png --name \"My Game\"", "how to give the game's program, icon and name");
+        StringAssert.Contains(html, "A build for every system (strongly advised)");
+        StringAssert.Contains(html, "--dir Build\\Linux-ARM64");
         Assert.DoesNotContain("lowbeam", html, "which games there are is only for Dampf");
         Assert.DoesNotContain("s3cret", html);
         Assert.DoesNotContain("{{", html, "every placeholder is filled in");
