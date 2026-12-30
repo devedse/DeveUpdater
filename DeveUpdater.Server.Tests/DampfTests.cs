@@ -114,6 +114,59 @@ public sealed class DampfTests
     }
 
     [TestMethod]
+    public async Task News_IsAnsweredAsSoonAsSomethingDampfShowsChanges()
+    {
+        using var host = Host();
+        var news = host.Factory.Services.GetRequiredService<DampfNews>();
+        news.MaxWait = TimeSpan.FromMilliseconds(300);
+        host.Put("g", "Game.exe", [1]);
+        host.Publish("g");
+        news.Look(host.Catalog);
+        using var nobody = host.Anonymous;
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync("api/dampf/news")).StatusCode);
+
+        using var client = Client(host);
+        string ticket = Dampf.TicketFor("choo-choo");
+        long first = (await client.WaitForNewsAsync(ticket, null, CancellationToken.None))!.Value;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.AreEqual(first, await client.WaitForNewsAsync(ticket, first, CancellationToken.None), "nothing new: the same, after a while");
+        Assert.IsGreaterThanOrEqualTo(250, clock.ElapsedMilliseconds, "it waited for news");
+        news.Look(host.Catalog);
+        Assert.AreEqual(first, news.Version, "looking again at the same: no news");
+
+        // A new build while Dampf waits: answered at once.
+        news.MaxWait = TimeSpan.FromSeconds(30);
+        clock.Restart();
+        var waiting = client.WaitForNewsAsync(ticket, first, CancellationToken.None);
+        await Task.Delay(100);
+        host.Put("g", "Game.exe", [2]);
+        host.Publish("g");
+        news.Look(host.Catalog);
+        long second = (await waiting)!.Value;
+        Assert.AreNotEqual(first, second);
+        Assert.IsLessThan(10_000, clock.ElapsedMilliseconds, "not after the long wait");
+
+        // A new name, a new icon, a new game: news too.
+        foreach (Action change in new Action[]
+        {
+            () => host.Data.Write("apps/g/settings.json", """{ "displayName": "Gee" }"""),
+            () => host.Data.Write("apps/g/icon.ico", IcoFile.From(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))!),
+            () =>
+            {
+                host.Put("h", "Game.exe", [3]);
+                host.Publish("h");
+            },
+        })
+        {
+            long before = news.Version;
+            change();
+            host.Catalog.ApplySettingsNow(host.Catalog.Find("g@win-x64")!);
+            news.Look(host.Catalog);
+            Assert.AreNotEqual(before, news.Version);
+        }
+    }
+
+    [TestMethod]
     public async Task SigningIn_TooOftenWrong_MakesTheAddressWait()
     {
         using var host = Host();

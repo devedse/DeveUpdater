@@ -47,8 +47,8 @@ docker compose up -d
 3. A minute after the copy has finished, the build is live. See it at `http://server:8080/`.
 4. Send players to `http://server:8080/dampf` to download Dampf, and give them the Dampf password.
 
-A new build: copy it into the same folder again (or upload it, below). Players get only what changed: Dampf looks for
-new builds every minute.
+A new build: copy it into the same folder again (or upload it, below). Players get only what changed, and Dampf shows
+the new build at once: the server tells it the moment something changes.
 
 To remove a game, delete `data/apps/mygame/` (and `data/incoming/mygame/`, if it is there); it disappears from the
 dashboard within seconds. Deleting only the incoming folder keeps the game: the server has its own copy of the build.
@@ -105,9 +105,11 @@ it while the new files are put in place, and steams off to the right; the next o
 when its step goes fast, and steps off the line once it is done. The text beside it names the step its percentage is
 of ("Downloading, 46%"). The Settings page shows only the settings: the list of games comes back with the Library.
 
-Only one Dampf runs at a time: starting it again brings the running one up (out of the tray). While it runs, it looks
-for new builds of the games and of itself every minute; it updates itself right away while minimised or in the tray,
-and otherwise offers the update with a button (never while a game downloads).
+Only one Dampf runs at a time: starting it again brings the running one up (out of the tray). While it runs, it keeps
+one request open to the server, which the server answers the moment something Dampf shows changes (a new build, an
+upload getting further, a new game, a new name or icon): Dampf then asks about that game at once. It also looks every
+minute (for itself too, and with an older server that has no news); it updates itself right away while minimised or in
+the tray, and otherwise offers the update with a button (never while a game downloads).
 
 ## Upload a build (instead of copying)
 

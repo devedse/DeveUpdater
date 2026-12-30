@@ -189,6 +189,12 @@ public sealed record AppSettingsChange
     public string? Launch { get; init; }
 }
 
+/// <summary>Dampf's news (GET api/dampf/news): the number of the latest; it goes up whenever something Dampf shows changed.</summary>
+public sealed record DampfNewsInfo
+{
+    public long Version { get; init; }
+}
+
 /// <summary>JSON for everything above, generated at compile time (works in trimmed programs).</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(AppInfo))]
@@ -199,6 +205,7 @@ public sealed record AppSettingsChange
 [JsonSerializable(typeof(DampfSignIn))]
 [JsonSerializable(typeof(DampfTicket))]
 [JsonSerializable(typeof(AppSettingsChange))]
+[JsonSerializable(typeof(DampfNewsInfo))]
 [JsonSerializable(typeof(Publishing.AppSettings))]
 [JsonSerializable(typeof(Publishing.CurrentBuildRecord))]
 [JsonSerializable(typeof(Client.InstallState))]

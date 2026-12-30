@@ -65,6 +65,7 @@ internal static class DampfChecks
         int slow = 0; // milliseconds per file request (so the gauges have a speed to show)
         var refused = new System.Collections.Concurrent.ConcurrentQueue<string>(); // requests about a game without the ticket
         string iconStamp = "first"; // what the list says about the games' icons (see AppInfo.Icon)
+        long newsVersion = 1; // the server's news (see DampfNews): goes up when something changes
         int iconRequests = 0;
         fake.Intercept = request =>
         {
@@ -105,6 +106,25 @@ internal static class DampfChecks
                 string? platform = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["platform"];
                 var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform) with { Icon = iconStamp }).ToList();
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(list, DeveUpdaterJson.Default.ListAppInfo) };
+            }
+
+            if (path == "/api/dampf/news")
+            {
+                if (passwordChanged || request.Headers.Authorization?.Parameter != ticket)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                }
+
+                // Answered when there is news, or after a while without (the real server waits 45 seconds).
+                string? asked = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["since"];
+                long since = asked == null ? -1 : long.Parse(asked, System.Globalization.CultureInfo.InvariantCulture);
+                var until = DateTime.UtcNow.AddSeconds(2);
+                while (Interlocked.Read(ref newsVersion) == since && DateTime.UtcNow < until)
+                {
+                    Thread.Sleep(20);
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new DampfNewsInfo { Version = Interlocked.Read(ref newsVersion) }, DeveUpdaterJson.Default.DampfNewsInfo) };
             }
 
             if (path.StartsWith("/icon/", StringComparison.Ordinal))
@@ -268,6 +288,21 @@ internal static class DampfChecks
         Await(model.RefreshAsync());
         Settle(m => iconRequests >= icons + m.Games.Count, model);
         Check(iconRequests == icons + model.Games.Count, "a new icon on the server: Dampf fetches it again, once");
+
+        // Live: a new build of Friday Deploy, and the server has news: it shows at once (not at the next minute).
+        server.Write("incoming/fridaydeploy/win-x64/Data/content.pak", TestFolder.Random(900_000, 123));
+        Publish("fridaydeploy");
+        Check(friday.Main.State == ScreenState.UpToDate, "(before the news, Friday Deploy is up to date as far as Dampf knows)");
+        Interlocked.Increment(ref newsVersion);
+        var soon = DateTime.UtcNow.AddSeconds(5);
+        while (friday.Main.State != ScreenState.UpdateAvailable && DateTime.UtcNow < soon)
+        {
+            Pump();
+        }
+
+        Check(friday.Main.State == ScreenState.UpdateAvailable && lowbeam.Main.State == ScreenState.UpToDate,
+            "live: news from the server, and the new build shows at once (only the game that changed is asked about)");
+        Await(friday.UpdateAsync(checkAll: false));
 
         // Settings: the tray goes on and off; starting with the system needs a released Dampf (and says so).
         model.Tray = true;

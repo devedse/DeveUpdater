@@ -29,10 +29,12 @@ builder.Services.AddSingleton<DownloaderBuilder>();
 builder.Services.AddSingleton<UploaderFiles>();
 builder.Services.AddSingleton<StorageMeter>();
 builder.Services.AddSingleton<DampfGate>();
+builder.Services.AddSingleton<DampfNews>();
 builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
 {
     builder.Services.AddHostedService(s => s.GetRequiredService<PublishService>());
+    builder.Services.AddHostedService<DampfNewsWatcher>();
 }
 
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -183,6 +185,19 @@ api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dam
     var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g) } : null).OfType<AppInfo>()
         .OrderBy(g => g.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
     return Results.Json(games, DeveUpdaterJson.Default.ListAppInfo);
+});
+// Dampf's news: answered as soon as something Dampf shows changes (a new build, an upload getting further, a new game,
+// a new name or icon), or after a while without news; Dampf asks again right away. ?since= the number it knows.
+api.MapGet("/dampf/news", async (long? since, HttpContext context, DampfGate dampf, DampfNews news) =>
+{
+    if (!dampf.IsSignedIn(context))
+    {
+        context.Response.Headers.WWWAuthenticate = "Bearer realm=\"Dampf\"";
+        return Results.Text(dampf.Enabled ? "Sign in to Dampf first: the password has changed or was never given." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    long version = since is { } known ? await news.WaitAsync(known, context.RequestAborted) : news.Version;
+    return Results.Json(new DampfNewsInfo { Version = version }, DeveUpdaterJson.Default.DampfNewsInfo);
 });
 // ?platform=win-arm64: the build for that system (see Platforms.TryChoose); without it (an old downloader) the Windows
 // x64 build. "empty" with the systems there are builds for when there is none for it.

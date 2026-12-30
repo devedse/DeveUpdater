@@ -240,6 +240,44 @@ public sealed class ServerClient : IDisposable
 
     /// <summary>Every game on the server, each with its build for <paramref name="platform"/> (as <see cref="GetAppAsync"/>).</summary>
     /// <exception cref="WrongPasswordException">The ticket is no longer valid (the password changed): sign in again.</exception>
+    /// <summary>
+    /// Waits for news (GET api/dampf/news): the number of the latest news as soon as it is not <paramref name="since"/>,
+    /// or after the server's wait without news (well under a minute); at once when <paramref name="since"/> is null.
+    /// Null when the server has no news to give (an older server).
+    /// </summary>
+    public async Task<long?> WaitForNewsAsync(string ticket, long? since, CancellationToken token)
+    {
+        string path = since is { } known ? $"api/dampf/news?since={known}" : "api/dampf/news";
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseAddress, path));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(100)); // longer than the server waits
+        try
+        {
+            using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new WrongPasswordException("The server no longer accepts this sign-in; the password has changed.");
+            }
+
+            await EnsureSuccessAsync(response, "asking for news").ConfigureAwait(false);
+            return (await response.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.DampfNewsInfo, timeout.Token).ConfigureAwait(false))?.Version;
+        }
+        catch (Exception e) when (IsNetworkProblem(e, token))
+        {
+            throw new UpdateException($"Could not reach the server at {BaseAddress}: {Reason(e)}", e);
+        }
+        catch (JsonException e)
+        {
+            throw new UpdateException("The server's news could not be read.", e);
+        }
+    }
+
     public async Task<IReadOnlyList<AppInfo>> GetGamesAsync(string ticket, string? platform, CancellationToken token)
     {
         string path = platform == null ? "api/dampf/games" : $"api/dampf/games?platform={Uri.EscapeDataString(platform)}";

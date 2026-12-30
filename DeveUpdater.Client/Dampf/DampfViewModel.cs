@@ -55,8 +55,12 @@ public sealed partial class DampfViewModel : ObservableObject
     private readonly HttpMessageHandler? _handler;
     private readonly Func<ClientContext, MainViewModel> _newMain;
     private DampfSettings _settings;
-    private bool _loading;
+    private bool _loading, _again;
     private DispatcherTimer? _refresh;
+    private CancellationTokenSource? _listening;
+
+    /// <summary>How long to wait before asking for news again after it did not work (the server was away).</summary>
+    public TimeSpan NewsRetry { get; init; } = TimeSpan.FromSeconds(15);
     private SelfUpdate.Update? _update;
 
     /// <param name="settingsPath">
@@ -295,6 +299,66 @@ public sealed partial class DampfViewModel : ObservableObject
         await updating;
         _refresh ??= new DispatcherTimer(RefreshInterval, DispatcherPriority.Background, async (_, _) => await RefreshAsync());
         _refresh.Start();
+        if (_listening == null)
+        {
+            _listening = new CancellationTokenSource();
+            _ = ListenAsync(_listening.Token);
+        }
+    }
+
+    /// <summary>
+    /// Listens for news from the server: one request that it answers as soon as something changes (a new build, an
+    /// upload getting further, a new game, a new name or icon). Then the list is asked for again at once, and the games
+    /// whose news it is are checked: everything shows up right away, not only at the next minute. An older server has
+    /// no news: then it is every minute.
+    /// </summary>
+    private async Task ListenAsync(CancellationToken token)
+    {
+        long? since = null;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                if (IsSignIn || _settings.Ticket is not { } ticket)
+                {
+                    since = null;
+                    await Task.Delay(TimeSpan.FromSeconds(2), token);
+                    continue;
+                }
+
+                using var server = NewServer();
+                long? known = since;
+                var news = await Task.Run(() => server.WaitForNewsAsync(ticket, known, token), token); // the wait never holds the window's thread
+                if (news == null)
+                {
+                    return; // an older server
+                }
+
+                if (since != null && news != since)
+                {
+                    await LoadGamesAsync(quiet: true, onlyChanged: true);
+                }
+
+                since = news;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                // The server is away (or the password changed: the minute's refresh says so). Asked again in a while;
+                // whatever changed meanwhile is news then.
+                try
+                {
+                    await Task.Delay(NewsRetry, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
     }
 
     /// <summary>Half a second to see the station, then two toots and off.</summary>
@@ -320,10 +384,17 @@ public sealed partial class DampfViewModel : ObservableObject
     }
 
     /// <summary>Gets the list of games from the server (or the one from last time) and checks every game.</summary>
-    public async Task LoadGamesAsync(bool quiet = false)
+    /// <param name="onlyChanged">Check only the games whose details on the server changed (news), not every game.</param>
+    public async Task LoadGamesAsync(bool quiet = false, bool onlyChanged = false)
     {
-        if (_loading || _settings.Ticket is not { } ticket)
+        if (_settings.Ticket is not { } ticket)
         {
+            return;
+        }
+
+        if (_loading)
+        {
+            _again = true; // news while loading: once more afterwards, so it is not missed
             return;
         }
 
@@ -356,12 +427,15 @@ public sealed partial class DampfViewModel : ObservableObject
                 Change(s => s with { Games = known });
             }
 
+            var before = Games.ToDictionary(g => g.Name, g => g.Info);
             Merge(known, list);
             Selected ??= Games.FirstOrDefault(g => g.Name == _settings.Selected) ?? Games.FirstOrDefault();
 
-            // Ask about every game, a few at a time (not while it is updating).
+            // Ask about every game (or, with news, every game whose details changed), a few at a time (not while it updates).
+            bool Changed(GameViewModel g) => !before.TryGetValue(g.Name, out var old) || old is null || g.Info is not { } now
+                || (old.Fingerprint, old.Status, old.NewBuildComing, old.NewBuildProgress, old.TotalSize, old.Platform) != (now.Fingerprint, now.Status, now.NewBuildComing, now.NewBuildProgress, now.TotalSize, now.Platform);
             using var few = new SemaphoreSlim(4);
-            await Task.WhenAll(Games.Where(g => !g.IsBusy).ToList().Select(async g =>
+            await Task.WhenAll(Games.Where(g => !g.IsBusy && (!onlyChanged || Changed(g))).ToList().Select(async g =>
             {
                 await few.WaitAsync();
                 try
@@ -387,6 +461,11 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             _loading = false;
             OnPropertyChanged(nameof(NoGames));
+            if (_again)
+            {
+                _again = false;
+                _ = LoadGamesAsync(quiet: true, onlyChanged: true);
+            }
         }
     }
 
@@ -862,5 +941,9 @@ public sealed partial class DampfViewModel : ObservableObject
     public void ShowError(Exception e) => ListProblem = "Something went wrong: " + MainViewModel.Message(e);
 
     /// <summary>Stops looking for new builds (the window closes).</summary>
-    public void Stop() => _refresh?.Stop();
+    public void Stop()
+    {
+        _refresh?.Stop();
+        _listening?.Cancel();
+    }
 }
