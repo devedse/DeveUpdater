@@ -14,13 +14,20 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DeveUpdater.Server.Tests;
 
-/// <summary>The real server (in memory) with its own data folder; publishing is driven by the test.</summary>
+/// <summary>
+/// The real server (in memory) with its own data folder; publishing is driven by the test. It has a Dampf password
+/// unless told otherwise, and <see cref="Client"/> and <see cref="Engine"/> come signed in to Dampf (the games are
+/// only for Dampf); <see cref="Anonymous"/> is not.
+/// </summary>
 internal sealed class TestServerHost : IDisposable
 {
+    public const string DefaultDampfPassword = "all aboard";
+
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    public TestServerHost(string? password = null, string? downloaderProject = null, string? uploaderDirectory = null, string? dampfPassword = null)
+    public TestServerHost(string? password = null, string? downloaderProject = null, string? uploaderDirectory = null, string? dampfPassword = DefaultDampfPassword)
     {
+        DampfTicket = dampfPassword == null ? null : Dampf.TicketFor(dampfPassword);
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseSetting("DATA_DIR", Data.Path);
@@ -40,7 +47,17 @@ internal sealed class TestServerHost : IDisposable
             }
         });
         Client = Factory.CreateClient();
+        if (DampfTicket != null)
+        {
+            Client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", DampfTicket);
+        }
     }
+
+    /// <summary>Dampf's ticket for this server's Dampf password (null: it has none).</summary>
+    public string? DampfTicket { get; }
+
+    /// <summary>A client that is not signed in at all (a new one each time; the caller disposes it).</summary>
+    public HttpClient Anonymous => Factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
     public TestFolder Data { get; } = new();
 
@@ -80,6 +97,7 @@ internal sealed class TestServerHost : IDisposable
         Handler = Factory.Server.CreateHandler(),
         MaxRangeBytes = 64 * 1024,
         Platform = "win-x64",
+        Ticket = DampfTicket,
     });
 
     public void Dispose()
@@ -242,7 +260,7 @@ public sealed class ServerTests
     }
 
     [TestMethod]
-    public async Task Dashboard_IsProtectedByThePassword_DownloadsAreNot()
+    public async Task Dashboard_IsProtectedByThePassword_GamesByDampfsToo()
     {
         using var host = new TestServerHost(password: "s3cret");
         host.Put("g", "Game.exe", [1, 2, 3]);
@@ -263,12 +281,13 @@ public sealed class ServerTests
         Assert.AreEqual(HttpStatusCode.OK, page.StatusCode);
         StringAssert.Contains(await page.Content.ReadAsStringAsync(), "DeveUpdater");
 
-        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync("api/apps/g")).StatusCode, "players need no password");
+        // Players: with Dampf's ticket (signed in), not without.
+        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync("api/apps/g")).StatusCode, "players with Dampf's ticket");
         Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync($"api/apps/g/builds/{v1}/index")).StatusCode);
-        string get = await host.Client.GetStringAsync("get/g");
-        StringAssert.Contains(get, "Download for Windows");
-        StringAssert.Contains(get, "data-rid=\"linux-x64\"", "the page puts the player's own system first");
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("get/nope")).StatusCode);
+        using var nobody = host.Anonymous;
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync("api/apps/g")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync($"api/apps/g/builds/{v1}/index")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Redirect, (await nobody.GetAsync("get/g")).StatusCode, "a game's old page leads to Dampf's");
     }
 
     [TestMethod]
@@ -307,7 +326,7 @@ public sealed class ServerTests
         StringAssert.Contains(html, "\"rid\":\"win-x64\",\"label\":\"Windows x64\",\"url\":\"uploader/win-x64\"");
         StringAssert.Contains(html, "\"rid\":\"linux-arm64\",\"label\":\"Linux ARM64\"");
         Assert.DoesNotContain("--platform", html, "deveupdater works the system out itself");
-        StringAssert.Contains(html, "<code class=\"i\">lowbeam</code>", "the games on this server");
+        Assert.DoesNotContain("lowbeam", html, "which games there are is only for Dampf");
         Assert.DoesNotContain("s3cret", html);
         Assert.DoesNotContain("{{", html, "every placeholder is filled in");
         using (var noRedirects = host.Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false }))
@@ -387,21 +406,25 @@ public sealed class ServerTests
         using var host = new TestServerHost();
         host.Put("g", "a.bin", [1]);
         host.Publish("g");
-        var response = await host.Client.GetAsync("download/g/win-x64");
-        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "cannot build downloaders");
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/g/downloader/win-x64/info")).StatusCode);
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("download/nope/win-x64")).StatusCode);
+
+        // A game's old downloader asking for its update (Dampf): this server cannot build it, and says so; whatever the name.
+        foreach (string name in new[] { "g", "nope" })
+        {
+            var response = await host.Client.GetAsync($"download/{name}/win-x64");
+            Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            StringAssert.Contains(await response.Content.ReadAsStringAsync(), "cannot build downloaders");
+            Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync($"api/apps/{name}/downloader/win-x64/info")).StatusCode);
+        }
+
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("download/No%20Game!/win-x64")).StatusCode, "not a name a game can have");
         var row = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
         Assert.IsFalse(row.DownloadersAvailable);
-        Assert.AreEqual("not available on this server", row.Apps[0].Downloaders[0].Status);
 
-        // What the download page asks while it shows a downloader that is being built.
-        var list = (await host.Client.GetFromJsonAsync("api/apps/g/downloaders", ServerJson.Default.ListPublicDownloader))!;
-        CollectionAssert.AreEqual(new[] { "win-x64 Windows x64 unavailable", "linux-x64 Linux x64 unavailable" }, list.Select(d => $"{d.Rid} {d.Label} {d.State}").ToArray());
+        // What Dampf's page asks while it shows a download that is being built; a game has no such page any more.
+        var list = (await host.Client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
+        CollectionAssert.AreEqual(Platforms.Known.Select(r => $"{r} unavailable").ToArray(), list.Select(d => $"{d.Rid} {d.State}").ToArray());
         Assert.IsNull(list[0].Progress);
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/nope/downloaders")).StatusCode);
-        StringAssert.Contains(await host.Client.GetStringAsync("get/g"), "data-app=\"g\"");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/g/downloaders")).StatusCode);
     }
 
     [TestMethod]

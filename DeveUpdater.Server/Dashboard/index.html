@@ -191,17 +191,6 @@ function appCard(a, model) {
   const none = !a.fingerprint;
   const badge = a.activity === 'Idle' && none ? 'No build yet' : stateText[a.activity] ?? a.activity;
   const progress = a.publishProgress != null ? `<div class="bar" title="${a.activity === 'Uploading' ? 'The upload' : 'Copying and hashing the new build'}: ${Math.round(a.publishProgress * 100)}%"><div style="width:${(a.publishProgress * 100).toFixed(1)}%"></div></div>` : '';
-  // Ready: green. Being built (or waiting for another build): orange with a spinner. Failed: red.
-  // The spinner keeps its phase across the refreshes (the page is redrawn every 2 seconds).
-  const phase = `animation-delay: -${(Date.now() % 800) / 1000}s`;
-  const downloads = model.downloadersAvailable ? a.downloaders.map(d => {
-    const kind = d.status === 'ready' ? 'ready' : d.status === 'building' || d.status.startsWith('waiting') ? 'busy' : d.status.startsWith('failed') ? 'failed' : '';
-    const tip = kind === 'ready' ? `Download the ${a.displayName} downloader for ${d.label}. It is built and ready.`
-      : kind === 'busy' ? `The ${d.label} downloader is being built (about half a minute). Clicking waits for it.`
-      : kind === 'failed' ? `Building the ${d.label} downloader failed: ${d.status}. Clicking tries again.`
-      : `Download the ${a.displayName} downloader for ${d.label}. It is built on the first click (about half a minute).`;
-    return `<a class="btn ${kind}" href="${esc(d.url)}" title="${esc(tip)}">${kind === 'busy' ? `<span class="spinner" style="${phase}"></span>` : ''}${esc(d.label)} downloader<small>${esc(d.status)}${d.progress != null ? ` ${Math.round(d.progress * 100)}%` : ''}</small></a>`;
-  }).join('') : '';
   const sessions = a.live.map(e => sessionRow(e, true)).join('') + a.recent.map(e => sessionRow(e, false)).join('');
   return `<section class="app">
     <div class="row">
@@ -220,8 +209,6 @@ function appCard(a, model) {
       </div>
     </div>
     <div class="actions">
-      <a class="btn primary" href="get/${encodeURIComponent(a.name)}" title="The page to give players: the icon and a download button per system.">Player download page</a>
-      ${downloads}
       <a class="btn" href="api/dashboard/${encodeURIComponent(a.name)}/sessions.csv" title="Every logged update session of this app as a spreadsheet (CSV).">Export log (CSV)</a>
       <button class="btn" data-ignore="${esc(a.name)}" title="Which files are not part of the build (logs, settings and saves the game writes). ${a.ignoreRules ? a.ignoreRules + ' rules now.' : 'None yet.'}">Ignore list…${a.ignoreRules ? `<small>${a.ignoreRules} rules</small>` : ''}</button>
     </div>
@@ -276,7 +263,7 @@ function dampfCard(model) {
       <img src="icon/dampf" alt="">
       <div>
         <div class="title"><h2>Dampf</h2><span class="badge" title="Dampf is built together with this server, for Windows and Linux, x64 and ARM.">${esc(model.version)}</span></div>
-        <div class="hint">One program with every game on this server: it installs them into a folder next to itself and keeps them up to date. Give players the <a href="dampf">Dampf page</a> and the Dampf password.</div>
+        <div class="hint">One program with every game on this server: it installs them into a folder next to itself and keeps them up to date. Give players the <a href="dampf">Dampf page</a> and the Dampf password. Without that password nothing about a game can be seen or downloaded; the games' old downloaders turn into Dampf when they update.</div>
         ${model.dampfPasswordSet
           ? '<div class="hint" title="Set with DAMPF_PASSWORD in docker-compose.yml.">✓ The Dampf password is set: players can sign in.</div>'
           : '<div class="problem" title="Set DAMPF_PASSWORD in docker-compose.yml (not the admin password: whoever has it can only see and download games).">⚠ No Dampf password yet: set DAMPF_PASSWORD so players can sign in.</div>'}

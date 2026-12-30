@@ -64,6 +64,12 @@ public sealed record ClientContext
     /// </summary>
     public string? Library { get; init; }
 
+    /// <summary>
+    /// For a game in Dampf: Dampf's ticket as it is now (it changes when the player signs in again), sent with every
+    /// request about the game; the server shows nothing about a game without it.
+    /// </summary>
+    public Func<string?>? Ticket { get; init; }
+
     /// <summary>The folder this downloader program is in (null for a development build started through dotnet).</summary>
     public string? ProgramDirectory { get; init; } = SelfUpdate.Program is { } program ? Path.GetDirectoryName(program) : null;
 

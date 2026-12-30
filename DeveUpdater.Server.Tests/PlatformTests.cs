@@ -60,6 +60,7 @@ public sealed class PlatformTests
         Handler = host.Factory.Server.CreateHandler(),
         MaxRangeBytes = 64 * 1024,
         Platform = platform,
+        Ticket = host.DampfTicket,
     });
 
     private static async Task<AppInfo> Info(TestServerHost host, string url) => (await host.Client.GetFromJsonAsync(url, DeveUpdaterJson.Default.AppInfo))!;
@@ -148,11 +149,9 @@ public sealed class PlatformTests
             Assert.AreEqual(InstallStatus.UpdateAvailable, (await engine.CheckAsync()).Status, "an x64 PC gets the x64 build");
         }
 
-        // The dashboard: one card with both builds, and a Windows ARM downloader as well.
+        // The dashboard: one card with both builds.
         var card = (await Dashboard(host, Password)).Apps.Single();
         CollectionAssert.AreEqual(new[] { "Windows x64", "Windows ARM64" }, card.Builds.Select(b => b.Label).ToArray(), "the systems that have a build");
-        CollectionAssert.AreEqual(new[] { "win-x64", "linux-x64", "win-arm64" }, card.Downloaders.Select(d => d.Rid).ToArray());
-        StringAssert.Contains(await host.Client.GetStringAsync("get/game"), "data-rid=\"win-arm64\"");
 
         // A new version of the ARM build is compared with its own previous one.
         arm.Write("Game.exe", WindowsProgram(0xAA64, 4));

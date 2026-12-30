@@ -13,13 +13,19 @@ public static class GameArt
 {
     /// <summary>The icon of <paramref name="game"/>: from the server, else the copy from last time, else null.</summary>
     /// <param name="folder">Where the copies are kept.</param>
-    public static async Task<Bitmap?> LoadIconAsync(Uri server, string game, string folder, HttpMessageHandler? handler, CancellationToken token)
+    /// <param name="ticket">Dampf's ticket: the server shows a game's icon only to Dampf.</param>
+    public static async Task<Bitmap?> LoadIconAsync(Uri server, string game, string folder, HttpMessageHandler? handler, string? ticket, CancellationToken token)
     {
         string cached = Path.Combine(folder, game + ".img");
         try
         {
             using var http = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
             http.Timeout = TimeSpan.FromSeconds(20);
+            if (ticket != null)
+            {
+                http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ticket);
+            }
+
             byte[] bytes = await http.GetByteArrayAsync(new Uri(server, "icon/" + Uri.EscapeDataString(game)), token).ConfigureAwait(false);
             var bitmap = Decode(bytes);
             if (bitmap != null)

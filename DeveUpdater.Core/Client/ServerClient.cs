@@ -47,7 +47,9 @@ public sealed class ServerClient : IDisposable
     private readonly string? _platform;
 
     /// <param name="platform">The system to get the app's build for (see <see cref="Platforms"/>); null: the server's choice.</param>
-    public ServerClient(Uri server, string app, string clientVersion, HttpMessageHandler? handler = null, string? platform = null)
+    /// <param name="ticket">Dampf's ticket (see <see cref="Dampf.TicketFor"/>), sent with every request: the server shows
+    /// nothing about a game without it.</param>
+    public ServerClient(Uri server, string app, string clientVersion, HttpMessageHandler? handler = null, string? platform = null, string? ticket = null)
     {
         BaseAddress = server.AbsoluteUri.EndsWith('/') ? server : new Uri(server.AbsoluteUri + "/");
         _app = app;
@@ -55,6 +57,10 @@ public sealed class ServerClient : IDisposable
         _http = handler == null ? new HttpClient(new SocketsHttpHandler { MaxConnectionsPerServer = 16, AutomaticDecompression = DecompressionMethods.None }) : new HttpClient(handler, disposeHandler: false);
         _http.Timeout = Timeout.InfiniteTimeSpan; // per request below; downloads have a stall timeout instead
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeveUpdater", clientVersion));
+        if (ticket != null)
+        {
+            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+        }
     }
 
     public Uri BaseAddress { get; }

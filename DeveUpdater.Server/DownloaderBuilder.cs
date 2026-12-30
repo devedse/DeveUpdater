@@ -20,8 +20,9 @@ public sealed record BuiltDownloader(string Path, string FileName, string Versio
 public sealed record DownloaderTarget(string Name, string DisplayName, byte[] Icon, IReadOnlyList<string> Rids);
 
 /// <summary>
-/// Builds the branded downloader of an app: the DeveUpdater.Client project, published as one self-contained program
-/// with the app's icon and with the app's name, the server's address and the server's public key inside it.
+/// Builds Dampf (every game in one program): the DeveUpdater.Client project, published as one self-contained program
+/// with Dampf's icon and name, the server's address and the server's public key inside it. (It once built each game's
+/// own downloader too; those are retired, and turn into Dampf when they update: see the server's downloader routes.)
 /// </summary>
 /// <remarks>
 /// <para>The container has the .NET SDK and the downloader's source (with its packages already restored), so this is
@@ -50,18 +51,6 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
     /// <summary>Dampf: built for every system, with its locomotive icon; the program turns into Dampf by its name.</summary>
     public static DownloaderTarget Dampf { get; } = new(Core.Dampf.Name, Core.Dampf.DisplayName, Icons.Dampf, Platforms.Known);
 
-    /// <summary>What <paramref name="game"/>'s downloaders are built with.</summary>
-    public DownloaderTarget TargetFor(GameView game) => new(game.Name, game.DisplayName, Icons.For(game).Ico, RidsFor(game));
-
-    public IReadOnlyList<string> Rids => options.DownloaderRids;
-
-    /// <summary>
-    /// The systems to offer <paramref name="game"/>'s downloader for: DOWNLOADER_RIDS, plus every system the game has a
-    /// build of its own for (a game with a Windows ARM build gets a Windows ARM downloader).
-    /// </summary>
-    public IReadOnlyList<string> RidsFor(GameView game)
-        => Rids.Union(game.Published.Select(s => s.Platform).OfType<string>().Where(Platforms.Known.Contains).OrderBy(Platforms.Order)).ToList();
-
     /// <summary>"ready", "building", "failed: …" or "not built yet", for the dashboard.</summary>
     public string Status(string app, string rid) => !Available ? "not available on this server" : _status.GetValueOrDefault((app, rid), "not built yet");
 
@@ -87,11 +76,6 @@ public sealed class DownloaderBuilder(ServerOptions options, BuildSigner signer,
         "not available on this server" => "unavailable",
         _ => "not built yet",
     };
-
-    /// <summary>The downloader of <paramref name="app"/> for <paramref name="rid"/>, built first when needed.</summary>
-    /// <param name="serverUrl">The address built into it.</param>
-    public Task<BuiltDownloader> GetAsync(GameView app, string rid, Uri serverUrl, CancellationToken token)
-        => GetAsync(TargetFor(app), rid, serverUrl, token);
 
     /// <summary>The downloader of <paramref name="target"/> (a game's, or <see cref="Dampf"/>) for <paramref name="rid"/>, built first when needed.</summary>
     /// <param name="serverUrl">The address built into it.</param>

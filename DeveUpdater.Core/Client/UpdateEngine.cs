@@ -123,6 +123,9 @@ public sealed record UpdateEngineOptions
     /// <summary>The HTTP handler (tests use the test server's); default: a normal one.</summary>
     public HttpMessageHandler? Handler { get; init; }
 
+    /// <summary>Dampf's ticket, sent with every request (the server shows nothing about a game without it).</summary>
+    public string? Ticket { get; init; }
+
     /// <summary>Let the server send files that shrink noticeably (an .exe, DLLs) compressed.</summary>
     public bool Compression { get; init; } = true;
 
@@ -174,7 +177,7 @@ public sealed class UpdateEngine : IDisposable
     {
         _options = options;
         InstallDirectory = Path.GetFullPath(options.InstallDirectory);
-        _server = new ServerClient(options.Server, options.App, options.ClientVersion, options.Handler, options.Platform);
+        _server = new ServerClient(options.Server, options.App, options.ClientVersion, options.Handler, options.Platform, options.Ticket);
     }
 
     public string InstallDirectory { get; }

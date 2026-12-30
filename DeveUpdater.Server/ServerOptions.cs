@@ -42,6 +42,10 @@ public sealed class ServerOptions
 
     public string? DownloaderProject { get; init; }
 
+    /// <summary>
+    /// DOWNLOADER_RIDS: the systems the games' own downloaders were built for. Read but no longer used (those are
+    /// retired; Dampf is built for every system), so an old docker-compose.yml that sets it still starts.
+    /// </summary>
     public IReadOnlyList<string> DownloaderRids { get; init; } = ["win-x64", "linux-x64"];
 
     /// <summary>The command line tool per system ({dir}/{rid}/deveupdater(.exe)); in the image: /app/uploader.</summary>

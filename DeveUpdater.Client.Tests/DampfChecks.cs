@@ -63,12 +63,26 @@ internal static class DampfChecks
         string ticket = Core.Dampf.TicketFor(Password);
         using var gate = new ManualResetEventSlim(true);
         int slow = 0; // milliseconds per file request (so the gauges have a speed to show)
+        var refused = new System.Collections.Concurrent.ConcurrentQueue<string>(); // requests about a game without the ticket
         fake.Intercept = request =>
         {
             string path = request.RequestUri!.AbsolutePath;
             if (offline)
             {
                 throw new HttpRequestException("No route to the server (test).");
+            }
+
+            // Like the real server: nothing about a game without Dampf's ticket (its info, files, sessions, icon).
+            bool aboutAGame = (path.StartsWith("/api/apps/", StringComparison.Ordinal) && !path.Contains("/downloader", StringComparison.Ordinal))
+                || (path.StartsWith("/icon/", StringComparison.Ordinal) && path != "/icon/dampf");
+            if (aboutAGame && (passwordChanged || request.Headers.Authorization is not { Scheme: "Bearer" } auth || auth.Parameter != ticket))
+            {
+                if (!passwordChanged)
+                {
+                    refused.Enqueue(path);
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
             }
 
             if (path == "/api/dampf/sign-in")
@@ -223,6 +237,7 @@ internal static class DampfChecks
         Check(lowbeam.Main.State == ScreenState.UpToDate && friday.Main.State == ScreenState.UpToDate, "both are installed, one after the other");
         Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot, DeveUpdater.Client.Dampf.Sound.Sfx.Toot]),
             "each game makes one sound: a toot when it is installed (nothing while it works): " + string.Join(", ", heard));
+        Check(refused.IsEmpty && lowbeam.Icon != null, "every request about a game (its build, files, icon) carries Dampf's ticket: " + string.Join(", ", refused.Take(3)));
         Check(File.Exists(Path.Combine(model.Library, "lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in Games");
         string gameSettings = Path.Combine(home.Path, "dampf", "games", "lowbeam", "settings.json");
         Check(!File.Exists(gameSettings) || !File.ReadAllText(gameSettings).Contains("installDirectory", StringComparison.OrdinalIgnoreCase),
@@ -492,6 +507,7 @@ internal static class DampfChecks
         linux.Selected = linux.Games.Single(g => g.Name == "fridaydeploy");
         Save(linuxWindow, output, "dampf-linux");
         linuxWindow.Close();
+        Check(refused.IsEmpty, "to the end, every request about a game carried Dampf's ticket: " + string.Join(", ", refused.Take(3)));
         Console.WriteLine("All Dampf checks passed.");
     }
 

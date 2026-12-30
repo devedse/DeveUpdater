@@ -55,6 +55,64 @@ public sealed class DampfTests
     }
 
     [TestMethod]
+    public async Task Games_ShowNothing_WithoutDampfsTicket_OrTheAdminPassword()
+    {
+        using var host = Host(adminPassword: "s3cret");
+        host.Put("hush", "Hush.exe", TestFolder.Random(5000, 3));
+        string fingerprint = host.Publish("hush");
+        using var anonymous = host.Anonymous;
+        using var wrong = host.Anonymous;
+        wrong.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Dampf.TicketFor("not the password"));
+        using var player = host.Anonymous;
+        player.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Dampf.TicketFor("choo-choo"));
+        using var admin = host.Anonymous;
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
+
+        // Not a thing about a game without the ticket: its info, build, files, icon; not even whether it exists.
+        string[] about =
+        [
+            "api/apps/hush", "api/apps/hush?platform=linux-x64", "API/Apps/hush", $"api/apps/hush/builds/{fingerprint}/index",
+            $"api/apps/hush/builds/{fingerprint}/index.sig", $"api/apps/hush/builds/{fingerprint}/files/Hush.exe", "icon/hush", "Icon/HUSH",
+            "api/apps/nosuchgame", "icon/nosuchgame", "api/apps",
+        ];
+        foreach (string path in about)
+        {
+            foreach (var (client, who) in new[] { (anonymous, "nobody"), (wrong, "an old ticket") })
+            {
+                using var response = await client.GetAsync(path);
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode, $"{path} for {who}");
+                Assert.IsFalse((await response.Content.ReadAsStringAsync()).Contains("hush", StringComparison.OrdinalIgnoreCase), path);
+            }
+        }
+
+        using var report = await anonymous.PostAsync("api/apps/hush/sessions/abc", new StringContent("{}", Encoding.UTF8, "application/json"));
+        Assert.AreEqual(HttpStatusCode.Unauthorized, report.StatusCode, "nor can anyone report a session");
+
+        // With the ticket (Dampf, signed in) or the admin's password: all there.
+        foreach (var client in new[] { player, admin })
+        {
+            Assert.AreEqual(fingerprint, (await client.GetFromJsonAsync("api/apps/hush", DeveUpdaterJson.Default.AppInfo))!.Fingerprint);
+            Assert.AreEqual(HttpStatusCode.OK, (await client.GetAsync($"api/apps/hush/builds/{fingerprint}/index")).StatusCode);
+            Assert.AreEqual(HttpStatusCode.OK, (await client.GetAsync("icon/hush")).StatusCode);
+        }
+
+        // Open to all: Dampf itself, its icon and page, the server's key; and a game's old page leads to Dampf's.
+        foreach (string path in new[] { "dampf", "icon/dampf", "api/apps/dampf/downloaders", "api/key", "uploader" })
+        {
+            Assert.AreEqual(HttpStatusCode.OK, (await anonymous.GetAsync(path)).StatusCode, path);
+        }
+
+        Assert.IsFalse((await anonymous.GetStringAsync("uploader")).Contains("hush", StringComparison.Ordinal), "the uploader's page names no game");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync("api/apps/hush/downloaders")).StatusCode, "no downloads of a game's own downloader");
+        foreach (string name in new[] { "hush", "nosuchgame" })
+        {
+            using var page = await anonymous.GetAsync($"get/{name}");
+            Assert.AreEqual(HttpStatusCode.Redirect, page.StatusCode);
+            Assert.AreEqual("../dampf", page.Headers.Location!.OriginalString, "whichever name: that says nothing about the games");
+        }
+    }
+
+    [TestMethod]
     public async Task SigningIn_TooOftenWrong_MakesTheAddressWait()
     {
         using var host = Host();
@@ -101,7 +159,11 @@ public sealed class DampfTests
         host.Put("tux@linux-x64", "tux", [4, 5]);
         host.Publish("tux@linux-x64");
 
-        Assert.AreEqual(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("api/dampf/games")).StatusCode);
+        using (var nobody = host.Anonymous)
+        {
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync("api/dampf/games")).StatusCode);
+        }
+
         using (var wrong = await host.Client.SendAsync(Get("api/dampf/games", Dampf.TicketFor("old password"))))
         {
             Assert.AreEqual(HttpStatusCode.Unauthorized, wrong.StatusCode);
@@ -126,12 +188,13 @@ public sealed class DampfTests
     }
 
     [TestMethod]
-    public async Task TheListOfAllGames_NeedsTheAdminPasswordOrDampf_EachGameStaysPublic()
+    public async Task TheListOfAllGames_NeedsTheAdminPasswordOrDampf_AsEachGameDoes()
     {
         using var host = Host(adminPassword: "s3cret");
         host.Put("g", "Game.exe", [1, 2, 3]);
         host.Publish("g");
-        var anonymous = await host.Client.GetAsync("api/apps");
+        using var nobody = host.Anonymous;
+        var anonymous = await nobody.GetAsync("api/apps");
         Assert.AreEqual(HttpStatusCode.Unauthorized, anonymous.StatusCode);
 
         using var admin = Get("api/apps");
@@ -145,8 +208,8 @@ public sealed class DampfTests
         using var asSomeone = await host.Client.SendAsync(Get("api/apps", Dampf.TicketFor("s3cret")));
         Assert.AreEqual(HttpStatusCode.Unauthorized, asSomeone.StatusCode, "the admin password is no Dampf ticket");
 
-        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync("api/apps/g")).StatusCode, "a game's own link needs no password");
-        Assert.AreEqual(HttpStatusCode.OK, (await host.Client.GetAsync("get/g")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync("api/apps/g")).StatusCode, "a game's own link needs the password too");
+        Assert.AreEqual(HttpStatusCode.Redirect, (await nobody.GetAsync("get/g")).StatusCode, "its old page leads to Dampf");
     }
 
     [TestMethod]
@@ -166,7 +229,6 @@ public sealed class DampfTests
         StringAssert.Contains(AppCatalog.InvalidSlotKeyMessage("Dampf@win-x64"), "name of the Dampf app");
         Assert.ThrowsExactly<ArgumentException>(() => host.Catalog.GetOrAdd("dampf@win-x64"), "an upload cannot make it either");
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/dampf")).StatusCode);
-        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("get/dampf")).StatusCode);
 
         var dashboard = (await host.Client.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
         StringAssert.Contains(dashboard.Problems!.Single(), "Dampf app");
@@ -193,7 +255,10 @@ public sealed class DampfTests
         Assert.AreEqual(HttpStatusCode.Redirect, redirect.StatusCode);
         var icon = await host.Client.GetAsync("icon/dampf");
         Assert.AreEqual("image/png", icon.Content.Headers.ContentType!.MediaType);
-        StringAssert.Contains(await host.Client.GetStringAsync("get/g"), "href=\"../dampf\"", "a game's page points to Dampf");
+        using var anonymous = host.Anonymous;
+        var old = await anonymous.GetAsync("get/g");
+        Assert.AreEqual(HttpStatusCode.Redirect, old.StatusCode, "a game's old page goes to Dampf's");
+        Assert.AreEqual("../dampf", old.Headers.Location!.OriginalString);
         StringAssert.Contains(await host.Client.GetStringAsync("/"), "href=\"dampf\"", "and so does the dashboard");
     }
 

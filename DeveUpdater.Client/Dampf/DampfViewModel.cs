@@ -432,11 +432,12 @@ public sealed partial class DampfViewModel : ObservableObject
         ProgramDirectory = null,
         Arguments = [],
         SettingsPath = Path.Combine(_dataDirectory, "games", game.Name, "settings.json"),
+        Ticket = () => _settings.Ticket, // the server shows a game only to Dampf
     };
 
     private async Task LoadArtAsync(GameViewModel game)
     {
-        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, CancellationToken.None);
+        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, _settings.Ticket, CancellationToken.None);
         if (icon != null)
         {
             game.Icon = icon;

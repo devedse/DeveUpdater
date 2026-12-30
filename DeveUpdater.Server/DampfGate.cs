@@ -66,6 +66,25 @@ public sealed class DampfGate(ServerOptions options)
         return (Outcome.Wrong, null);
     }
 
+    /// <summary>
+    /// Whether <paramref name="path"/> is about a game: /api/apps/{name}/… (its info, builds, files, sessions) and
+    /// /icon/{name}. Not: the list of games (/api/apps, which asks for the admin's password itself), and Dampf's own
+    /// routes (its icon, its downloads, and the update the games' retired downloaders ask for, which is Dampf).
+    /// </summary>
+    public static bool IsGameRoute(PathString path)
+    {
+        // Routes match whatever the case (/API/Apps/…), so these do too.
+        string[] parts = (path.Value ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        bool Is(int i, string text) => parts.Length > i && parts[i].Equals(text, StringComparison.OrdinalIgnoreCase);
+        if (Is(0, "icon"))
+        {
+            return parts.Length > 1 && !Is(1, Dampf.Name);
+        }
+
+        return Is(0, "api") && Is(1, "apps") && parts.Length > 2 && !Is(2, Dampf.Name)
+            && !(Is(3, "downloader") || (Is(3, "downloaders") && parts.Length == 4));
+    }
+
     /// <summary>Whether the request carries "Authorization: Bearer {ticket}" with the ticket of the current Dampf password.</summary>
     public bool IsSignedIn(HttpContext context)
     {

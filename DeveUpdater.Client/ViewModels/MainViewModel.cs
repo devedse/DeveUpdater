@@ -235,6 +235,7 @@ public sealed partial class MainViewModel : ObservableObject
         Handler = Handler,
         Platform = _platform ?? ThisPc,
         PrefetchIndex = true,
+        Ticket = _context.Ticket?.Invoke(),
     });
 
     /// <summary>

@@ -5,8 +5,8 @@ namespace DeveUpdater.Cli;
 
 /// <summary>
 /// <code>
-/// deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64]
-/// deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files]
+/// deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64] [--dampf-password PASSWORD]
+/// deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--dampf-password PASSWORD] [--check-all-files]
 /// deveupdater play    --dir FOLDER
 /// deveupdater upload  --server URL --app NAME [--dir BUILD]
 /// deveupdater verify  --dir FOLDER
@@ -19,8 +19,8 @@ namespace DeveUpdater.Cli;
 public static class Program
 {
     private const string Help = """
-        deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64] [--platform SYSTEM]
-        deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files] [--platform SYSTEM]
+        deveupdater check   --server URL --app NAME --dir FOLDER [--key BASE64] [--platform SYSTEM] [--dampf-password PASSWORD]
+        deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files] [--platform SYSTEM] [--dampf-password PASSWORD]
         deveupdater play    --dir FOLDER
         deveupdater upload  --server URL --app NAME [--dir BUILD] [--platform SYSTEM [--force]] [--no-compression]
         deveupdater verify  --dir FOLDER
@@ -36,6 +36,8 @@ public static class Program
         --password PASSWORD          upload: the server's ADMIN_PASSWORD. Better: set DEVEUPDATER_PASSWORD, or leave
                                      both out and type it when asked (on the command line it shows in the process
                                      list and the shell history)
+        --dampf-password PASSWORD    check, update: the server's Dampf password (the games are only for Dampf).
+                                     Better: set DEVEUPDATER_DAMPF_PASSWORD
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -57,8 +59,8 @@ public static class Program
     /// </summary>
     private static readonly Dictionary<string, (string[] Values, string[] Flags)> Commands = new()
     {
-        ["check"] = (["--server", "--app", "--dir", "--key", "--platform"], []),
-        ["update"] = (["--server", "--app", "--dir", "--key", "--platform"], ["--check-all-files", "--dry-run", "--all"]),
+        ["check"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], []),
+        ["update"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], ["--check-all-files", "--dry-run", "--all"]),
         ["play"] = (["--dir"], []),
         ["verify"] = (["--dir"], []),
         ["upload"] = (["--server", "--app", "--dir", "--password", "--platform"], ["--no-compression", "--dry-run", "--all", "--force"]),
@@ -72,7 +74,7 @@ public static class Program
         "--dir" => "FOLDER",
         "--key" => "BASE64",
         "--platform" => "SYSTEM",
-        "--password" => "PASSWORD",
+        "--password" or "--dampf-password" => "PASSWORD",
         _ => "VALUE",
     };
 
@@ -286,7 +288,19 @@ public static class Program
             }
         }
 
-        using var engine = new UpdateEngine(new UpdateEngineOptions { Server = serverUri, App = app, PublicKey = key, InstallDirectory = dir, Platform = platform, ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0", PrefetchIndex = command == "update" });
+        // The server shows a game only to Dampf: signed in with the Dampf password (its ticket goes with every request).
+        string? dampf = Arg("--dampf-password") ?? Environment.GetEnvironmentVariable("DEVEUPDATER_DAMPF_PASSWORD");
+        using var engine = new UpdateEngine(new UpdateEngineOptions
+        {
+            Server = serverUri,
+            App = app,
+            PublicKey = key,
+            InstallDirectory = dir,
+            Platform = platform,
+            ClientVersion = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
+            PrefetchIndex = command == "update",
+            Ticket = string.IsNullOrEmpty(dampf) ? null : Dampf.TicketFor(dampf),
+        });
         if (command == "check")
         {
             var check = await engine.CheckAsync(token);

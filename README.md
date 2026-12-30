@@ -2,12 +2,12 @@
 
 # DeveUpdater
 
-A self-hosted updater for big game builds. Copy a complete build into a folder on the server; players run a small
-downloader with your game's name and icon, which downloads **only the parts they don't have yet**, checks
-everything, and starts the game.
+A self-hosted updater for big game builds. Copy a complete build into a folder on the server; players run Dampf, one
+app with every game of the server, which downloads **only the parts they don't have yet**, checks everything, and
+starts the game. Only players with the Dampf password see the games.
 
 - **No setup per game**: the folder name is the game, the `.exe` at the top of the build is what starts, its icon is
-  the downloader's icon.
+  the game's icon in Dampf.
 - **Small updates**: changed parts of files are found even when content moved or shifted (1 MB inserted into a 20 MB
   pak → 1.1 MB downloaded).
 - **Safe**: every build is signed and every block checked; files are swapped in only when all of them are complete;
@@ -28,9 +28,9 @@ services:
     volumes:
       - ./data:/data                                   # incoming/ (your builds), apps/ and server/ (the server's)
     environment:
-      PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into the downloaders)
-      ADMIN_PASSWORD: "change-me"                      # protects the dashboard; downloads stay public
-      DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf (every game in one app)
+      PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into Dampf)
+      ADMIN_PASSWORD: "change-me"                      # protects the dashboard (use another one than Dampf's)
+      DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf; without it no game shows
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long
 ```
 
@@ -45,11 +45,10 @@ docker compose up -d
 2. Copy the complete build into the folder of its system, e.g. `data/incoming/mygame/win-x64/` (for Unreal: the
    contents of the packaged `Windows` folder). Any copy works: Explorer, `robocopy /MIR`, `rsync`.
 3. A minute after the copy has finished, the build is live. See it at `http://server:8080/`.
-4. Send players to `http://server:8080/get/mygame` to download the downloader. A downloader that is still being built
-   shows its progress there, and its download starts by itself when it is ready.
+4. Send players to `http://server:8080/dampf` to download Dampf, and give them the Dampf password.
 
-A new build: copy it into the same folder again (or upload it, below). Players get only what changed the next time
-they open the downloader.
+A new build: copy it into the same folder again (or upload it, below). Players get only what changed: Dampf looks for
+new builds every minute.
 
 To remove a game, delete `data/apps/mygame/` (and `data/incoming/mygame/`, if it is there); it disappears from the
 dashboard within seconds. Deleting only the incoming folder keeps the game: the server has its own copy of the build.
@@ -62,15 +61,22 @@ itself when it starts: the default build becomes the build of the system its pro
 
 ## Dampf: every game in one app
 
-Send players to `http://server:8080/dampf` instead, and give them the Dampf password (`DAMPF_PASSWORD`). Dampf is one
-program for Windows and Linux (x64 and ARM): it puts every game of the server into a folder next to itself, keeps
-them up to date and starts them. They enter the password once (the steam train toots and leaves), and Dampf keeps a
-ticket instead of the password. Dampf updates itself like the downloaders do: the server builds it for every system,
-and a new server version is a new Dampf.
+Send players to `http://server:8080/dampf` and give them the Dampf password (`DAMPF_PASSWORD`). Dampf is one program
+for Windows and Linux (x64 and ARM): it puts every game of the server into a folder next to itself, keeps them up to
+date and starts them. They enter the password once (the steam train toots and leaves), and Dampf keeps a ticket
+instead of the password. Dampf updates itself: the server builds it for every system, and a new server version is a
+new Dampf.
 
-The Dampf password only shows the list of games; it is not the admin password. Changing it signs every Dampf out (it
-asks for the new one). Without `DAMPF_PASSWORD`, Dampf cannot sign in. The list of every game (`api/apps`) needs the
-admin password or Dampf's sign-in; each game's own page and downloads stay public. No game can be called `dampf`.
+**The games are only for Dampf.** Without the Dampf password (or the admin's) the server shows nothing about a game:
+not its builds, files, icon or details, not even whether it exists; the uploader's page names no games either. Only
+Dampf itself is public: its page, its icon and its downloads. The Dampf password is not the admin password: whoever
+has it can see and download the games, nothing more. Changing it signs every Dampf out (it asks for the new one).
+Without `DAMPF_PASSWORD` nobody can sign in, so no game can be seen. No game can be called `dampf`.
+
+Before Dampf, every game had a downloader of its own (from `http://server:8080/get/mygame`). Those are retired: that
+page now leads to Dampf's, and an installed one that looks for its update gets Dampf and turns into it (same file
+name, same place), so the player only needs the Dampf password. `deveupdater check` and `update` need it too
+(`--dampf-password`, or `DEVEUPDATER_DAMPF_PASSWORD`).
 
 Games go into the `Games` folder next to Dampf, each in its own folder named after the game (installs made with a
 game's own downloader are not looked at). All of Dampf's settings are in `dampf-settings.json` next to it (its other
@@ -127,7 +133,7 @@ line it asks for it (or set `DEVEUPDATER_PASSWORD`).
   already has, even in files that moved or got content inserted. Files that compress well (the `.exe`, DLLs) are sent
   compressed.
 - **The new build is exactly your folder**: files you deleted are gone from it.
-- **While it uploads, downloaders wait** for the new build instead of fetching the old one. Downloads that are already
+- **While it uploads, Dampf waits** for the new build instead of fetching the old one. Downloads that are already
   running carry on, and players can keep playing.
 - **Stopped half-way?** Run it again: what already arrived is kept.
 
@@ -141,7 +147,7 @@ Every build is the build of one system: Windows x64, Windows ARM64, Linux x64 or
 `incoming/mygame/<system>/`.
 
 - Every PC gets the build for its system. Windows ARM64 PCs also run the `win-x64` build, so they get that one while
-  there is no ARM build. Without a build for its system, the downloader says so and offers one that can run with some
+  there is no ARM build. Without a build for its system, Dampf says so and offers one that can run with some
   help: on Linux the Windows build (started with Proton or Wine), on Linux ARM64 the Linux x64 one (FEX, Box64). It
   remembers the answer, and switches to the PC's own build by itself once there is one.
 - What the builds share (usually most of a game's data) is sent and stored once. An upload doesn't send a file that
@@ -150,9 +156,7 @@ Every build is the build of one system: Windows x64, Windows ARM64, Linux x64 or
   it. Builds copied into `incoming/` are linked the same way when they are published.
 - The dashboard shows every build of a game in one card, with a total row: what the builds take **on disk** (shared
   files counted once) and what storing them once **saves**.
-- A game with an ARM build gets an ARM downloader on its download page. An x64 downloader on an ARM PC already
-  installs the ARM build; it also asks the player once whether to switch to the ARM downloader (faster), and remembers
-  the answer.
+- Dampf is built for every system, and an x64 Dampf on an ARM PC updates itself to the ARM one.
 - Another program or arguments for one system: `"platforms": { "linux-x64": { "launch": "Game.x86_64" } }` in
   `settings.json`.
 
@@ -180,7 +184,7 @@ Written like a `.gitignore`: `*` matches within a folder, `**` across folders, a
 
 ```bash
 deveupdater upload --dry-run --server … --app mygame --dir build   # what an upload would send, per file; uploads nothing
-deveupdater update --dry-run --server … --app mygame --dir game    # what an update would download, per file; changes nothing
+deveupdater update --dry-run --server … --app mygame --dir game    # what an update would download, per file; changes nothing (needs --dampf-password)
 deveupdater verify --dir game                                      # checks every installed file; repairs nothing, no server needed
 ```
 
@@ -191,7 +195,7 @@ deveupdater verify --dir game                                      # checks ever
   unchanged: 3 files, 3.6 MB (--all lists them)
 ```
 
-`verify` also points out files the downloader did not install, and warns about stray `.pak`/`.ucas`/`.utoc` files
+`verify` also points out files that were not installed by an update, and warns about stray `.pak`/`.ucas`/`.utoc` files
 (Unreal loads every one it finds). All three exit with code 3 when something would change or is wrong, 0 otherwise.
 
 ## Options
@@ -200,19 +204,18 @@ Environment variables (all optional):
 
 | Variable | Default | |
 |---|---|---|
-| `PUBLIC_BASE_URL` | the request's address | Address players use. With it set, downloaders are built right after each publish. |
+| `PUBLIC_BASE_URL` | the request's address | Address players use. With it set, Dampf is built for every system when the server starts. |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
-| `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games. |
+| `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games; without it no game can be seen. |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
-| `DOWNLOADER_RIDS` | `win-x64,linux-x64` | Systems to build downloaders for; `win-arm64` and `linux-arm64` work too. |
 
 Per game, in `data/apps/<game>/` (also optional):
 
 - `icon.ico`: another icon than the one of the game's `.exe`.
 - `settings.json`: `{ "displayName": "My Game", "launch": "Game/Binaries/Win64/Game.exe", "arguments": "-log" }`
 
-Back up `data/server/signing-key.pem`: downloaders only accept builds signed with it.
+Back up `data/server/signing-key.pem`: Dampf only accepts builds signed with it.
 
 ## Tips for Unreal
 
@@ -230,7 +233,7 @@ dotnet run --project DeveUpdater.Client.Tests -- artifacts/ui-tests     # headle
 ```
 
 Projects: `DeveUpdater.Core` (file list, signing, publishing, uploads, update engine), `DeveUpdater.Server`
-(ASP.NET Core), `DeveUpdater.Client` (the downloader, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing (BLAKE3,
+(ASP.NET Core), `DeveUpdater.Client` (Dampf, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing (BLAKE3,
 CRC-64) and the block search started out in [DeveParTools](https://github.com/devedse/DeveParTools) and now live in
 `DeveUpdater.Core`. The BLAKE3 test vectors are the official ones from [BLAKE3](https://github.com/BLAKE3-team/BLAKE3)
 (CC0-1.0).

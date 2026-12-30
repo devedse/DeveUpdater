@@ -108,10 +108,26 @@ app.Use(async (context, next) =>
     await next();
 });
 
+// The games are only for Dampf (signed in with the Dampf password) and the admin: without one of them nothing about a
+// game answers (its info, builds, files, icon, sessions), not even whether it exists. Open: Dampf itself (its page,
+// icon and downloads), and the update the games' old downloaders still ask for (which is Dampf; see below).
+app.Use(async (context, next) =>
+{
+    if (DampfGate.IsGameRoute(context.Request.Path) && !context.RequestServices.GetRequiredService<DampfGate>().IsSignedIn(context)
+        && !(options.AdminPassword is { } password && Dashboard.IsAuthorized(context, password)))
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        await context.Response.WriteAsync("The games on this server are for Dampf: sign in with the Dampf password.");
+        return;
+    }
+
+    await next();
+});
+
 var api = app.MapGroup("/api");
 api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)));
 // The list of every game: for whoever may see the dashboard (the admin password, when there is one) and for Dampf
-// (signed in). The routes per game stay public: a game's own link is enough to get it.
+// (signed in). Like every route of a game (see the gate above).
 api.MapGet("/apps", (HttpContext context, DampfGate dampf) =>
 {
     if (options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password) && !dampf.IsSignedIn(context))
@@ -299,19 +315,20 @@ api.MapPost("/apps/{name}/sessions/{id}", async (string name, string id, HttpCon
     return Results.NoContent();
 });
 
-// What a downloader is built for: a game's, or Dampf (every game in one program, under the reserved name "dampf").
-DownloaderTarget? TargetOf(string name, DownloaderBuilder downloaders)
-    => name == Dampf.Name ? DownloaderBuilder.Dampf : catalog.FindGame(name) is { } g ? downloaders.TargetFor(g) : null;
+// The only downloader there is: Dampf (every game in one program). The games' own downloaders are retired: one that
+// asks for its update (by its game's name, any name, so this says nothing about which games there are) gets Dampf,
+// signed for its name, and so turns into Dampf. Without a name like a game's: nothing.
+DownloaderTarget? TargetOf(string name) => name == Dampf.Name || AppCatalog.IsValidName(name) ? DownloaderBuilder.Dampf : null;
 
-// The game's downloaders (or Dampf's) and how far each is (for the download page, which shows one that is being built).
-api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloaders) => TargetOf(name, downloaders) is { } t
-    ? Results.Json(t.Rids.Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(t.Name, r)), downloaders.Progress(t.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
+// Dampf's downloads and how far each is (for its page, which shows one that is being built).
+api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloaders) => name == Dampf.Name
+    ? Results.Json(DownloaderBuilder.Dampf.Rids.Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(Dampf.Name, r)), downloaders.Progress(Dampf.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
     : Results.NotFound());
 
-// Downloaders: the info (for self-update) only answers when the downloader is built; the download waits for the build.
+// The info (for self-update) only answers when the downloader is built; the download waits for the build.
 api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (TargetOf(name, downloaders) is not { } target || !downloaders.Available || !target.Rids.Contains(rid))
+    if (TargetOf(name) is not { } target || !downloaders.Available || !target.Rids.Contains(rid))
     {
         return Results.NotFound();
     }
@@ -319,13 +336,13 @@ api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid,
     var job = downloaders.GetAsync(target, rid, Dashboard.ServerUrl(context, options), CancellationToken.None);
     await Task.WhenAny(job, Task.Delay(TimeSpan.FromSeconds(1)));
     return job.IsCompletedSuccessfully
-        ? Results.Json(downloaders.Describe(target.Name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
+        ? Results.Json(downloaders.Describe(name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
         : Results.Text("The downloader is being built; ask again in a few minutes.", statusCode: StatusCodes.Status503ServiceUnavailable);
 });
 
 app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
-    if (TargetOf(name, downloaders) is not { } a)
+    if (TargetOf(name) is not { } a)
     {
         return Results.NotFound();
     }
@@ -350,8 +367,8 @@ app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext
     }
 });
 
-app.MapGet("/get/{name}", (string name, DownloaderBuilder downloaders)
-    => catalog.FindGame(name) is { } a ? Results.Content(Dashboard.GetPage(a, downloaders.RidsFor(a)), "text/html; charset=utf-8") : Results.NotFound());
+// A game's old download page (from before Dampf): to Dampf's page, for any name (which says nothing about the games).
+app.MapGet("/get/{name}", (string name) => Results.Redirect("../dampf"));
 
 // Dampf's page: the link to give players for every game at once. Its links are relative to /dampf.
 app.MapGet("/dampf", (HttpContext context, DownloaderBuilder downloaders)
@@ -386,7 +403,7 @@ app.MapGet("/icon/{name}", (string name) =>
 app.MapGet("/uploader", (HttpContext context, UploaderFiles uploaders)
     => context.Request.Path.Value!.EndsWith('/') // its links are relative to /uploader
         ? Results.Redirect("../uploader")
-        : Results.Content(Dashboard.UploaderPage(uploaders, catalog, options, context), "text/html; charset=utf-8"));
+        : Results.Content(Dashboard.UploaderPage(uploaders, options, context), "text/html; charset=utf-8"));
 app.MapGet("/uploader/{rid}", (string rid, UploaderFiles uploaders) =>
 {
     if (uploaders.Find(rid) is { } file)
@@ -571,7 +588,6 @@ namespace DeveUpdater.Server
         int IgnoreRules,
         IReadOnlyList<SessionEntry> Live,
         IReadOnlyList<SessionEntry> Recent,
-        IReadOnlyList<DashboardDownloader> Downloaders,
         IReadOnlyList<DashboardBuild> Builds,
         DashboardStorage? Storage = null);
 
@@ -606,7 +622,6 @@ namespace DeveUpdater.Server
         string? Problem,
         long SharedBytes = 0);
 
-    public sealed record DashboardDownloader(string Rid, string Label, string Url, string Status, double? Progress = null);
 
     /// <summary>A downloader as the public download page sees it (see <see cref="DownloaderBuilder.PublicState"/>).</summary>
     public sealed record PublicDownloader(string Rid, string Label, string State, double? Progress);
@@ -704,7 +719,7 @@ namespace DeveUpdater.Server
         /// One card per app. With builds for several systems, the top line shows the one that is busy (named), and
         /// <see cref="DashboardApp.Builds"/> lists them all.
         /// </summary>
-        private static DashboardApp Card(GameView game, SessionTracker sessions, DownloaderBuilder downloaders, StorageMeter storage)
+        private static DashboardApp Card(GameView game, SessionTracker sessions, StorageMeter storage)
         {
             var disk = storage.For(game);
             var shown = game.Slots.Where(s => s.Store.Current != null || s.Activity != AppActivity.Idle).ToList();
@@ -735,7 +750,6 @@ namespace DeveUpdater.Server
                 game.Main.Store.Ignore.Count,
                 sessions.Active(game.Name),
                 sessions.Recent(game.Name, 25),
-                downloaders.RidsFor(game).Select(r => new DashboardDownloader(r, RidLabel(r), $"download/{game.Name}/{r}", downloaders.Status(game.Name, r), downloaders.Progress(game.Name, r))).ToList(),
                 shown.Select(s => new DashboardBuild(
                     s.Platform,
                     Platforms.Label(s.Platform),
@@ -754,7 +768,7 @@ namespace DeveUpdater.Server
 
         public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, StorageMeter storage, ServerOptions options)
         {
-            var apps = catalog.Games.Select(g => Card(g, sessions, downloaders, storage)).ToList();
+            var apps = catalog.Games.Select(g => Card(g, sessions, storage)).ToList();
             return new(
                 DownloaderBuilder.Version,
                 options.DataDirectory,
@@ -794,9 +808,10 @@ namespace DeveUpdater.Server
 
         /// <summary>
         /// The public page on how to upload builds with deveupdater: the downloads (Windows and Linux; the page picks x64
-        /// or ARM), and the commands with this server's address filled in. Never the password: that is ******.
+        /// or ARM), and the commands with this server's address filled in. Never the password (that is ******), and not
+        /// which games there are (only Dampf shows those).
         /// </summary>
-        public static string UploaderPage(UploaderFiles uploaders, AppCatalog catalog, ServerOptions options, HttpContext context)
+        public static string UploaderPage(UploaderFiles uploaders, ServerOptions options, HttpContext context)
         {
             static string Html(string text) => System.Net.WebUtility.HtmlEncode(text);
             string server = ServerUrl(context, options).AbsoluteUri;
@@ -809,10 +824,8 @@ namespace DeveUpdater.Server
                     <p class="also" id="also"></p>
                     <script type="application/json" id="uploaders">{JsonSerializer.Serialize(files, ServerJson.Default.ListDashboardUploader)}</script>
                     """;
-            var names = catalog.Games.Select(a => $"<code class=\"i\">{Html(a.Name)}</code>").ToList();
             return UploaderTemplate
                 .Replace("{{downloads}}", downloads, StringComparison.Ordinal)
-                .Replace("{{games}}", names.Count == 0 ? "" : " (now: " + string.Join(", ", names) + ")", StringComparison.Ordinal)
                 .Replace("{{server}}", Html(server), StringComparison.Ordinal)
                 .Replace("{{version}}", Html(DownloaderBuilder.Version), StringComparison.Ordinal);
         }
@@ -846,103 +859,6 @@ namespace DeveUpdater.Server
                 .Replace("{{version}}", Html(DownloaderBuilder.Version), StringComparison.Ordinal);
         }
 
-        /// <summary>A small public page with the app's icon and its downloader per system: the link you give players.</summary>
-        public static string GetPage(GameView a, IReadOnlyList<string> rids)
-        {
-            string name = System.Net.WebUtility.HtmlEncode(a.DisplayName);
-            var buttons = string.Concat(rids.Select(r =>
-                $"<a class=\"btn\" data-rid=\"{r}\" href=\"../download/{Uri.EscapeDataString(a.Name)}/{r}\" title=\"Download the {System.Net.WebUtility.HtmlEncode(name)} downloader for {RidLabel(r)}. Run it to install the game and keep it up to date.\">Download for {RidLabel(r)}</a>"));
-            return $$"""
-                <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>{{name}}</title><link rel="icon" href="../icon/{{Uri.EscapeDataString(a.Name)}}">
-                <style>
-                  :root { color-scheme: light dark; --accent: #087F8C; }
-                  body { font-family: "Segoe UI", system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
-                  main { text-align: center; padding: 32px 16px; max-width: 520px; }
-                  img { width: 96px; height: 96px; }
-                  h1 { margin: 16px 0 8px; font-weight: 600; }
-                  p { opacity: .75; line-height: 1.5; }
-                  .btn { display: inline-block; margin: 8px; padding: 12px 22px; border-radius: 6px; border: 2px solid var(--accent); background: var(--accent); color: white; text-decoration: none; font-weight: 600; }
-                  .btn.other { background: transparent; color: var(--accent); padding: 8px 16px; font-weight: 500; }
-                  #buttons { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
-                  .below { flex-basis: 100%; margin: -2px 0 6px; font-size: 13px; opacity: .75; }
-                  .btn .state { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; }
-                  .btn .bar { display: block; height: 4px; margin-top: 6px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, currentColor 25%, transparent); }
-                  .btn .bar > span { display: block; height: 100%; background: currentColor; transition: width 1.4s linear; }
-                  .spin { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
-                  @keyframes spin { to { transform: rotate(360deg); } }
-                  #note { min-height: 1.5em; font-size: 14px; }
-                  .dampf { margin-top: 28px; font-size: 14px; }
-                  .dampf a { color: var(--accent); }
-                </style></head><body><main>
-                <img src="../icon/{{Uri.EscapeDataString(a.Name)}}" alt="">
-                <h1>{{name}}</h1>
-                <p>Download the downloader and run it. It installs {{name}}, keeps it up to date (downloading only what changed) and starts it.</p>
-                <div id="buttons" data-app="{{System.Net.WebUtility.HtmlEncode(a.Name)}}">{{buttons}}</div>
-                <p id="note"></p>
-                <p class="dampf"><a href="../dampf">Want every game in one app? Get Dampf</a></p>
-                <script src="../visitor.js"></script>
-                <script>
-                // The download for the player's PC first, the others smaller (see visitor.js). When none of them runs on
-                // it, they all stay as they are.
-                (async () => {
-                  const buttons = [...document.querySelectorAll('#buttons [data-rid]')];
-                  const suggestion = suggestDownload(buttons.map(b => b.dataset.rid), await visitorSystem());
-                  if (!suggestion) return;
-                  const mine = buttons.find(b => b.dataset.rid === suggestion.rid);
-                  mine.parentElement.prepend(mine);
-                  buttons.forEach(b => b.classList.toggle('other', b !== mine));
-                  const below = document.createElement('div');
-                  below.className = 'below';
-                  below.textContent = suggestion.emulated ? 'Your PC has an ARM processor: this version runs on it too.' : '';
-                  mine.after(below);
-                })();
-
-                // A downloader the server is still building shows how far it is. Clicking one that is not ready starts
-                // its build and the download, once it is ready (without script the link simply waits for it).
-                (() => {
-                  const box = document.getElementById('buttons'), note = document.getElementById('note');
-                  const api = `../api/apps/${encodeURIComponent(box.dataset.app)}`;
-                  let wanted = null, timer = null;
-                  async function poll() {
-                    let list = [];
-                    try { list = await (await fetch(`${api}/downloaders`, { cache: 'no-store' })).json(); } catch { }
-                    let busy = false;
-                    for (const d of list) {
-                      const b = box.querySelector(`[data-rid="${d.rid}"]`);
-                      if (!b) continue;
-                      b.dataset.state = d.state;
-                      const preparing = d.state === 'building' || d.state === 'waiting' || (wanted === d.rid && d.state !== 'ready' && d.state !== 'failed');
-                      let s = b.querySelector('.state');
-                      if (preparing) {
-                        busy = true;
-                        if (!s) { s = document.createElement('span'); s.className = 'state'; b.append(s); }
-                        const pct = d.progress == null ? null : Math.round(d.progress * 100);
-                        s.innerHTML = `<span class="spin"></span>${d.state === 'waiting' ? 'Waiting for its turn…' : 'Being prepared' + (pct == null ? '…' : ` · ${pct}%`)}<span class="bar"><span style="width:${pct ?? 3}%"></span></span>`;
-                      } else if (s) {
-                        s.remove();
-                      }
-                      if (wanted === d.rid && d.state === 'ready') { wanted = null; note.textContent = 'Your download is starting.'; location.href = b.href; }
-                      if (wanted === d.rid && d.state === 'failed') { wanted = null; note.textContent = 'This download could not be prepared. Try again in a minute.'; }
-                    }
-                    clearTimeout(timer);
-                    if (busy) timer = setTimeout(poll, 1500);
-                  }
-                  box.addEventListener('click', e => {
-                    const b = e.target.closest('[data-rid]');
-                    if (!b || !['building', 'waiting', 'not built yet', 'failed'].includes(b.dataset.state)) return;
-                    e.preventDefault();
-                    wanted = b.dataset.rid;
-                    note.textContent = `Preparing the download for ${b.textContent.replace(/Being prepared.*|Waiting.*/, '').replace('Download for ', '').trim()}: it starts by itself when it is ready (about a minute).`;
-                    fetch(`${api}/downloader/${b.dataset.rid}/info`, { cache: 'no-store' }).catch(() => { }).finally(poll);
-                  });
-                  poll();
-                })();
-                </script>
-                </main></body></html>
-                """;
-        }
-
         public static bool IsAuthorized(HttpContext context, string password)
         {
             string header = context.Request.Headers.Authorization.ToString();
@@ -965,11 +881,10 @@ namespace DeveUpdater.Server
     }
 
     /// <summary>
-    /// With PUBLIC_BASE_URL set, builds every app's downloaders in the background (at start and after each publish or upload),
-    /// and Dampf for every system (at start), so the first player does not wait for the build. Without it the address is only known from a request, so
-    /// downloaders are built on first download.
+    /// With PUBLIC_BASE_URL set, builds Dampf for every system in the background at start, so the first player does not
+    /// wait for the build. Without it the address is only known from a request, so Dampf is built on first download.
     /// </summary>
-    public sealed class DownloaderPrebuilder(AppCatalog catalog, DownloaderBuilder downloaders, ServerOptions options, PublishService publisher, UploadReceiver uploads, ILogger<DownloaderPrebuilder> log) : BackgroundService
+    public sealed class DownloaderPrebuilder(DownloaderBuilder downloaders, ServerOptions options, ILogger<DownloaderPrebuilder> log) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -978,38 +893,22 @@ namespace DeveUpdater.Server
                 return;
             }
 
-            var pending = System.Threading.Channels.Channel.CreateUnbounded<string>();
-            publisher.Published += a => pending.Writer.TryWrite(a.Game);
-            uploads.Published += a => pending.Writer.TryWrite(a.Game);
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
-                foreach (var g in catalog.Games.Where(g => g.Published.Count > 0))
-                {
-                    pending.Writer.TryWrite(g.Name);
-                }
 
-                // Dampf (every game in one program) for every system, after the games' downloaders: a new server version
-                // is a new Dampf, which players' Dampfs update themselves to.
-                pending.Writer.TryWrite(Dampf.Name);
-                await foreach (var name in pending.Reader.ReadAllAsync(stoppingToken))
+                // Dampf (every game in one program) for every system: a new server version is a new Dampf, which
+                // players' Dampfs (and the games' retired downloaders) update themselves to.
+                var target = DownloaderBuilder.Dampf;
+                foreach (var rid in target.Rids)
                 {
-                    var target = name == Dampf.Name ? DownloaderBuilder.Dampf : catalog.FindGame(name) is { } g ? downloaders.TargetFor(g) : null;
-                    if (target == null)
+                    try
                     {
-                        continue;
+                        await downloaders.GetAsync(target, rid, url, stoppingToken);
                     }
-
-                    foreach (var rid in target.Rids)
+                    catch (Exception e) when (e is not OperationCanceledException)
                     {
-                        try
-                        {
-                            await downloaders.GetAsync(target, rid, url, stoppingToken);
-                        }
-                        catch (Exception e) when (e is not OperationCanceledException)
-                        {
-                            log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, target.Name, e.Message);
-                        }
+                        log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, target.Name, e.Message);
                     }
                 }
             }
