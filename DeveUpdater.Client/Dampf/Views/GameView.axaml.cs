@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using DeveUpdater.Client.Dampf.Controls;
-using DeveUpdater.Client.Dampf.Sound;
 
 namespace DeveUpdater.Client.Dampf.Views;
 
@@ -26,15 +25,15 @@ public sealed partial class GameView : UserControl
             SmokeLayer.Emit(Primary, new Point(size.Width - 4, size.Height * 0.7), PuffKind.Steam, 1.4, new Vector(70, -30));
         }, RoutingStrategies.Bubble, handledEventsToo: true);
 
-        // Poking the icon makes it wobble and toot (we do not take ourselves too seriously).
+        // Poking the icon makes it wobble, and the game toots (and plays its own sound): we do not take ourselves too seriously.
         IconFrame.PointerPressed += (_, e) =>
         {
             if (e.GetCurrentPoint(IconFrame).Properties.IsLeftButtonPressed)
             {
                 Juice.Wobble(IconFrame, 9, 0.7);
                 Juice.Bounce(IconFrame, 14, 0.55);
-                SoundBoard.Play(Sfx.Toot, 0.5, 1.1 + (Random.Shared.NextDouble() * 0.3));
                 Puff(1.2);
+                (DataContext as GameViewModel)?.PokeCommand.Execute(null);
             }
         };
     }

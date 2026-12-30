@@ -27,7 +27,7 @@
             <Border x:Name="Ring" Width="164" Height="164" CornerRadius="44" BorderThickness="6" BorderBrush="#f6d58b" Opacity="0" IsHitTestVisible="False" />
             <Border x:Name="IconFrame" Width="164" Height="164" CornerRadius="38" BorderThickness="5" ClipToBounds="True" Cursor="Hand"
                     BorderBrush="{DynamicResource DampfBrassFace}" Background="#222a35" BoxShadow="0 18 44 0 #a0000000">
-              <Image Source="{Binding Icon}" Stretch="UniformToFill" ToolTip.Tip="{Binding DisplayName}" />
+              <Image Source="{Binding Icon}" Stretch="UniformToFill" ToolTip.Tip="{Binding IconTip}" />
             </Border>
           </Panel>
           <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Spacing="10">

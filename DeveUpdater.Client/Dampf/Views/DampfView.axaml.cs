@@ -189,6 +189,7 @@ public sealed partial class DampfView : UserControl
     /// <summary>A game arrived (its one toot is the model's): the window shudders and the game's icon bounces in a golden ring.</summary>
     private void OnArrived(GameViewModel game)
     {
+        StripTrain.Finish(); // the little train drives off to the right, even when installing was too quick to see it run
         TopPipe.Blow(2.5);
         SidePipe.Blow(2.5);
         BottomPipe.Blow(2.5);

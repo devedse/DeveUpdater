@@ -619,6 +619,20 @@ public sealed class ProgressTrain : Control
         }
     }
 
+    /// <summary>
+    /// A game has arrived (installed or updated): the train runs the rest of the line and off to the right, from
+    /// wherever it is. Putting the new files in place is often over before it got going.
+    /// </summary>
+    public void Finish()
+    {
+        if (_phase == Phase.Follow)
+        {
+            _phase = Phase.Leaving;
+            _speed = 40;
+            RequestFrame();
+        }
+    }
+
     /// <summary>The trip is over (or another one starts): this train goes off to the right, and a new one comes.</summary>
     private void Depart()
     {

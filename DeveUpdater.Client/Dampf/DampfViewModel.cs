@@ -132,6 +132,9 @@ public sealed partial class DampfViewModel : ObservableObject
 
     public string VersionText => $"Dampf {ClientContext.Version}";
 
+    /// <summary>"1.0.33", next to Dampf's name in the header.</summary>
+    public string VersionNumber => ClientContext.Version;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSignIn), nameof(IsLibrary), nameof(IsSettings), nameof(IsLog), nameof(NoGames))]
     private DampfPage _page;
@@ -700,10 +703,7 @@ public sealed partial class DampfViewModel : ObservableObject
             {
                 // Installed or updated (by the player or by itself): one toot, then the game's own sound if it has one.
                 SoundBoard.Play(Sfx.Toot, 0.8);
-                if (game.Sound is { } sound)
-                {
-                    _ = PlayAfterTootAsync(game.Name, game.Info?.Sound, sound);
-                }
+                PlayAfterToot(game, 1);
 
                 Arrived?.Invoke(game);
             }
@@ -717,10 +717,35 @@ public sealed partial class DampfViewModel : ObservableObject
         OnPropertyChanged(nameof(IdleText));
     }
 
-    private static async Task PlayAfterTootAsync(string game, string? stamp, float[] sound)
+    /// <summary>A game's icon was poked: a toot (a little higher, and different each time), then the game's own sound.</summary>
+    internal void Poked(GameViewModel game)
     {
-        await Task.Delay(SoundBoard.Length(Sfx.Toot) + TimeSpan.FromMilliseconds(150));
-        SoundBoard.PlayClip(sound, $"game-{game}-{stamp ?? "sound"}");
+        double pitch = 1.1 + (Random.Shared.NextDouble() * 0.3);
+        SoundBoard.Play(Sfx.Toot, 0.5, pitch);
+        PlayAfterToot(game, pitch);
+    }
+
+    /// <summary>
+    /// The game's own sound, once the toot (played at <paramref name="pitch"/>, which makes it shorter) is over; not
+    /// again while it still plays.
+    /// </summary>
+    private static void PlayAfterToot(GameViewModel game, double pitch)
+    {
+        if (game.Sound is not { } sound || !SoundBoard.Enabled || DateTimeOffset.Now < game.SoundUntil)
+        {
+            return;
+        }
+
+        var wait = (SoundBoard.Length(Sfx.Toot) / pitch) + TimeSpan.FromMilliseconds(150);
+        game.SoundUntil = DateTimeOffset.Now + wait + TimeSpan.FromSeconds(sound.Length / 44100.0);
+        string key = $"game-{game.Name}-{game.Info?.Sound ?? "sound"}";
+        _ = PlayLaterAsync();
+
+        async Task PlayLaterAsync()
+        {
+            await Task.Delay(wait);
+            SoundBoard.PlayClip(sound, key);
+        }
     }
 
     internal void GameStarted(GameViewModel game)

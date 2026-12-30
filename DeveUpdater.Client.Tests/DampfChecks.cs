@@ -178,6 +178,7 @@ internal static class DampfChecks
         Quiet(window);
         Await(model.StartAsync());
         Save(window, output, "dampf-station");
+        Check(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == model.VersionText && t.IsEffectivelyVisible), "the station's sign says which Dampf this is: " + model.VersionText);
 
         // A wrong password: the booth shakes, and it says so.
         model.Password = "choo choo";
@@ -223,6 +224,7 @@ internal static class DampfChecks
         }
 
         Check(model.IsLibrary, "after the train has left, the games are there");
+        Check(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == model.VersionNumber && t.IsEffectivelyVisible), "and the header says which Dampf this is, next to its name");
         Check(window.View.SmokeLayer.Steaming, "while Dampf starts there is steam");
         EdgeChecks(window, model);
         Check(!window.View.SmokeLayer.Steaming, "a few moments after the start the steam stops; the window stays clear");
@@ -280,6 +282,27 @@ internal static class DampfChecks
         }
 
         Check(lowbeam.Sound != null && clips.SequenceEqual(["game-lowbeam-jingle"]), "Lowbeam's own sound plays after its toot (Friday Deploy has none): " + string.Join(", ", clips));
+
+        // Poking a game's icon: a toot, then its own sound (once, even when poked twice in a row); without one, only the toot.
+        after = DateTime.UtcNow.AddSeconds(1); // (the install's sound is over by then: poking while it plays only toots)
+        while (DateTime.UtcNow < after)
+        {
+            Pump();
+        }
+
+        clips.Clear();
+        int toots = heard.Count;
+        lowbeam.PokeCommand.Execute(null);
+        lowbeam.PokeCommand.Execute(null);
+        friday.PokeCommand.Execute(null);
+        after = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < after)
+        {
+            Pump();
+        }
+
+        Check(heard.Count == toots + 3 && clips.SequenceEqual(["game-lowbeam-jingle"]) && lowbeam.IconTip.Contains("own sound", StringComparison.Ordinal) && !friday.IconTip.Contains("own sound", StringComparison.Ordinal),
+            "poking the icon: a toot each time, then the game's own sound once; Friday Deploy only toots: " + string.Join(", ", clips));
 
         // The log: both installs, by the player (so nothing to point out in the list).
         var logToday = model.LogDays.FirstOrDefault();
@@ -595,6 +618,17 @@ internal static class DampfChecks
         Check(!passed, "nobody passed the one in front: not the gang the ground crew, not the train a crew");
         l.Main.State = ScreenState.UpToDate;
         Frames(4.5);
+
+        // Putting the files in place is often over in a moment: the train still runs the line and off to the right.
+        l.Main.State = ScreenState.Working;
+        Report(UpdateStage.Scanning, 1);
+        Report(UpdateStage.Downloading, 1, 1);
+        Frames(1.5);
+        Report(UpdateStage.Installing, 1);
+        l.Main.State = ScreenState.UpToDate;
+        Check(strip.Shunting && strip.TrainX < 1, "installing over before the train got going: it still sets off to the right");
+        Frames(4.5);
+        Check(!strip.Shunting && strip.TrainX < 1 && !strip.Building, "and the next train waits at the start of a finished line");
         int idle = showSmoke.Puffed;
         showWindow.GetVisualDescendants().OfType<SteamPipe>().First().Blow(2);
         Frames(1.5);

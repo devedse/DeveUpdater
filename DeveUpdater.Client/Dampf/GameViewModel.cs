@@ -159,8 +159,30 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     internal bool WasInstalled { get; private set; }
 
-    /// <summary>The game's own sound, played after the toot when it is installed or updated (mono, 44.1 kHz); null without one.</summary>
-    public float[]? Sound { get; set; }
+    /// <summary>
+    /// The game's own sound, played after the toot when it is installed or updated, or when its icon is poked (mono,
+    /// 44.1 kHz); null without one.
+    /// </summary>
+    public float[]? Sound
+    {
+        get;
+        set
+        {
+            field = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IconTip));
+        }
+    }
+
+    /// <summary>Until when its sound plays (poking the icon again meanwhile only toots).</summary>
+    internal DateTimeOffset SoundUntil { get; set; }
+
+    /// <summary>The big icon's tip: what poking it does.</summary>
+    public string IconTip => Sound != null ? $"{DisplayName}. Poke it: a toot, and the game's own sound." : $"{DisplayName}. Poke it: a toot.";
+
+    /// <summary>The big icon was poked: a toot, then the game's own sound if it has one (the view wobbles the icon).</summary>
+    [RelayCommand]
+    private void Poke() => _owner.Poked(this);
 
     /// <summary>The last time it was installed, updated or repaired (Dampf's log).</summary>
     public LogEntry? LastSuccess => _owner.LastSuccess(this);

@@ -24,6 +24,8 @@
                       ToolTip.Tip="Toot!">
             <c:Locomotive x:Name="Logo" ShowTender="False" Width="62" Height="38" PuffSize="0.35" />
             <TextBlock Classes="title" Text="Dampf" FontSize="27" VerticalAlignment="Center" />
+            <TextBlock Classes="fog" Text="{Binding VersionNumber}" FontSize="12" VerticalAlignment="Center" Margin="-4,9,0,0"
+                       ToolTip.Tip="{Binding VersionText, StringFormat='{}{0}: the version you have. It updates itself.'}" />
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal">
             <Button Classes="nav" Classes.on="{Binding IsLibrary}" Content="Library" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Library}"
