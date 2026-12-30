@@ -283,7 +283,7 @@ internal static class DampfChecks
 
         Check(lowbeam.Sound != null && clips.SequenceEqual(["game-lowbeam-jingle"]), "Lowbeam's own sound plays after its toot (Friday Deploy has none): " + string.Join(", ", clips));
 
-        // Poking a game's icon: a toot, then its own sound (once, even when poked twice in a row); without one, only the toot.
+        // Poking a game's icon: its own sound and no toot (once, even when poked twice in a row); without one, a toot.
         after = DateTime.UtcNow.AddSeconds(1); // (the install's sound is over by then: poking while it plays only toots)
         while (DateTime.UtcNow < after)
         {
@@ -301,8 +301,8 @@ internal static class DampfChecks
             Pump();
         }
 
-        Check(heard.Count == toots + 3 && clips.SequenceEqual(["game-lowbeam-jingle"]) && lowbeam.IconTip.Contains("own sound", StringComparison.Ordinal) && !friday.IconTip.Contains("own sound", StringComparison.Ordinal),
-            "poking the icon: a toot each time, then the game's own sound once; Friday Deploy only toots: " + string.Join(", ", clips));
+        Check(heard.Count == toots + 1 && clips.SequenceEqual(["game-lowbeam-jingle"]) && lowbeam.IconTip.Contains("own sound", StringComparison.Ordinal) && !friday.IconTip.Contains("own sound", StringComparison.Ordinal),
+            "poking the icon: Lowbeam's own sound (once, and no toot); Friday Deploy, without one, toots: " + string.Join(", ", clips));
 
         // The log: both installs, by the player (so nothing to point out in the list).
         var logToday = model.LogDays.FirstOrDefault();

@@ -178,9 +178,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     internal DateTimeOffset SoundUntil { get; set; }
 
     /// <summary>The big icon's tip: what poking it does.</summary>
-    public string IconTip => Sound != null ? $"{DisplayName}. Poke it: a toot, and the game's own sound." : $"{DisplayName}. Poke it: a toot.";
+    public string IconTip => Sound != null ? $"{DisplayName}. Poke it: the game's own sound." : $"{DisplayName}. Poke it: a toot.";
 
-    /// <summary>The big icon was poked: a toot, then the game's own sound if it has one (the view wobbles the icon).</summary>
+    /// <summary>The big icon was poked: the game's own sound, or a toot without one (the view wobbles the icon).</summary>
     [RelayCommand]
     private void Poke() => _owner.Poked(this);
 

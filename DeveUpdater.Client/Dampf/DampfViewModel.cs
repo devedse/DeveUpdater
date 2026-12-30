@@ -717,17 +717,29 @@ public sealed partial class DampfViewModel : ObservableObject
         OnPropertyChanged(nameof(IdleText));
     }
 
-    /// <summary>A game's icon was poked: a toot (a little higher, and different each time), then the game's own sound.</summary>
+    /// <summary>
+    /// A game's icon was poked: the game's own sound, at once (not again while it still plays); a game without one
+    /// toots (a little higher, and different each time).
+    /// </summary>
     internal void Poked(GameViewModel game)
     {
-        double pitch = 1.1 + (Random.Shared.NextDouble() * 0.3);
-        SoundBoard.Play(Sfx.Toot, 0.5, pitch);
-        PlayAfterToot(game, pitch);
+        if (game.Sound is { } sound)
+        {
+            if (DateTimeOffset.Now >= game.SoundUntil)
+            {
+                game.SoundUntil = DateTimeOffset.Now + TimeSpan.FromSeconds(sound.Length / 44100.0);
+                SoundBoard.PlayClip(sound, $"game-{game.Name}-{game.Info?.Sound ?? "sound"}");
+            }
+
+            return;
+        }
+
+        SoundBoard.Play(Sfx.Toot, 0.5, 1.1 + (Random.Shared.NextDouble() * 0.3));
     }
 
     /// <summary>
-    /// The game's own sound, once the toot (played at <paramref name="pitch"/>, which makes it shorter) is over; not
-    /// again while it still plays.
+    /// The game's own sound, once the toot (played at <paramref name="pitch"/>, which makes it shorter) is over: when it
+    /// is installed or updated. Not again while it still plays.
     /// </summary>
     private static void PlayAfterToot(GameViewModel game, double pitch)
     {
