@@ -166,16 +166,19 @@ public sealed record ClientContext
         }
     }
 
-    /// <summary>The embedded branding, or the command line; null with a reason when neither says which server to use.</summary>
-    public static ClientContext? Create(string[] args, out string? problem)
+    /// <summary>
+    /// The branding the server put at the end of this program (see <see cref="BrandingTrailer"/>: how Dampf gets its
+    /// server's address and key), the one built in (a program the server compiled), or the command line; null with a
+    /// reason when none says which server to use.
+    /// </summary>
+    /// <param name="program">This program's file (tests give another); default: the running one.</param>
+    public static ClientContext? Create(string[] args, out string? problem, string? program = null)
     {
         problem = null;
         string? Arg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
         string? dir = Arg("--dir");
-        using var stream = typeof(ClientContext).Assembly.GetManifestResourceStream("DeveUpdater.Branding.json");
-        if (stream != null)
+        if ((BrandingTrailer.Read(program ?? Environment.ProcessPath) ?? BuiltIn()) is { } branding)
         {
-            var branding = JsonSerializer.Deserialize(stream, DeveUpdaterJson.Default.Branding)!;
             return new ClientContext
             {
                 App = branding.App,
@@ -186,6 +189,12 @@ public sealed record ClientContext
                 InstallDirectoryOverride = dir,
                 Arguments = args,
             };
+        }
+
+        static Branding? BuiltIn()
+        {
+            using var stream = typeof(ClientContext).Assembly.GetManifestResourceStream("DeveUpdater.Branding.json");
+            return stream == null ? null : JsonSerializer.Deserialize(stream, DeveUpdaterJson.Default.Branding);
         }
 
         if (Arg("--server") is not { } server || Arg("--app") is not { } app)

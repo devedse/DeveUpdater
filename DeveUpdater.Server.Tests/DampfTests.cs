@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using DeveUpdater.Core;
 using DeveUpdater.Core.Client;
+using DeveUpdater.Core.Index;
 using DeveUpdater.Core.Publishing;
 using DeveUpdater.Tests;
 using Microsoft.AspNetCore.Http;
@@ -248,7 +249,7 @@ public sealed class DampfTests
         }
 
         StringAssert.Contains(page, "class=\"wheel\"", "the locomotive, whose wheels turn");
-        StringAssert.Contains(page, "cannot build Dampf", "this test server has no downloader source");
+        StringAssert.Contains(page, "has no Dampf to hand out", "this test server has no prebuilt Dampf");
         Assert.IsFalse(page.Contains("{{", StringComparison.Ordinal), "every placeholder is filled in");
 
         var redirect = await host.Factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { AllowAutoRedirect = false }).GetAsync("dampf/");
@@ -263,12 +264,12 @@ public sealed class DampfTests
     }
 
     [TestMethod]
-    public async Task DampfDownloads_WithoutTheSource_SayWhy_LikeAGamesDownloader()
+    public async Task DampfDownloads_WithoutPrebuiltDampf_SayWhy()
     {
         using var host = Host();
         var response = await host.Client.GetAsync("download/dampf/win-arm64");
         Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "cannot build downloaders");
+        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "comes with the server's Docker image");
         Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/dampf/downloader/win-x64/info")).StatusCode);
         var list = (await host.Client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
         CollectionAssert.AreEqual(
@@ -277,6 +278,66 @@ public sealed class DampfTests
         Assert.AreEqual("Dampf.exe", DownloaderBuilder.FileNameFor(DownloaderBuilder.Dampf, "win-arm64"));
         Assert.AreEqual("Dampf", DownloaderBuilder.FileNameFor(DownloaderBuilder.Dampf, "linux-x64"));
         CollectionAssert.AreEqual(Icons.Dampf, DownloaderBuilder.Dampf.Icon);
+    }
+
+    [TestMethod]
+    public async Task Dampf_ComesPrebuilt_AndGetsThisServersDetailsAtItsEnd()
+    {
+        using var prebuilt = new TestFolder();
+        foreach (var rid in Platforms.Known)
+        {
+            prebuilt.Write($"{rid}/{DownloaderBuilder.FileNameFor(DownloaderBuilder.Dampf, rid)}", TestFolder.Random(300_000, rid.Length));
+        }
+
+        prebuilt.Write("version.txt", "9.8.7\n");
+        using var host = new TestServerHost(dampfDirectory: prebuilt.Path);
+        using var anonymous = host.Anonymous;
+
+        // Every system is ready at once: nothing to compile.
+        var list = (await anonymous.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
+        Assert.IsTrue(list.All(d => d.State is "ready" or "not built yet"), string.Join(", ", list.Select(d => d.State)));
+        using var response = await anonymous.GetAsync("download/dampf/linux-x64");
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.AreEqual("Dampf", response.Content.Headers.ContentDisposition!.FileName);
+        byte[] program = await response.Content.ReadAsByteArrayAsync();
+        byte[] original = File.ReadAllBytes(prebuilt["linux-x64/Dampf"]);
+        CollectionAssert.AreEqual(original, program[..original.Length], "the prebuilt program, unchanged");
+
+        // …with this server's details at its end, where Dampf reads them.
+        host.Data.Write("downloaded/Dampf", program);
+        var branding = BrandingTrailer.Read(host.Data["downloaded/Dampf"])!;
+        Assert.AreEqual(Dampf.Name, branding.App);
+        Assert.AreEqual(host.Factory.Server.BaseAddress.AbsoluteUri, branding.ServerUrl);
+        Assert.AreEqual(Convert.ToBase64String(host.Signer.PublicKey), branding.PublicKey);
+        Assert.IsNull(BrandingTrailer.Read(prebuilt["linux-x64/Dampf"]), "the prebuilt one has none");
+
+        // Signed for its self-update, with the version it was built as; and for a game's retired downloader, under its name.
+        var info = (await anonymous.GetFromJsonAsync("api/apps/dampf/downloader/linux-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual("9.8.7", info.Version);
+        Assert.AreEqual(program.Length, info.Size);
+        Assert.AreEqual(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(program)), info.Sha256);
+        Assert.IsTrue(BuildSigner.Verify(host.Signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(Dampf.Name, "linux-x64", info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature)));
+        var old = (await anonymous.GetFromJsonAsync("api/apps/lowbeam/downloader/linux-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual(info.Sha256, old.Sha256, "the same Dampf");
+        Assert.IsTrue(BuildSigner.Verify(host.Signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText("lowbeam", "linux-x64", old.Version, old.Size, old.Sha256)), Convert.FromBase64String(old.Signature)));
+        Assert.AreEqual("ready", (await anonymous.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!.Single(d => d.Rid == "linux-x64").State);
+
+        // Made once: the same file again. A new prebuilt Dampf (a new server version) gives a new one, and the old goes.
+        CollectionAssert.AreEqual(program, await anonymous.GetByteArrayAsync("download/lowbeam/linux-x64"));
+        var copies = Directory.GetDirectories(host.Data["server/dampf/linux-x64"]);
+        Assert.AreEqual(1, copies.Length);
+        prebuilt.Write("linux-x64/Dampf", TestFolder.Random(310_000, 99));
+        prebuilt.Write("version.txt", "9.8.8");
+        var newer = (await anonymous.GetFromJsonAsync("api/apps/dampf/downloader/linux-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual("9.8.8", newer.Version);
+        Assert.AreEqual(310_000, newer.Size - (program.Length - original.Length));
+        Assert.IsFalse(Directory.Exists(copies[0]), "the older copy is removed");
+
+        // What the server compiled before Dampf came prebuilt goes (at start).
+        host.Data.Write("server/downloaders/lowbeam/win-x64/old/Lowbeam Downloader.exe", [1, 2, 3]);
+        host.Factory.Services.GetRequiredService<DownloaderBuilder>().RemoveOldBuilds();
+        Assert.IsFalse(Directory.Exists(host.Data["server/downloaders"]));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await anonymous.GetAsync("download/dampf/osx-arm64")).StatusCode);
     }
 
     [TestMethod]

@@ -9,14 +9,13 @@ namespace DeveUpdater.Server;
 /// <remarks>
 /// <code>
 /// DATA_DIR                 /data         incoming/, apps/ and server/ live here
-/// PUBLIC_BASE_URL          (request)     the address players use, built into every downloader
+/// PUBLIC_BASE_URL          (request)     the address players use, put into Dampf
 /// SETTLE_SECONDS           60            how long incoming/{app} must be unchanged before it is published
 /// SCAN_INTERVAL_SECONDS    5             how often incoming/ is looked at
 /// BLOCK_SIZE               64KiB         block size of new builds (changing it changes every fingerprint)
-/// ADMIN_PASSWORD(_FILE)    (none)        protects the dashboard; downloads stay public
+/// ADMIN_PASSWORD(_FILE)    (none)        protects the dashboard
 /// DAMPF_PASSWORD(_FILE)    (none)        the password players enter once in Dampf (the app with every game) to see the games
-/// DOWNLOADER_PROJECT       (in image)    the downloader's .csproj, built per app with its icon
-/// DOWNLOADER_RIDS          win-x64,linux-x64
+/// DAMPF_DIR                (in image)    Dampf, prebuilt per system: {dir}/{rid}/Dampf(.exe), and version.txt
 /// UPLOADER_DIR             (in image)    the command line tool per system, {dir}/{rid}/deveupdater(.exe), offered for download
 /// </code>
 /// </remarks>
@@ -40,7 +39,8 @@ public sealed class ServerOptions
     /// </summary>
     public string? DampfPassword { get; init; }
 
-    public string? DownloaderProject { get; init; }
+    /// <summary>DAMPF_DIR: Dampf, built for every system with the server's image (see <see cref="DownloaderBuilder"/>).</summary>
+    public string DampfDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "dampf");
 
     /// <summary>
     /// DOWNLOADER_RIDS: the systems the games' own downloaders were built for. Read but no longer used (those are
@@ -69,12 +69,6 @@ public sealed class ServerOptions
 
         string? password = Secret(config, "ADMIN_PASSWORD");
 
-        string? project = config["DOWNLOADER_PROJECT"];
-        if (string.IsNullOrEmpty(project) && File.Exists("/src/DeveUpdater.Client/DeveUpdater.Client.csproj"))
-        {
-            project = "/src/DeveUpdater.Client/DeveUpdater.Client.csproj";
-        }
-
         return new ServerOptions
         {
             DataDirectory = config["DATA_DIR"] is { Length: > 0 } data ? data : (Directory.Exists("/data") ? "/data" : Path.GetFullPath("data")),
@@ -84,7 +78,7 @@ public sealed class ServerOptions
             BlockSize = ParseSize(config["BLOCK_SIZE"] ?? "64KiB"),
             AdminPassword = password,
             DampfPassword = Secret(config, "DAMPF_PASSWORD"),
-            DownloaderProject = string.IsNullOrEmpty(project) ? null : project,
+            DampfDirectory = config["DAMPF_DIR"] is { Length: > 0 } dampf ? dampf : Path.Combine(AppContext.BaseDirectory, "dampf"),
             DownloaderRids = (config["DOWNLOADER_RIDS"] ?? "win-x64,linux-x64").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             UploaderDirectory = config["UPLOADER_DIR"] is { Length: > 0 } uploader ? uploader : Path.Combine(AppContext.BaseDirectory, "uploader"),
         };

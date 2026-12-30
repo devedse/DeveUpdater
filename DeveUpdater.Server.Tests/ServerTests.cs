@@ -25,7 +25,7 @@ internal sealed class TestServerHost : IDisposable
 
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    public TestServerHost(string? password = null, string? downloaderProject = null, string? uploaderDirectory = null, string? dampfPassword = DefaultDampfPassword)
+    public TestServerHost(string? password = null, string? dampfDirectory = null, string? uploaderDirectory = null, string? dampfPassword = DefaultDampfPassword)
     {
         DampfTicket = dampfPassword == null ? null : Dampf.TicketFor(dampfPassword);
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -34,7 +34,7 @@ internal sealed class TestServerHost : IDisposable
             b.UseSetting("RUN_WATCHER", "false");
             b.UseSetting("BLOCK_SIZE", "4KiB");
             b.UseSetting("SETTLE_SECONDS", "30");
-            b.UseSetting("DOWNLOADER_PROJECT", downloaderProject ?? Path.Combine(Data.Path, "no-such.csproj"));
+            b.UseSetting("DAMPF_DIR", dampfDirectory ?? Path.Combine(Data.Path, "no-dampf"));
             b.UseSetting("UPLOADER_DIR", uploaderDirectory ?? Path.Combine(Data.Path, "no-uploader"));
             if (password != null)
             {
@@ -412,7 +412,7 @@ public sealed class ServerTests
         {
             var response = await host.Client.GetAsync($"download/{name}/win-x64");
             Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-            StringAssert.Contains(await response.Content.ReadAsStringAsync(), "cannot build downloaders");
+            StringAssert.Contains(await response.Content.ReadAsStringAsync(), "no Dampf to hand out");
             Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync($"api/apps/{name}/downloader/win-x64/info")).StatusCode);
         }
 
@@ -455,10 +455,6 @@ public sealed class ServerTests
         var withFile = ServerOptions.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ADMIN_PASSWORD_FILE"] = t["pw.txt"] }).Build());
         Assert.AreEqual("from-a-secret", withFile.AdminPassword);
 
-        Assert.AreEqual("Unreal Game 1 Downloader.exe", DownloaderBuilder.FileNameFor("Unreal Game 1", "win-x64"));
-        Assert.AreEqual("Unreal-Game-1-downloader", DownloaderBuilder.FileNameFor("Unreal Game 1", "linux-x64"));
-        Assert.AreEqual("A_B Downloader.exe", DownloaderBuilder.FileNameFor("A:B", "win-x64"));
-        Assert.AreEqual("Game Downloader.exe", DownloaderBuilder.FileNameFor("...", "win-x64"));
         Assert.AreEqual("Windows x64", Dashboard.RidLabel("win-x64"));
         Assert.AreEqual("macOS ARM64", Dashboard.RidLabel("osx-arm64"));
         Assert.AreEqual("freebsd-x64", Dashboard.RidLabel("freebsd-x64"));

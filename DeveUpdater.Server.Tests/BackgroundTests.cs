@@ -73,7 +73,7 @@ public sealed class BackgroundTests
     public async Task TheWatcher_PublishesACopyOnceItHasSettled()
     {
         using var data = new TestFolder();
-        using var factory = Host(data, ("RUN_WATCHER", "true"), ("DOWNLOADER_PROJECT", data["none.csproj"]));
+        using var factory = Host(data, ("RUN_WATCHER", "true"));
         using var client = SignedIn(factory);
         data.Write("incoming/game/win-x64/Game.exe", TestFolder.Random(50_000, 1));
         var first = await WaitForBuildAsync(client, "game");
@@ -95,47 +95,71 @@ public sealed class BackgroundTests
         Assert.IsNull(second.Activity, "nothing left to do");
     }
 
+    /// <summary>
+    /// Publishes Dampf for Windows x64 the way the Docker image does (the same options as its "dampf" stage), so this
+    /// takes a minute or two.
+    /// </summary>
+    private static async Task<string> PublishDampfAsync(TestFolder into)
+    {
+        string output = into["publish"];
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (string arg in new[]
+        {
+            "publish", Path.Combine(RepositoryRoot, "DeveUpdater.Client", "DeveUpdater.Client.csproj"), "-c", "Release", "-r", "win-x64", "--self-contained", "--nologo",
+            "-p:PublishSingleFile=true", "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+            "-p:EnableCompressionInSingleFile=true", "-p:DebugType=none", "-p:Version=7.7.7", "-p:BrandingIcon=" + Path.Combine(RepositoryRoot, "Assets", "dampf.ico"), "-o", output,
+        })
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        string errors = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.AreEqual(0, process.ExitCode, await stdout + errors);
+        Directory.CreateDirectory(into["dampf/win-x64"]);
+        File.Move(Path.Combine(output, "DeveUpdater.Client.exe"), into["dampf/win-x64/Dampf.exe"]);
+        into.Write("dampf/version.txt", "7.7.7");
+        return into["dampf"];
+    }
+
     [TestMethod]
     [Timeout(600_000, CooperativeCancellation = true)]
-    public async Task AGamesOldDownloader_GetsDampfAsItsUpdate_SignedForItsName()
+    public async Task Dampf_PublishedAsInTheImage_GetsThisServersDetails_AndIsTheUpdateOfAGamesOldDownloader()
     {
         using var data = new TestFolder();
-        using var factory = Host(
-            data,
-            ("RUN_WATCHER", "false"),
-            ("DOWNLOADER_PROJECT", Path.Combine(RepositoryRoot, "DeveUpdater.Client", "DeveUpdater.Client.csproj")));
-        using var client = factory.CreateClient(); // an old downloader: not signed in to anything
+        using var build = new TestFolder();
+        string dampf = await PublishDampfAsync(build);
+        using var factory = Host(data, ("RUN_WATCHER", "false"), ("DAMPF_DIR", dampf));
+        using var client = factory.CreateClient(); // not signed in to anything: Dampf's page, or a game's old downloader
         var catalog = factory.Services.GetService(typeof(Core.Publishing.AppCatalog)) as Core.Publishing.AppCatalog;
         var signer = (BuildSigner)factory.Services.GetService(typeof(BuildSigner))!;
         data.Write("incoming/game/win-x64/Game.exe", [1, 2, 3]);
-        data.Write("apps/game/settings.json", """{ "displayName": "Unreal Game 1" }""");
         catalog!.Tick(DateTimeOffset.UtcNow);
         catalog.Publish(catalog.Tick(DateTimeOffset.UtcNow.AddMinutes(1)).Single());
 
-        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("api/apps/game/downloaders")).StatusCode, "no download page for a game's own downloader any more");
-        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("download/game/osx-arm64")).StatusCode, "a system there is no Dampf for");
-        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("api/apps/game/downloader/win-x64/info")).StatusCode, "being built");
-
-        // The game's old downloader asks for its update and gets Dampf, signed for the game's name (which is what it checks).
-        using var response = await client.GetAsync("download/game/win-x64");
-        string log = Directory.EnumerateFiles(data["server"], "build.log", SearchOption.AllDirectories).Select(File.ReadAllText).FirstOrDefault() ?? string.Empty;
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, log);
+        // Dampf, with its locomotive icon still in place after this server's details were put at its end.
+        using var response = await client.GetAsync("download/dampf/win-x64");
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
         Assert.AreEqual("Dampf.exe", response.Content.Headers.ContentDisposition!.FileName);
         byte[] exe = await response.Content.ReadAsByteArrayAsync();
         Assert.IsGreaterThan(10_000_000, exe.Length);
-        data.Write("downloaded.exe", exe);
-        CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(RepositoryRoot, "Assets", "dampf.ico")), PeIcons.Extract(data["downloaded.exe"]), "it is Dampf");
-        var info = (await client.GetFromJsonAsync("api/apps/game/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
-        Assert.AreEqual(exe.Length, info.Size);
+        data.Write("Dampf.exe", exe);
+        CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(RepositoryRoot, "Assets", "dampf.ico")), PeIcons.Extract(data["Dampf.exe"]), "Dampf has its locomotive icon");
+        var branding = BrandingTrailer.Read(data["Dampf.exe"])!;
+        Assert.AreEqual(Dampf.Name, branding.App);
+        Assert.AreEqual(Convert.ToBase64String(signer.PublicKey), branding.PublicKey);
+        var info = (await client.GetFromJsonAsync("api/apps/dampf/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual("7.7.7", info.Version);
         Assert.AreEqual(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(exe)), info.Sha256);
-        Assert.IsTrue(BuildSigner.Verify(signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText("game", "win-x64", info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature)),
-            "signed for \"game\", so the game's old downloader takes it as its update");
-        var dampf = (await client.GetFromJsonAsync("api/apps/dampf/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
-        Assert.AreEqual(info.Sha256, dampf.Sha256, "the very same Dampf");
 
-        // Any name gets the same: the update says nothing about which games there are.
-        var other = (await client.GetFromJsonAsync("api/apps/nosuchgame/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
-        Assert.AreEqual(info.Sha256, other.Sha256);
+        // A game's old downloader asking for its update gets this Dampf, signed for the game's name (which it checks).
+        var old = (await client.GetFromJsonAsync("api/apps/game/downloader/win-x64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
+        Assert.AreEqual(info.Sha256, old.Sha256);
+        Assert.IsTrue(BuildSigner.Verify(signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText("game", "win-x64", old.Version, old.Size, old.Sha256)), Convert.FromBase64String(old.Signature)));
+        CollectionAssert.AreEqual(exe, await client.GetByteArrayAsync("download/game/win-x64"));
+        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("api/apps/game/downloaders")).StatusCode, "no download page for a game's own downloader");
 
         // The game's own .exe is where its icon comes from when there is no icon.ico (here: Dampf as the "game").
         data.Write("incoming/game/win-x64/Game.exe", exe);
@@ -144,41 +168,5 @@ public sealed class BackgroundTests
         var (fromExe, source) = Icons.For(catalog.Find("game@win-x64")!);
         Assert.AreEqual("Game.exe", source);
         CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(RepositoryRoot, "Assets", "dampf.ico")), fromExe);
-    }
-
-    [TestMethod]
-    [Timeout(600_000, CooperativeCancellation = true)]
-    public async Task Dampf_IsBuiltWithItsLocomotive_AndSignedForItsSelfUpdate()
-    {
-        using var data = new TestFolder();
-        using var factory = Host(
-            data,
-            ("RUN_WATCHER", "false"),
-            ("DOWNLOADER_PROJECT", Path.Combine(RepositoryRoot, "DeveUpdater.Client", "DeveUpdater.Client.csproj")),
-            ("DOWNLOADER_RIDS", "win-x64"));
-        using var client = factory.CreateClient();
-        var signer = (BuildSigner)factory.Services.GetService(typeof(BuildSigner))!;
-
-        // Dampf is offered for every system, whatever DOWNLOADER_RIDS says (that was for the games' own downloaders).
-        var all = (await client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
-        CollectionAssert.AreEqual(Core.Platforms.Known.ToArray(), all.Select(d => d.Rid).ToArray());
-        Assert.AreEqual(HttpStatusCode.NotFound, (await client.GetAsync("download/dampf/osx-arm64")).StatusCode);
-
-        using var response = await client.GetAsync("download/dampf/win-arm64");
-        string log = Directory.EnumerateFiles(data["server"], "build.log", SearchOption.AllDirectories).Select(File.ReadAllText).FirstOrDefault() ?? string.Empty;
-        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, log);
-        Assert.AreEqual("Dampf.exe", response.Content.Headers.ContentDisposition!.FileName);
-        byte[] exe = await response.Content.ReadAsByteArrayAsync();
-        data.Write("Dampf.exe", exe);
-        CollectionAssert.AreEqual(File.ReadAllBytes(Path.Combine(RepositoryRoot, "Assets", "dampf.ico")), PeIcons.Extract(data["Dampf.exe"]), "Dampf has its locomotive icon");
-        Assert.IsTrue(Directory.Exists(data["server/downloaders/dampf/win-arm64"]));
-
-        var info = (await client.GetFromJsonAsync("api/apps/dampf/downloader/win-arm64/info", DeveUpdaterJson.Default.DownloaderInfo))!;
-        Assert.AreEqual(exe.Length, info.Size);
-        Assert.AreEqual(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(exe)), info.Sha256);
-        Assert.IsTrue(BuildSigner.Verify(signer.PublicKey, Encoding.UTF8.GetBytes(DownloaderInfo.SignedText(Dampf.Name, "win-arm64", info.Version, info.Size, info.Sha256)), Convert.FromBase64String(info.Signature)),
-            "signed as \"dampf\", so Dampf's self-update accepts it");
-        var ready = (await client.GetFromJsonAsync("api/apps/dampf/downloaders", ServerJson.Default.ListPublicDownloader))!;
-        Assert.AreEqual("ready", ready.Single(d => d.Rid == "win-arm64").State);
     }
 }

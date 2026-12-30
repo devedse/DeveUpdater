@@ -64,8 +64,9 @@ itself when it starts: the default build becomes the build of the system its pro
 Send players to `http://server:8080/dampf` and give them the Dampf password (`DAMPF_PASSWORD`). Dampf is one program
 for Windows and Linux (x64 and ARM): it puts every game of the server into a folder next to itself, keeps them up to
 date and starts them. They enter the password once (the steam train toots and leaves), and Dampf keeps a ticket
-instead of the password. Dampf updates itself: the server builds it for every system, and a new server version is a
-new Dampf.
+instead of the password. Dampf updates itself: it comes with the server's image, built for every system, and a new
+server version is a new Dampf. The server puts its own address and key at the end of the file when it is downloaded
+(nothing is compiled on the server, so its image needs no .NET SDK).
 
 **The games are only for Dampf.** Without the Dampf password (or the admin's) the server shows nothing about a game:
 not its builds, files, icon or details, not even whether it exists; the uploader's page names no games either. Only
@@ -204,7 +205,7 @@ Environment variables (all optional):
 
 | Variable | Default | |
 |---|---|---|
-| `PUBLIC_BASE_URL` | the request's address | Address players use. With it set, Dampf is built for every system when the server starts. |
+| `PUBLIC_BASE_URL` | the request's address | Address players use; it goes into Dampf when it is downloaded. |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
 | `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games; without it no game can be seen. |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
@@ -231,6 +232,11 @@ dotnet test --project DeveUpdater.Core.Tests
 dotnet test --project DeveUpdater.Server.Tests
 dotnet run --project DeveUpdater.Client.Tests -- artifacts/ui-tests     # headless downloader checks + screenshots
 ```
+
+A server run from source has no Dampf to hand out; the Docker image builds it (see the `dampf` stage of the
+Dockerfile). For one of your own: publish `DeveUpdater.Client` for a system the same way, name it
+`<folder>/linux-x64/Dampf` (or `win-x64/Dampf.exe`), and start the server with `DAMPF_DIR=<folder>`. Or run Dampf
+from source against it: `dotnet run --project DeveUpdater.Client -- --server http://localhost:8080/ --app dampf`.
 
 Projects: `DeveUpdater.Core` (file list, signing, publishing, uploads, update engine), `DeveUpdater.Server`
 (ASP.NET Core), `DeveUpdater.Client` (Dampf, Avalonia), `DeveUpdater.Cli` (`deveupdater check|update|play|upload`). Hashing (BLAKE3,

@@ -33,7 +33,6 @@ builder.Services.AddSingleton<PublishService>();
 if (runWatcher)
 {
     builder.Services.AddHostedService(s => s.GetRequiredService<PublishService>());
-    builder.Services.AddHostedService<DownloaderPrebuilder>();
 }
 
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -48,8 +47,10 @@ foreach (string moved in catalog.Migrated)
     app.Logger.LogInformation("Moved to the folder layout of 1.0.19: {Moved}", moved);
 }
 
+app.Services.GetRequiredService<DownloaderBuilder>().RemoveOldBuilds();
+
 // Behind a reverse proxy: first note where the request came from, with the proxy's headers as they arrived (for the
-// session log), then let the proxy's headers set the scheme and host (for the address built into downloaders when
+// session log), then let the proxy's headers set the scheme and host (for the address put into Dampf when
 // PUBLIC_BASE_URL is not set) and the client address.
 app.Use(async (context, next) =>
 {
@@ -325,7 +326,7 @@ api.MapGet("/apps/{name}/downloaders", (string name, DownloaderBuilder downloade
     ? Results.Json(DownloaderBuilder.Dampf.Rids.Select(r => new PublicDownloader(r, Dashboard.RidLabel(r), DownloaderBuilder.PublicState(downloaders.Status(Dampf.Name, r)), downloaders.Progress(Dampf.Name, r))).ToList(), ServerJson.Default.ListPublicDownloader)
     : Results.NotFound());
 
-// The info (for self-update) only answers when the downloader is built; the download waits for the build.
+// The info (for self-update) answers once Dampf with this server's details is made (a moment); the download waits for it.
 api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid, HttpContext context, DownloaderBuilder downloaders) =>
 {
     if (TargetOf(name) is not { } target || !downloaders.Available || !target.Rids.Contains(rid))
@@ -334,7 +335,7 @@ api.MapGet("/apps/{name}/downloader/{rid}/info", async (string name, string rid,
     }
 
     var job = downloaders.GetAsync(target, rid, Dashboard.ServerUrl(context, options), CancellationToken.None);
-    await Task.WhenAny(job, Task.Delay(TimeSpan.FromSeconds(1)));
+    await Task.WhenAny(job, Task.Delay(TimeSpan.FromSeconds(5)));
     return job.IsCompletedSuccessfully
         ? Results.Json(downloaders.Describe(name, rid, job.Result), DeveUpdaterJson.Default.DownloaderInfo)
         : Results.Text("The downloader is being built; ask again in a few minutes.", statusCode: StatusCodes.Status503ServiceUnavailable);
@@ -349,7 +350,7 @@ app.MapGet("/download/{name}/{rid}", async (string name, string rid, HttpContext
 
     if (!downloaders.Available)
     {
-        return Results.Text("This server cannot build downloaders (it has no DOWNLOADER_PROJECT).", statusCode: StatusCodes.Status503ServiceUnavailable);
+        return Results.Text("This server has no Dampf to hand out: it comes with the server's Docker image (DAMPF_DIR).", statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
     try
@@ -850,7 +851,7 @@ namespace DeveUpdater.Server
                     ? "<p class=\"notice\">Dampf is not switched on here yet: the server's owner still has to set a Dampf password (DAMPF_PASSWORD).</p>"
                     : string.Empty)
                 + (!downloaders.Available
-                    ? "<p class=\"notice\">This server cannot build Dampf (it has no DOWNLOADER_PROJECT): the downloads below will not work.</p>"
+                    ? "<p class=\"notice\">This server has no Dampf to hand out (it comes with the server's Docker image): the downloads below will not work.</p>"
                     : string.Empty);
             return DampfTemplate
                 .Replace("{{locomotive}}", Locomotive[Locomotive.IndexOf("<svg", StringComparison.Ordinal)..], StringComparison.Ordinal)
@@ -880,41 +881,4 @@ namespace DeveUpdater.Server
         }
     }
 
-    /// <summary>
-    /// With PUBLIC_BASE_URL set, builds Dampf for every system in the background at start, so the first player does not
-    /// wait for the build. Without it the address is only known from a request, so Dampf is built on first download.
-    /// </summary>
-    public sealed class DownloaderPrebuilder(DownloaderBuilder downloaders, ServerOptions options, ILogger<DownloaderPrebuilder> log) : BackgroundService
-    {
-        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-        {
-            if (!downloaders.Available || options.PublicBaseUrl is not { } url)
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
-
-                // Dampf (every game in one program) for every system: a new server version is a new Dampf, which
-                // players' Dampfs (and the games' retired downloaders) update themselves to.
-                var target = DownloaderBuilder.Dampf;
-                foreach (var rid in target.Rids)
-                {
-                    try
-                    {
-                        await downloaders.GetAsync(target, rid, url, stoppingToken);
-                    }
-                    catch (Exception e) when (e is not OperationCanceledException)
-                    {
-                        log.LogWarning("Prebuilding the {Rid} downloader of {App} failed: {Message}", rid, target.Name, e.Message);
-                    }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
-    }
 }

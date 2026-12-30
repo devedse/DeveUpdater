@@ -136,6 +136,7 @@ internal static class DampfChecks
             "the \"off\" that Dampf 1.0.22 saved does not turn updating Dampf itself off");
         SettingsFileChecks(home.Path);
         OneDampfChecks();
+        TrailerChecks(home.Path);
         var model = NewModel();
         Check(model.IsSignIn, "a first start shows the station (the password, once)");
         var window = new DampfWindow(model, minimized: false);
@@ -612,6 +613,21 @@ internal static class DampfChecks
         trip.Reset();
         trip.Report(At(UpdateStage.Building, 0.4));
         Check(trip.Train == Trip.WorkEnd && trip.Gang == 0.4, "nothing to download: the train goes up to the signal and waits for the gang");
+    }
+
+    /// <summary>Dampf comes prebuilt; the server puts its address and key at the end of the file, and Dampf takes them from there.</summary>
+    private static void TrailerChecks(string root)
+    {
+        string program = Path.Combine(root, "trailer", "Dampf.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(program)!);
+        byte[] key = [1, 2, 3, 4];
+        File.WriteAllBytes(program, [.. TestFolder.Random(50_000, 7), .. BrandingTrailer.For(new Branding { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, ServerUrl = "https://dup.example.org/", PublicKey = Convert.ToBase64String(key) })]);
+        var context = ClientContext.Create([], out var problem, program);
+        Check(context is { IsDampf: true, Branded: true } && context.Server.AbsoluteUri == "https://dup.example.org/" && context.PublicKey!.SequenceEqual(key) && problem == null,
+            "a prebuilt Dampf takes its server's address and key from the end of its own file");
+        File.WriteAllBytes(program, TestFolder.Random(50_000, 7));
+        Check(ClientContext.Create([], out problem, program) == null && problem != null, "without them (and nothing on the command line) it says it does not know its server");
+        Check(ClientContext.Create(["--server", "http://localhost:5000/", "--app", "dampf"], out _, program) is { IsDampf: true, Branded: false }, "a development build: from the command line");
     }
 
     /// <summary>Only one Dampf: a second start asks the first to show itself, and ends.</summary>
