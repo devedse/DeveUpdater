@@ -82,7 +82,7 @@ public sealed class UploadTests
         build.Write("Tichmuv.exe", [1, 2, 3]);
         build.Write("Editor.exe", [4, 5, 6]);
         build.Write("data.pck", TestFolder.Random(20_000, 5));
-        BuildUploader Upload(string? launch = null, string? name = null, byte[]? icon = null) => new(new UploadOptions
+        BuildUploader Upload(string? launch = null, string? name = null, byte[]? icon = null, byte[]? sound = null, bool removeSound = false) => new(new UploadOptions
         {
             Server = host.Factory.Server.BaseAddress,
             App = "tichmuv",
@@ -94,6 +94,8 @@ public sealed class UploadTests
             Launch = launch,
             DisplayName = name,
             Icon = icon,
+            Sound = sound,
+            RemoveSound = removeSound,
         })
         { PollInterval = TimeSpan.FromMilliseconds(20) };
 
@@ -130,6 +132,34 @@ public sealed class UploadTests
         Assert.AreEqual("The Legend of Tichmuv", settings.DisplayName);
         Assert.AreEqual("Tichmuv.exe", settings.Platforms!["win-x64"].Launch, "for this system's build");
         CollectionAssert.AreEqual(png, await host.Client.GetByteArrayAsync("icon/tichmuv"), "Dampf shows the icon (the .png itself)");
+
+        // The game's own sound: saved, given to Dampf (signed in) with a fingerprint in its list, and removed again.
+        byte[] jingle = TestWav.Make(1.5, 44100, 2);
+        using (var withSound = Upload(launch: "Tichmuv.exe", sound: jingle))
+        {
+            await withSound.UploadAsync();
+        }
+
+        CollectionAssert.AreEqual(jingle, await host.Client.GetByteArrayAsync("api/apps/tichmuv/sound"));
+        using (var nobodyListens = host.Anonymous)
+        {
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobodyListens.GetAsync("api/apps/tichmuv/sound")).StatusCode, "only for Dampf");
+        }
+
+        var listed = (await host.Client.GetFromJsonAsync("api/dampf/games", DeveUpdaterJson.Default.ListAppInfo))!.Single(g => g.Name == "tichmuv");
+        Assert.IsNotNull(listed.Sound, "the list says it has a sound (and which)");
+        foreach (var (bad, why) in new[] { ("RIFF....MP3!"u8.ToArray(), "not a .wav"), (TestWav.Make(20), "too long") })
+        {
+            Assert.AreEqual(HttpStatusCode.BadRequest, (await admin.PutAsync("api/admin/apps/tichmuv/sound", new ByteArrayContent(bad))).StatusCode, why);
+        }
+
+        using (var quiet = Upload(launch: "Tichmuv.exe", removeSound: true))
+        {
+            await quiet.UploadAsync();
+        }
+
+        Assert.AreEqual(HttpStatusCode.NotFound, (await host.Client.GetAsync("api/apps/tichmuv/sound")).StatusCode);
+        Assert.IsNull((await host.Client.GetFromJsonAsync("api/dampf/games", DeveUpdaterJson.Default.ListAppInfo))!.Single(g => g.Name == "tichmuv").Sound);
 
         // The same build again with the other program: nothing to send, but the program changes at once.
         using (var other = Upload(launch: "Editor.exe", name: "Tichmuv"))

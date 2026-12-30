@@ -48,6 +48,14 @@ public sealed class DampfWindow : Window, IDampfView
         }
 
         Opened += async (_, _) => await model.StartAsync();
+        Activated += (_, _) => model.Looked(); // what happened to the game shown counts as seen (after a moment)
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DampfViewModel.IdleText) && _tray != null)
+            {
+                _tray.ToolTipText = TrayText; // in the tray: which game was updated last
+            }
+        };
         Closing += (_, e) =>
         {
             if (!_quitting && _model.Tray && _tray != null)
@@ -115,6 +123,9 @@ public sealed class DampfWindow : Window, IDampfView
     }
 
     /// <summary>Puts the icon in the tray (or takes it away), and makes closing the window hide it there.</summary>
+    /// <summary>The tray icon's tip: "Dampf: Lowbeam was updated at 16:37".</summary>
+    private string TrayText => _model.IdleText is { Length: > 0 } idle ? $"Dampf: {idle}" : "Dampf";
+
     public void TrayChanged(bool on)
     {
         var desktop = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
@@ -131,7 +142,7 @@ public sealed class DampfWindow : Window, IDampfView
                 menu.Items.Add(open);
                 menu.Items.Add(new NativeMenuItemSeparator());
                 menu.Items.Add(quit);
-                _tray = new TrayIcon { ToolTipText = "Dampf", Menu = menu, Icon = stream != null ? new WindowIcon(stream) : null, IsVisible = true };
+                _tray = new TrayIcon { ToolTipText = TrayText, Menu = menu, Icon = stream != null ? new WindowIcon(stream) : null, IsVisible = true };
                 _tray.Clicked += (_, _) => ShowAgain();
                 if (Application.Current is { } app)
                 {

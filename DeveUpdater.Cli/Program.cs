@@ -23,7 +23,7 @@ public static class Program
         deveupdater update  --server URL --app NAME --dir FOLDER [--key BASE64] [--check-all-files] [--platform SYSTEM] [--dampf-password PASSWORD]
         deveupdater play    --dir FOLDER
         deveupdater upload  --server URL --app NAME [--dir BUILD] [--platform SYSTEM [--force]] [--no-compression]
-                            [--launch PATH] [--icon FILE] [--name "NAME PLAYERS SEE"]
+                            [--launch PATH] [--icon FILE] [--name "NAME PLAYERS SEE"] [--sound FILE.wav]
         deveupdater verify  --dir FOLDER
 
         --dry-run (update, upload)   only say what would happen, per file; change nothing
@@ -45,6 +45,8 @@ public static class Program
         --icon FILE                  upload: the game's icon, an .ico or a .png (square, 256x256); without it, the
                                      icon of the program that starts the game
         --name "NAME PLAYERS SEE"    upload: the game's name as players see it in Dampf; without it, NAME
+        --sound FILE.wav             upload: the game's own sound, played in Dampf after its toot when the game is
+                                     installed or updated (a .wav file of at most 15 seconds); --sound none removes it
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -70,7 +72,7 @@ public static class Program
         ["update"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], ["--check-all-files", "--dry-run", "--all"]),
         ["play"] = (["--dir"], []),
         ["verify"] = (["--dir"], []),
-        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name"], ["--no-compression", "--dry-run", "--all", "--force"]),
+        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name", "--sound"], ["--no-compression", "--dry-run", "--all", "--force"]),
     };
 
     /// <summary>What goes after an option that takes a value, in messages.</summary>
@@ -84,6 +86,7 @@ public static class Program
         "--password" or "--dampf-password" => "PASSWORD",
         "--launch" => "PATH",
         "--icon" => "FILE",
+        "--sound" => "FILE.wav",
         "--name" => "\"NAME PLAYERS SEE\"",
         _ => "VALUE",
     };
@@ -259,7 +262,7 @@ public static class Program
 
         if (command == "upload")
         {
-            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name")), token);
+            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name"), Arg("--sound")), token);
         }
 
         platform ??= Platforms.Current;
@@ -419,7 +422,7 @@ public static class Program
     }
 
     private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force,
-        (string? Launch, string? Icon, string? Name) game, CancellationToken token)
+        (string? Launch, string? Icon, string? Name, string? Sound) game, CancellationToken token)
     {
         if (!Directory.Exists(folder))
         {
@@ -444,6 +447,28 @@ public static class Program
             if (icon == null)
             {
                 Console.Error.WriteLine($"--icon {iconFile} is not an icon: give an .ico file, or a .png (square, 256x256 looks best).");
+                return 2;
+            }
+        }
+
+        // The game's own sound: a .wav file that Dampf can play (checked here, before anything is sent), or "none".
+        byte[]? sound = null;
+        bool removeSound = string.Equals(game.Sound, "none", StringComparison.OrdinalIgnoreCase);
+        if (game.Sound is { } soundFile && !removeSound)
+        {
+            try
+            {
+                sound = await File.ReadAllBytesAsync(soundFile, token);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"--sound {soundFile} cannot be read: {e.Message}");
+                return 2;
+            }
+
+            if (WavFile.Decode(sound, 8000, out var soundProblem) == null)
+            {
+                Console.Error.WriteLine($"--sound {soundFile}: {soundProblem}");
                 return 2;
             }
         }
@@ -501,6 +526,8 @@ public static class Program
             Launch = game.Launch,
             Icon = icon,
             DisplayName = game.Name?.Trim(),
+            Sound = sound,
+            RemoveSound = removeSound,
         });
         string what = $"the {Platforms.Label(platform)} build of {app}";
         Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");
@@ -535,9 +562,30 @@ public static class Program
         string sent = uploader.BytesSent < status.NeededBytes ? $"{Format.Bytes(uploader.BytesSent)} ({Format.Bytes(status.NeededBytes)} before compression)" : Format.Bytes(uploader.BytesSent);
         Console.WriteLine($"{status.Message} Sent {sent}; {Format.Bytes(status.ReusedBytes)} of the {Format.Bytes(status.BuildBytes)} build was already on the server. Build id {status.Fingerprint}.");
         Console.WriteLine($"Players' Dampf starts {uploader.Launch}" + (game.Launch == null ? " (--launch chooses another)." : "."));
-        if (game.Name != null || icon != null)
+        var saved = new List<string>();
+        if (game.Name != null)
         {
-            Console.WriteLine("Saved" + (game.Name != null ? $" the name \"{game.Name.Trim()}\"" : string.Empty) + (game.Name != null && icon != null ? " and" : string.Empty) + (icon != null ? " the icon" : string.Empty) + ".");
+            saved.Add($"the name \"{game.Name.Trim()}\"");
+        }
+
+        if (icon != null)
+        {
+            saved.Add("the icon");
+        }
+
+        if (sound != null)
+        {
+            saved.Add("the sound");
+        }
+
+        if (saved.Count > 0)
+        {
+            Console.WriteLine("Saved " + string.Join(" and ", saved) + ".");
+        }
+
+        if (removeSound)
+        {
+            Console.WriteLine("Removed the game's sound: just the toot again.");
         }
 
         return 0;

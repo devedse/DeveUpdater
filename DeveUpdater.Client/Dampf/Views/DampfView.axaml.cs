@@ -110,6 +110,10 @@ public sealed partial class DampfView : UserControl
                 {
                     Juice.Rise(SettingsPage, 14, 0.32);
                 }
+                else if (_model.IsLog)
+                {
+                    Juice.Rise(LogPage, 14, 0.32);
+                }
                 else if (_model.IsLibrary)
                 {
                     Juice.Rise(GamesList, 10, 0.3);

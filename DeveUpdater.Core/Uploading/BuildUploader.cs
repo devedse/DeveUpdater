@@ -70,6 +70,12 @@ public sealed record UploadOptions
     /// <summary>The game's icon: an .ico, or a .png (see <see cref="IcoFile.From"/>); null: as it is.</summary>
     public byte[]? Icon { get; init; }
 
+    /// <summary>The game's own sound, which Dampf plays after its toot when it is installed or updated: a .wav file; null: as it is.</summary>
+    public byte[]? Sound { get; init; }
+
+    /// <summary>Remove the game's own sound (just the toot again).</summary>
+    public bool RemoveSound { get; init; }
+
     /// <summary>Stop before uploading when it is not clear which program starts the game (tests of other things turn it off).</summary>
     public bool CheckLaunch { get; init; } = true;
 }
@@ -208,6 +214,19 @@ public sealed class BuildUploader : IDisposable
             await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
         }
 
+        if (_options.Sound is { } sound)
+        {
+            using var content = new ByteArrayContent(sound);
+            content.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/sound") { Content = content }, token).ConfigureAwait(false);
+            await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
+        }
+        else if (_options.RemoveSound)
+        {
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Delete, $"api/admin/apps/{game}/sound"), token).ConfigureAwait(false);
+            await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
+        }
+
         if (_options.Icon is { } icon)
         {
             using var content = new ByteArrayContent(icon);
@@ -219,7 +238,7 @@ public sealed class BuildUploader : IDisposable
 
     private static Task EnsureSettingsSavedAsync(HttpResponseMessage response)
         => response.StatusCode == HttpStatusCode.NotFound
-            ? throw new UpdateException("This server cannot save a game's name, program or icon yet: update the server first (or leave out --launch, --icon and --name).")
+            ? throw new UpdateException("This server cannot save a game's name, program, icon or sound yet: update the server first (or leave out --launch, --icon, --name and --sound).")
             : EnsureSuccessAsync(response);
 
     /// <summary>

@@ -54,6 +54,45 @@ public static class SoundBoard
     /// <summary>Every sound as it is played (for tests: how quiet Dampf is).</summary>
     internal static event Action<Sfx>? Played;
 
+    /// <summary>Every clip (a game's own sound) as it is played, by its name (for tests).</summary>
+    internal static event Action<string>? PlayedClip;
+
+    /// <summary>
+    /// Plays <paramref name="samples"/> (mono, 44.1 kHz: a game's own sound), named <paramref name="key"/> (the same
+    /// name for the same samples). Returns at once; never throws.
+    /// </summary>
+    public static void PlayClip(float[] samples, string key, double volume = 1)
+    {
+        try
+        {
+            if (!Enabled || s_shutDown || !(volume > 0) || !(Volume > 0) || samples.Length == 0)
+            {
+                return;
+            }
+
+            PlayedClip?.Invoke(key);
+            float gain = (float)(Math.Min(volume, 2) * Volume);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    Output()?.Play(samples, gain, 1, key);
+                }
+                catch (Exception e)
+                {
+                    Trace.WriteLine(e);
+                }
+            });
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine(e);
+        }
+    }
+
+    /// <summary>How long <paramref name="sfx"/> lasts.</summary>
+    public static TimeSpan Length(Sfx sfx) => TimeSpan.FromSeconds(Samples(sfx, 0).Length / (double)SoundSynth.Rate);
+
     /// <summary>Whether sounds are played at all (the player's setting).</summary>
     public static bool Enabled { get; set; } = true;
 

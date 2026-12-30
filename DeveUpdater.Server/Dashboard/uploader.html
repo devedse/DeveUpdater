@@ -57,7 +57,7 @@
 <p>That's it. deveupdater sees from the game's program which system the build is for (Windows or Linux, x64 or ARM)
 and sends only what changed. Add <code class="i">--dry-run</code> to see what it would send first.</p>
 
-<h2>3. The game's program, icon and name</h2>
+<h2>3. The game's program, icon, name and sound</h2>
 <p>Give these with the first upload of a game; they are kept, so later uploads don't need them (give them again to
 change them).</p>
 <div class="label">Windows, all three</div>
@@ -72,7 +72,12 @@ change them).</p>
   <li><b>--icon</b>: the icon players see in Dampf, a square <code class="i">.png</code> (256×256 looks best) or an
     <code class="i">.ico</code> file. Without it, players see the icon of the game's program, if it has one.</li>
   <li><b>--name</b>: the name players see. Without it, NAME.</li>
+  <li><b>--sound</b>: the game's own sound, which Dampf plays right after its toot when the game is installed or
+    updated: a <code class="i">.wav</code> file of at most 15 seconds (in Audacity: File, Export, Export as WAV).
+    <code class="i">--sound none</code> removes it again.</li>
 </ul>
+<div class="label">Only the sound (nothing else changes)</div>
+<div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --sound jingle.wav --password ******</code><button data-copy>Copy</button></div>
 
 <h2>4. A build for every system (strongly advised)</h2>
 <p>Upload the game for Windows and Linux, both x64 and ARM: <code class="i">win-x64</code>,

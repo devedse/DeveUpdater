@@ -56,6 +56,58 @@ public static class GameArt
         }
     }
 
+    /// <summary>
+    /// The game's own sound (played after the toot when it is installed or updated), as mono 44.1 kHz samples: from the
+    /// server, else the copy from last time; null when it has none.
+    /// </summary>
+    /// <param name="folder">Where the copies are kept.</param>
+    /// <param name="ticket">Dampf's ticket: the server gives a game's sound only to Dampf.</param>
+    public static async Task<float[]?> LoadSoundAsync(Uri server, string game, string folder, HttpMessageHandler? handler, string? ticket, CancellationToken token)
+    {
+        string cached = Path.Combine(folder, game + ".wav");
+        try
+        {
+            using var http = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+            http.Timeout = TimeSpan.FromSeconds(30);
+            if (ticket != null)
+            {
+                http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ticket);
+            }
+
+            using var response = await http.GetAsync(new Uri(server, $"api/apps/{Uri.EscapeDataString(game)}/sound"), token).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                if (File.Exists(cached))
+                {
+                    File.Delete(cached); // it has none (any more)
+                }
+
+                return null;
+            }
+
+            response.EnsureSuccessStatusCode();
+            byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+            if (Core.WavFile.Decode(bytes, Sound.SoundSynth.Rate, out _) is { } samples)
+            {
+                Directory.CreateDirectory(folder);
+                await File.WriteAllBytesAsync(cached, bytes, token).ConfigureAwait(false);
+                return samples;
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException)
+        {
+        }
+
+        try
+        {
+            return File.Exists(cached) ? Core.WavFile.Decode(await File.ReadAllBytesAsync(cached, CancellationToken.None).ConfigureAwait(false), Sound.SoundSynth.Rate, out _) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static Bitmap? Decode(byte[] bytes)
     {
         try

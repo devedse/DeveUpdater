@@ -37,6 +37,8 @@ internal static class DampfChecks
         TripChecks();
         var heard = new List<DeveUpdater.Client.Dampf.Sound.Sfx>();
         DeveUpdater.Client.Dampf.Sound.SoundBoard.Played += heard.Add;
+        var clips = new List<string>();
+        DeveUpdater.Client.Dampf.Sound.SoundBoard.PlayedClip += clips.Add;
         using var server = new TestFolder();
         using var signer = BuildSigner.Create();
         var catalog = new AppCatalog(server.Path, TimeSpan.FromSeconds(30), 4096, signer);
@@ -66,6 +68,7 @@ internal static class DampfChecks
         var refused = new System.Collections.Concurrent.ConcurrentQueue<string>(); // requests about a game without the ticket
         string iconStamp = "first"; // what the list says about the games' icons (see AppInfo.Icon)
         long newsVersion = 1; // the server's news (see DampfNews): goes up when something changes
+        byte[] jingle = TestWav.Make(0.4, 22050); // Lowbeam's own sound
         int iconRequests = 0;
         fake.Intercept = request =>
         {
@@ -104,8 +107,15 @@ internal static class DampfChecks
                 }
 
                 string? platform = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["platform"];
-                var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform) with { Icon = iconStamp }).ToList();
+                var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform) with { Icon = iconStamp, Sound = g.Name == "lowbeam" ? "jingle" : null }).ToList();
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(list, DeveUpdaterJson.Default.ListAppInfo) };
+            }
+
+            if (path.EndsWith("/sound", StringComparison.Ordinal) && path.StartsWith("/api/apps/", StringComparison.Ordinal))
+            {
+                return path == "/api/apps/lowbeam/sound"
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(jingle) }
+                    : new HttpResponseMessage(HttpStatusCode.NotFound);
             }
 
             if (path == "/api/dampf/news")
@@ -150,6 +160,7 @@ internal static class DampfChecks
         {
             ThisPc = "win-x64",
             Library = games ?? library,
+            SeenAfter = TimeSpan.FromMilliseconds(50),
         };
 
         // A first start: the station.
@@ -262,6 +273,22 @@ internal static class DampfChecks
         Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot, DeveUpdater.Client.Dampf.Sound.Sfx.Toot]),
             "each game makes one sound: a toot when it is installed (nothing while it works): " + string.Join(", ", heard));
         Check(refused.IsEmpty && lowbeam.Icon != null, "every request about a game (its build, files, icon) carries Dampf's ticket: " + string.Join(", ", refused.Take(3)));
+        var after = DateTime.UtcNow.AddSeconds(4);
+        while (clips.Count == 0 && DateTime.UtcNow < after)
+        {
+            Pump();
+        }
+
+        Check(lowbeam.Sound != null && clips.SequenceEqual(["game-lowbeam-jingle"]), "Lowbeam's own sound plays after its toot (Friday Deploy has none): " + string.Join(", ", clips));
+
+        // The log: both installs, by the player (so nothing to point out in the list).
+        var logToday = model.LogDays.FirstOrDefault();
+        Check(logToday is { Title: "Today", Lines: [{ Title: "Friday Deploy was installed" }, { Title: "Lowbeam was installed" }] } && logToday.Lines[1].Detail.StartsWith("By you", StringComparison.Ordinal),
+            "the log has both installs, newest first: " + string.Join(" | ", logToday?.Lines.Select(l => $"{l.Title}: {l.Detail}") ?? []));
+        Check(lowbeam is { Status: "Ready to play", Mood: GameMood.Ready } && lowbeam.LastUpdateText!.StartsWith("Installed today at", StringComparison.Ordinal),
+            "installed by the player: the list says Ready to play; its page says when: " + lowbeam.LastUpdateText);
+        var failed = LogLine.Of(new LogEntry { At = DateTimeOffset.Now, Game = "g", DisplayName = "Gee", Kind = LogKind.Failed, Problem = "The disk is full." }, null);
+        Check(failed is { Title: "Gee: the update failed", Problem: true } && failed.Detail.Contains("The disk is full.", StringComparison.Ordinal), "a failed update is in the log too, with why");
         Check(File.Exists(Path.Combine(model.Library, "lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in Games");
         string gameSettings = Path.Combine(home.Path, "dampf", "games", "lowbeam", "settings.json");
         Check(!File.Exists(gameSettings) || !File.ReadAllText(gameSettings).Contains("installDirectory", StringComparison.OrdinalIgnoreCase),
@@ -322,12 +349,24 @@ internal static class DampfChecks
         Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot]), "updated by itself: one toot: " + string.Join(", ", heard));
         Check(lowbeam.Main.State == ScreenState.UpToDate && lowbeam.Automatic, "on: a new build is installed by itself (quietly, with a single toot)");
 
+        // Updated by itself while the player was not looking: it stands out (and the status bar and the log say which)
+        // until they look at it.
+        model.Selected = friday;
+        Settle(_ => true, model);
+        Check(lowbeam is { Mood: GameMood.Fresh } && lowbeam.Status.StartsWith("Updated today at", StringComparison.Ordinal) && model.IdleText.StartsWith("Lowbeam was updated at", StringComparison.Ordinal)
+            && model.LogDays[0].Lines[0] is { Title: "Lowbeam was updated" } line && line.Detail.StartsWith("By itself", StringComparison.Ordinal),
+            $"updated by itself: \"{lowbeam.Status}\" in the list, \"{model.IdleText}\" on the status bar, and in the log");
+        model.Selected = lowbeam;
+        Settle(m => lowbeam.Mood != GameMood.Fresh, model);
+        Check(lowbeam is { Status: "Ready to play", Mood: GameMood.Ready } && !model.IdleText.Contains("was updated", StringComparison.Ordinal), "once the player has looked at it, it is just ready to play again");
+
         // Started again: no station (the ticket is kept), the games straight away.
         window.Close();
         var again = NewModel();
         bool left = false;
         again.TrainLeaves += () => left = true;
         Check(again.IsSignIn && !again.NeedsPassword, "started again: the station, without the ticket booth");
+        Check(again.LogDays.Sum(d => d.Lines.Count) >= 3, "and the log is still there");
         Check(again.RefreshInterval == TimeSpan.FromMinutes(1), "while Dampf runs it looks for new builds (of the games and itself) every minute");
         Await(again.StartAsync());
         var leaving = DateTime.UtcNow.AddSeconds(5);
@@ -572,6 +611,10 @@ internal static class DampfChecks
         Pump();
         Check(!list.IsEffectivelyVisible, "the settings page hides the games");
         Save(showWindow, output, "dampf-settings");
+        show.ShowPageCommand.Execute(DampfPage.Log);
+        Pump();
+        Check(!list.IsEffectivelyVisible && show.LogDays.Count > 0, "the Log page, without the games");
+        Save(showWindow, output, "dampf-log");
         show.ShowPageCommand.Execute(DampfPage.Library);
         Pump();
         Check(list.IsEffectivelyVisible, "and back in the library they are there again");

@@ -28,6 +28,8 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal">
             <Button Classes="nav" Classes.on="{Binding IsLibrary}" Content="Library" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Library}"
                     ToolTip.Tip="Your games." />
+            <Button Classes="nav" Classes.on="{Binding IsLog}" Content="Log" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Log}"
+                    ToolTip.Tip="What Dampf did: every install and update, newest first." />
             <Button Classes="nav" Classes.on="{Binding IsSettings}" Content="Settings" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Settings}"
                     ToolTip.Tip="Updates, the tray, starting with the system, sound and smoke, and where games go." />
           </StackPanel>
@@ -59,7 +61,7 @@
 
       <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*">
         <!-- The games (not on the settings page). -->
-        <DockPanel x:Name="GamesList" Width="264" Background="{DynamicResource DampfPanel}" IsVisible="{Binding !IsSettings}">
+        <DockPanel x:Name="GamesList" Width="264" Background="{DynamicResource DampfPanel}" IsVisible="{Binding IsLibrary}">
           <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,16" Spacing="4">
             <TextBlock Text="{Binding Library}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Library}" />
             <TextBlock Classes="fog" Text="{Binding FreeSpaceText}" FontSize="12.5" />
@@ -81,10 +83,12 @@
                                Classes.ready="{Binding Mood, Converter={x:Static d:MoodIs.Ready}}"
                                Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
                                Classes.busy="{Binding Mood, Converter={x:Static d:MoodIs.Busy}}"
-                               Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}" />
+                               Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}"
+                               Classes.fresh="{Binding Mood, Converter={x:Static d:MoodIs.Fresh}}" />
                       <TextBlock Text="{Binding Status}" FontSize="12.5" TextTrimming="CharacterEllipsis"
                                  Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
-                                 Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}" />
+                                 Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}"
+                                 Classes.fresh="{Binding Mood, Converter={x:Static d:MoodIs.Fresh}}" />
                     </StackPanel>
                     <c:PipeBar Height="7" Lively="False" Value="{Binding Main.Progress}" IsVisible="{Binding IsWorking}" Margin="0,4,0,0"
                                ToolTip.Tip="How far its update is." />
@@ -118,6 +122,7 @@
                 </Style.Animations>
               </Style>
               <Style Selector="Ellipse.trouble"><Setter Property="Fill" Value="{DynamicResource DampfRed}" /></Style>
+              <Style Selector="Ellipse.fresh"><Setter Property="Fill" Value="{DynamicResource DampfBrass}" /></Style>
               <Style Selector="TextBlock">
                 <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
               </Style>
@@ -126,10 +131,11 @@
               </Style>
               <Style Selector="StackPanel > StackPanel > TextBlock.news"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
               <Style Selector="StackPanel > StackPanel > TextBlock.trouble"><Setter Property="Foreground" Value="#ff8a7a" /></Style>
+              <Style Selector="StackPanel > StackPanel > TextBlock.fresh"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
             </ListBox.Styles>
           </ListBox>
         </DockPanel>
-        <c:SteamPipe x:Name="SidePipe" Grid.Column="1" Width="14" Orientation="Vertical" Vents="0.3 0.78" VentSide="Right" ValveAt="0.55" IsVisible="{Binding !IsSettings}" />
+        <c:SteamPipe x:Name="SidePipe" Grid.Column="1" Width="14" Orientation="Vertical" Vents="0.3 0.78" VentSide="Right" ValveAt="0.55" IsVisible="{Binding IsLibrary}" />
 
         <!-- The selected game, or the settings. -->
         <Panel Grid.Column="2" ClipToBounds="True">
@@ -139,6 +145,7 @@
             <TextBlock Classes="fog" Text="As soon as there is a game on the server, it shows up here." HorizontalAlignment="Center" />
           </StackPanel>
           <v:SettingsView x:Name="SettingsPage" IsVisible="{Binding IsSettings}" />
+          <v:LogView x:Name="LogPage" IsVisible="{Binding IsLog}" />
         </Panel>
       </Grid>
 

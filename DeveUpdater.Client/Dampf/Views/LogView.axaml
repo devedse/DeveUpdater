@@ -1,0 +1,64 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="using:DeveUpdater.Client.Dampf"
+             xmlns:c="using:DeveUpdater.Client.Dampf.Controls"
+             x:Class="DeveUpdater.Client.Dampf.Views.LogView"
+             x:DataType="d:DampfViewModel">
+  <UserControl.Styles>
+    <Style Selector="TextBlock.day">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource DampfFog}" />
+      <Setter Property="Margin" Value="4,6,0,8" />
+    </Style>
+    <Style Selector="TextBlock.what">
+      <Setter Property="FontSize" Value="14.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
+    </Style>
+    <Style Selector="TextBlock.what.problem">
+      <Setter Property="Foreground" Value="#ff8a7a" />
+    </Style>
+    <Style Selector="TextBlock.detail">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Foreground" Value="{DynamicResource DampfFog}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="0,2,0,0" />
+    </Style>
+  </UserControl.Styles>
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="48,38,48,36" MaxWidth="760" HorizontalAlignment="Center">
+      <TextBlock Classes="title" Text="Log" FontSize="44" Margin="0,0,0,6" />
+      <TextBlock Classes="detail" Text="Every install and update, newest first: what Dampf did while you were away." Margin="0,0,0,20" />
+      <TextBlock Classes="detail" IsVisible="{Binding NoLog}" FontSize="15"
+                 Text="Nothing yet. Install or update a game, and it shows up here." />
+      <ItemsControl ItemsSource="{Binding LogDays}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate DataType="d:LogDay">
+            <StackPanel Margin="0,0,0,16">
+              <TextBlock Classes="day" Text="{Binding Title}" />
+              <c:Plate Padding="22,14">
+                <ItemsControl ItemsSource="{Binding Lines}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="d:LogLine">
+                      <Grid ColumnDefinitions="36,*,Auto" ColumnSpacing="14" Margin="0,7">
+                        <Border Width="36" Height="36" CornerRadius="9" ClipToBounds="True" Background="#222a35" VerticalAlignment="Top">
+                          <Image Source="{Binding Icon}" Stretch="UniformToFill" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                          <TextBlock Classes="what" Classes.problem="{Binding Problem}" Text="{Binding Title}" />
+                          <TextBlock Classes="detail" Text="{Binding Detail}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Classes="detail" Text="{Binding Time}" VerticalAlignment="Top" Margin="0,1,0,0" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </c:Plate>
+            </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

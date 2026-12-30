@@ -82,6 +82,34 @@ public static class Icons
         return stamp;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Key, string? Stamp)> s_sounds = new();
+
+    /// <summary>A game's own sound (see <see cref="Core.AppInfo.Sound"/>): apps/{game}/sound.wav.</summary>
+    public static string SoundPath(GameView game) => Path.Combine(Path.GetDirectoryName(game.Main.Store.IconPath)!, "sound.wav");
+
+    /// <summary>A short fingerprint of <paramref name="game"/>'s sound, or null without one (worked out again only when the file changed).</summary>
+    public static string? SoundStamp(GameView game)
+    {
+        var file = new FileInfo(SoundPath(game));
+        string key = file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "-";
+        if (s_sounds.TryGetValue(game.Name, out var known) && known.Key == key)
+        {
+            return known.Stamp;
+        }
+
+        string? stamp = null;
+        try
+        {
+            stamp = file.Exists ? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file.FullName)))[..12] : null;
+        }
+        catch (IOException)
+        {
+        }
+
+        s_sounds[game.Name] = (key, stamp);
+        return stamp;
+    }
+
     /// <summary>The largest image of an .ico file when it is a PNG (as modern icons are), for the dashboard; otherwise null.</summary>
     public static byte[]? LargestPng(byte[] ico) => IcoFile.LargestPng(ico);
 

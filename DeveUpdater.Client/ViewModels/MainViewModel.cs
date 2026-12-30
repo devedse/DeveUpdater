@@ -138,6 +138,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private double _buildSpeed;
 
+    /// <summary>How the last update went (set just before <see cref="State"/> says it is over), for Dampf's log.</summary>
+    public UpdateRun? LastRun { get; private set; }
+
     /// <summary>Every progress report of an update, as it comes (after the properties above are set from it).</summary>
     public event Action<UpdateProgress>? Reported;
 
@@ -674,6 +677,7 @@ public sealed partial class MainViewModel : ObservableObject
             Directory.CreateDirectory(InstallDirectory);
             var progress = new Progress<UpdateProgress>(OnProgress);
             var plan = await engine.UpdateAsync(checkAll, progress, cancel.Token);
+            LastRun = new UpdateRun(plan.DownloadBytes, plan.LocalBytes, checkAll, Stopped: false, Problem: null);
             Progress = 100;
             IsIndeterminate = false;
             Speed = BuildSpeed = 0;
@@ -685,6 +689,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
+            LastRun = new UpdateRun(0, 0, checkAll, Stopped: true, Problem: "Stopped. What was downloaded so far is kept and used next time.");
             State = ScreenState.Failed;
             Status = "Stopped. What was downloaded so far is kept and used next time.";
             StepText = null;
@@ -693,6 +698,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception e)
         {
+            LastRun = new UpdateRun(0, 0, checkAll, Stopped: false, Problem: Message(e));
             Fail(e); // also what nobody expected (a parallel loop's AggregateException when a disk cannot be read)
         }
         finally
@@ -824,3 +830,6 @@ public sealed partial class MainViewModel : ObservableObject
         _ => e.Message,
     };
 }
+
+/// <summary>How an update went: what it downloaded and took from the player's own files, whether it checked every file, or why it did not finish.</summary>
+public sealed record UpdateRun(long Downloaded, long FromOwnFiles, bool CheckedAll, bool Stopped, string? Problem);

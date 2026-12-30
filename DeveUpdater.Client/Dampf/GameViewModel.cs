@@ -17,6 +17,9 @@ public enum GameMood
     News,
     Busy,
     Trouble,
+
+    /// <summary>Installed or updated while the player was not looking (until they look at it).</summary>
+    Fresh,
 }
 
 /// <summary>
@@ -83,7 +86,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             ScreenState.NotInstalled => Info is { TotalSize: > 0 } i ? $"Not installed, {Format.Bytes(i.TotalSize)}" : "Not installed",
             ScreenState.UpdateAvailable => "Update ready",
             ScreenState.NeedsRepair => "Needs a repair",
-            ScreenState.UpToDate => Main.Offline ? "Playable, server not reachable" : Main.Error != null ? "Does not start" : "Ready to play",
+            ScreenState.UpToDate => Main.Offline ? "Playable, server not reachable" : Main.Error != null ? "Does not start" : _owner.Unseen(this) && LastSuccess is { } last ? Did(last) : "Ready to play",
             ScreenState.Working => Working,
             ScreenState.NoBuild => "No build yet",
             ScreenState.WaitingForBuild => "New build coming",
@@ -97,7 +100,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     public GameMood Mood => IsWaiting ? GameMood.News
         : Main.State switch
         {
-            ScreenState.UpToDate => Main.Error != null && !Main.Offline ? GameMood.Trouble : GameMood.Ready,
+            ScreenState.UpToDate => Main.Error != null && !Main.Offline ? GameMood.Trouble : _owner.Unseen(this) ? GameMood.Fresh : GameMood.Ready,
             ScreenState.UpdateAvailable or ScreenState.NeedsRepair or ScreenState.WaitingForBuild => GameMood.News,
             ScreenState.Working or ScreenState.Checking => GameMood.Busy,
             ScreenState.Failed => GameMood.Trouble,
@@ -150,6 +153,34 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     /// <summary>Whether the signal is clear: the line is finished.</summary>
     public bool SignalClear => Trip.Clear;
+
+    /// <summary>When the update going on now (or the last one) started, and whether the game was installed then.</summary>
+    internal DateTimeOffset StartedAt { get; private set; }
+
+    internal bool WasInstalled { get; private set; }
+
+    /// <summary>The game's own sound, played after the toot when it is installed or updated (mono, 44.1 kHz); null without one.</summary>
+    public float[]? Sound { get; set; }
+
+    /// <summary>The last time it was installed, updated or repaired (Dampf's log).</summary>
+    public LogEntry? LastSuccess => _owner.LastSuccess(this);
+
+    /// <summary>"Updated today at 16:37, by itself", for the "On this PC" plate; null when the log does not know.</summary>
+    public string? LastUpdateText => LastSuccess is { } last ? Did(last) + (last.ByItself ? ", by itself" : string.Empty) : null;
+
+    /// <summary>"Updated today at 16:37" (or installed, repaired).</summary>
+    private static string Did(LogEntry entry)
+        => (entry.Kind switch { LogKind.Installed => "Installed ", LogKind.Repaired => "Repaired ", _ => "Updated " }) + When(entry.At.ToLocalTime());
+
+    /// <summary>Something about it was written in the log (or seen): what the list and the game's page say about it.</summary>
+    internal void Noted()
+    {
+        OnPropertyChanged(nameof(Status));
+        OnPropertyChanged(nameof(StripText));
+        OnPropertyChanged(nameof(Mood));
+        OnPropertyChanged(nameof(LastSuccess));
+        OnPropertyChanged(nameof(LastUpdateText));
+    }
 
     /// <summary>The step of the update going on now (null: not updating, or before its first report).</summary>
     private UpdateStage? _stage;
@@ -310,6 +341,12 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             case nameof(MainViewModel.State):
                 var before = _lastState;
                 _lastState = Main.State;
+                if (Main.State == ScreenState.Working && before != ScreenState.Working)
+                {
+                    StartedAt = DateTimeOffset.Now;
+                    WasInstalled = Main.Installed;
+                }
+
                 if ((Main.State == ScreenState.Working) != (before == ScreenState.Working))
                 {
                     _stage = null;

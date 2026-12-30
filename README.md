@@ -93,7 +93,14 @@ it only says there is a new version). Sound effects and the smoke are on; the so
 sound off, after one last sad toot.
 
 Dampf is quiet while it works: the only sound of an update is one toot when the game is installed or updated (by the
-player or by itself), besides a clack when a button is pressed. The steam is for the start: at the station, as the
+player or by itself), then the game's own sound if it has one (`--sound` when uploading), besides a clack when a button
+is pressed.
+
+A game installed or updated while the player was not looking stands out in the list ("Updated today at 16:37", in
+brass) until they look at it, and the status bar (and the tray icon's tip) says which game it was. The Log page lists
+every install and update, newest first: by whom (the player, or Dampf by itself), which build, how much was downloaded
+and how much came from the player's own files, how long it took, and updates that failed or were stopped, with why. It
+is kept in `.dampf/log.json`. The steam is for the start: at the station, as the
 train leaves and a few moments after; then the window stays clear, except for the little train in the status bar,
 which puffs (silently) while it works.
 
@@ -143,12 +150,13 @@ line it asks for it (or set `DEVEUPDATER_PASSWORD`).
 - **Stopped half-way?** Run it again: what already arrived is kept.
 - **The game's program, icon and name** come with the upload: `--launch "Binaries/Win64/MyGame.exe"` (the program
   that starts the game, as a path in the build; kept for that system's build), `--icon icon.png` (a square `.png`,
-  256×256, or an `.ico`) and `--name "My Game"` (the name players see). They are kept, so later uploads don't need
-  them. Without `--launch`, the one program at the top of the build is taken (crash handlers, installers of what the
+  256×256, or an `.ico`), `--name "My Game"` (the name players see) and `--sound jingle.wav` (the game's own sound,
+  which Dampf plays right after its toot when the game is installed or updated: a `.wav` of at most 15 seconds;
+  `--sound none` removes it). They are kept, so later uploads don't need them. Without `--launch`, the one program at the top of the build is taken (crash handlers, installers of what the
   game needs and Godot's `.console.exe` don't count; a build that is all in one folder is looked into). When it can't
   tell, the upload stops before sending anything and lists the programs it found. Without `--icon`, the icon of the
-  game's program. They are saved in the game's `settings.json` and `icon.ico` on the server (below), which can also be
-  edited there by hand.
+  game's program. They are saved in the game's `settings.json`, `icon.ico` and `sound.wav` on the server (below),
+  which can also be put there by hand.
 
 It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).

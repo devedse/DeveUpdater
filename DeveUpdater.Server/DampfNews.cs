@@ -6,7 +6,7 @@ namespace DeveUpdater.Server;
 
 /// <summary>
 /// Tells Dampf the moment something it shows changes: a new build, an upload starting or getting further (in steps of
-/// 5%), a new or removed game, a new name or icon. A number that goes up with every change, and a wait for the next
+/// 5%), a new or removed game, a new name, icon or sound. A number that goes up with every change, and a wait for the next
 /// one: Dampf keeps one request open (GET api/dampf/news?since=N), which is answered as soon as there is news, or after
 /// <see cref="MaxWait"/> without any (then Dampf asks again).
 /// </summary>
@@ -66,7 +66,7 @@ public sealed class DampfNews
         var text = new StringBuilder();
         foreach (var game in catalog.Games.OrderBy(g => g.Name, StringComparer.Ordinal))
         {
-            text.Append(game.Name).Append('|').Append(game.DisplayName).Append('|').Append(Icons.Stamp(game));
+            text.Append(game.Name).Append('|').Append(game.DisplayName).Append('|').Append(Icons.Stamp(game)).Append('|').Append(Icons.SoundStamp(game));
             foreach (var slot in game.Slots)
             {
                 bool coming = slot.Upload is { State: UploadState.Receiving or UploadState.Finishing };

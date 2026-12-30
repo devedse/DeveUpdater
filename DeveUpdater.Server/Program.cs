@@ -182,7 +182,7 @@ api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dam
         return Results.Text(dampf.Enabled ? "Sign in to Dampf first: the password has changed or was never given." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g) } : null).OfType<AppInfo>()
+    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g), Sound = Icons.SoundStamp(g) } : null).OfType<AppInfo>()
         .OrderBy(g => g.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
     return Results.Json(games, DeveUpdaterJson.Default.ListAppInfo);
 });
@@ -203,6 +203,10 @@ api.MapGet("/dampf/news", async (long? since, HttpContext context, DampfGate dam
 // x64 build. "empty" with the systems there are builds for when there is none for it.
 api.MapGet("/apps/{name}", (string name, string? platform)
     => Dashboard.InfoFor(catalog, name, platform) is { } info ? Results.Json(info, DeveUpdaterJson.Default.AppInfo) : Results.NotFound());
+
+// A game's own sound (for Dampf, signed in: like every route of a game).
+api.MapGet("/apps/{name}/sound", (string name)
+    => catalog.FindGame(name) is { } game && File.Exists(Icons.SoundPath(game)) ? Results.File(Icons.SoundPath(game), "audio/wav") : Results.NotFound());
 
 // A build's index, signature and files. The URL names the build; once another build is live it answers 410 Gone, so
 // a downloader that is half-way starts over (and keeps what it downloaded). Being immutable, they can be cached forever.
@@ -584,6 +588,47 @@ admin.MapPut("/apps/{name}/icon", async (string name, HttpContext context) =>
     await File.WriteAllBytesAsync(file + ".new", ico, context.RequestAborted);
     File.Move(file + ".new", file, overwrite: true);
     return Results.Text("Saved: players see the new icon.", "text/plain; charset=utf-8");
+});
+
+// A game's own sound, which Dampf plays after its toot when the game is installed or updated: a .wav file of at most 15
+// seconds (apps/{game}/sound.wav). PUT saves it, DELETE removes it.
+admin.MapPut("/apps/{name}/sound", async (string name, HttpContext context) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    if (await ReadSmallBodyAsync(context, WavFile.MaxBytes) is not { } body)
+    {
+        return Results.Text($"A sound is at most {WavFile.MaxBytes >> 20} MB.", statusCode: StatusCodes.Status413PayloadTooLarge);
+    }
+
+    if (WavFile.Decode(body, 8000, out var problem) == null)
+    {
+        return Results.BadRequest(problem);
+    }
+
+    string file = Path.Combine(options.DataDirectory, "apps", game, "sound.wav");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    await File.WriteAllBytesAsync(file + ".new", body, context.RequestAborted);
+    File.Move(file + ".new", file, overwrite: true);
+    return Results.Text("Saved: Dampf plays it after its toot when the game is installed or updated.", "text/plain; charset=utf-8");
+});
+admin.MapDelete("/apps/{name}/sound", (string name) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    string sound = Path.Combine(options.DataDirectory, "apps", game, "sound.wav");
+    if (File.Exists(sound))
+    {
+        File.Delete(sound);
+    }
+
+    return Results.Text("Removed: just the toot again.", "text/plain; charset=utf-8");
 });
 
 // The app's ignore list (the same for all its builds; {name} may be "{app}@{system}").

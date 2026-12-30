@@ -55,6 +55,12 @@ public sealed record AppInfo
     /// or a build whose program has another icon), so Dampf fetches the icon again then, and only then.
     /// </summary>
     public string? Icon { get; init; }
+
+    /// <summary>
+    /// In Dampf's list of games: a short fingerprint of the game's own sound (which Dampf plays after its toot when the
+    /// game is installed or updated), or null when it has none. Dampf fetches the sound when this changes.
+    /// </summary>
+    public string? Sound { get; init; }
 }
 
 /// <summary>

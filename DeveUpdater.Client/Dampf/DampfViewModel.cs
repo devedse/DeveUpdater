@@ -17,6 +17,9 @@ public enum DampfPage
 
     Library,
 
+    /// <summary>What Dampf did: every install and update.</summary>
+    Log,
+
     Settings,
 }
 
@@ -86,6 +89,7 @@ public sealed partial class DampfViewModel : ObservableObject
         }
 
         _handler = handler;
+        _log = new DampfLog(Path.Combine(_dataDirectory, "log.json"));
         _newMain = newMain ?? (c => new MainViewModel(c) { Handler = handler });
         _settings = Scrub(DampfSettings.TryLoad(_settingsPath, out var problem) ?? new DampfSettings());
         if (problem != null)
@@ -105,6 +109,7 @@ public sealed partial class DampfViewModel : ObservableObject
             OnPropertyChanged(nameof(NoGames));
             OnPropertyChanged(nameof(IdleText));
         };
+        RefreshLog();
     }
 
     public IDampfView? View { get; set; }
@@ -128,8 +133,18 @@ public sealed partial class DampfViewModel : ObservableObject
     public string VersionText => $"Dampf {ClientContext.Version}";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSignIn), nameof(IsLibrary), nameof(IsSettings), nameof(NoGames))]
+    [NotifyPropertyChangedFor(nameof(IsSignIn), nameof(IsLibrary), nameof(IsSettings), nameof(IsLog), nameof(NoGames))]
     private DampfPage _page;
+
+    public bool IsLog => Page == DampfPage.Log;
+
+    partial void OnPageChanged(DampfPage value)
+    {
+        if (value == DampfPage.Log)
+        {
+            RefreshLog(); // with the games' icons as they are now
+        }
+    }
 
     public bool IsSignIn => Page == DampfPage.SignIn;
 
@@ -162,11 +177,19 @@ public sealed partial class DampfViewModel : ObservableObject
         }
     }
 
-    /// <summary>A line on the status bar when nothing is updating.</summary>
+    /// <summary>A line on the status bar when nothing is updating: first which game was installed or updated while the player was not looking.</summary>
     public string IdleText
     {
         get
         {
+            var fresh = Games.Where(Unseen).Select(g => (Game: g, Entry: _log.LastSuccess(g.Name)!)).OrderByDescending(f => f.Entry.At).ToList();
+            if (fresh.Count > 0)
+            {
+                var (game, entry) = fresh[0];
+                string did = entry.Kind switch { LogKind.Installed => "installed", LogKind.Repaired => "repaired", _ => "updated" };
+                return $"{game.DisplayName} was {did} at {entry.At.ToLocalTime():HH:mm}" + (fresh.Count > 1 ? $" (and {fresh.Count - 1} more: see the Log)" : string.Empty);
+            }
+
             int updates = Games.Count(g => g.Main.State is ScreenState.UpdateAvailable or ScreenState.NeedsRepair);
             return Games.Count == 0 ? string.Empty
                 : updates > 0 ? (updates == 1 ? "1 game has an update waiting" : $"{updates} games have an update waiting")
@@ -486,14 +509,21 @@ public sealed partial class DampfViewModel : ObservableObject
                 game = new GameViewModel(this, GameContext(known[i]), info, _newMain);
                 Games.Insert(Math.Min(i, Games.Count), game);
                 _ = LoadArtAsync(game);
+                _ = LoadSoundAsync(game);
             }
             else if (info != null)
             {
                 bool newIcon = info.Icon != null && info.Icon != game.Info?.Icon;
+                bool newSound = info.Sound != game.Info?.Sound;
                 game.Info = info;
                 if (newIcon)
                 {
                     _ = LoadArtAsync(game); // a new icon on the server: fetched again (not every minute)
+                }
+
+                if (newSound)
+                {
+                    _ = LoadSoundAsync(game); // a new sound, or none any more
                 }
             }
         }
@@ -519,6 +549,24 @@ public sealed partial class DampfViewModel : ObservableObject
         Ticket = () => _settings.Ticket, // the server shows a game only to Dampf
     };
 
+    /// <summary>The game's own sound (from the server, or the copy from last time when it cannot be reached).</summary>
+    private async Task LoadSoundAsync(GameViewModel game)
+    {
+        if (game.Info is { Sound: null })
+        {
+            game.Sound = null;
+            string cached = Path.Combine(_dataDirectory, "sounds", game.Name + ".wav");
+            if (File.Exists(cached))
+            {
+                File.Delete(cached); // it has none any more
+            }
+
+            return;
+        }
+
+        game.Sound = await GameArt.LoadSoundAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "sounds"), _handler, _settings.Ticket, CancellationToken.None);
+    }
+
     private async Task LoadArtAsync(GameViewModel game)
     {
         var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, _settings.Ticket, CancellationToken.None);
@@ -535,6 +583,98 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             Change(s => s with { Selected = value.Name });
         }
+
+        if (value != null)
+        {
+            _ = SeeSoonAsync(value);
+        }
+    }
+
+    // ---- The log: what happened, and what the player has seen ----
+
+    private readonly DampfLog _log;
+
+    /// <summary>How long a game must be in view (the window in front) before what happened to it counts as seen.</summary>
+    public TimeSpan SeenAfter { get; init; } = TimeSpan.FromSeconds(4);
+
+    /// <summary>The log, newest first, a group per day (for the Log page).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NoLog))]
+    private IReadOnlyList<LogDay> _logDays = [];
+
+    public bool NoLog => LogDays.Count == 0;
+
+    internal bool Unseen(GameViewModel game) => _log.Unseen(game.Name);
+
+    internal LogEntry? LastSuccess(GameViewModel game) => _log.LastSuccess(game.Name);
+
+    /// <summary>The window came to the front: what happened to the game shown counts as seen (after a moment in view).</summary>
+    public void Looked()
+    {
+        if (Selected is { } game)
+        {
+            _ = SeeSoonAsync(game);
+        }
+    }
+
+    private async Task SeeSoonAsync(GameViewModel game)
+    {
+        if (!_log.Unseen(game.Name))
+        {
+            return;
+        }
+
+        await Task.Delay(SeenAfter);
+        if (Selected == game && View is not { InUse: false })
+        {
+            _log.MarkSeen(game.Name, DateTimeOffset.Now);
+            game.Noted();
+            OnPropertyChanged(nameof(IdleText));
+        }
+    }
+
+    /// <summary>Writes down how a game's update went (installed, updated, repaired, stopped or failed).</summary>
+    private void Note(GameViewModel game, ScreenState now)
+    {
+        var run = game.Main.LastRun;
+        var kind = now == ScreenState.UpToDate
+            ? run?.CheckedAll == true ? LogKind.Repaired : game.WasInstalled ? LogKind.Updated : LogKind.Installed
+            : run?.Stopped == true ? LogKind.Stopped : LogKind.Failed;
+        _log.Add(new LogEntry
+        {
+            At = DateTimeOffset.Now,
+            Game = game.Name,
+            DisplayName = game.DisplayName,
+            Kind = kind,
+            ByItself = game.Automatic,
+            Build = game.Info?.PublishedAt,
+            Downloaded = run?.Downloaded ?? 0,
+            FromOwnFiles = run?.FromOwnFiles ?? 0,
+            Seconds = Math.Max(0, (DateTimeOffset.Now - game.StartedAt).TotalSeconds),
+            Problem = kind is LogKind.Stopped or LogKind.Failed ? run?.Problem ?? game.Main.Error : null,
+        });
+        if (kind is not (LogKind.Stopped or LogKind.Failed) && !game.Automatic)
+        {
+            _log.MarkSeen(game.Name, DateTimeOffset.Now); // the player did it: nothing to point out
+        }
+
+        game.Noted();
+        RefreshLog();
+        OnPropertyChanged(nameof(IdleText));
+    }
+
+    private void RefreshLog()
+    {
+        var icons = Games.ToDictionary(g => g.Name, g => g.Icon);
+        LogDays = _log.Entries.GroupBy(e => e.At.ToLocalTime().Date)
+            .Select(day => new LogDay(DayTitle(day.Key), day.Select(e => LogLine.Of(e, icons.GetValueOrDefault(e.Game))).ToList()))
+            .ToList();
+    }
+
+    private static string DayTitle(DateTime day)
+    {
+        var today = DateTime.Now.Date;
+        return day == today ? "Today" : day == today.AddDays(-1) ? "Yesterday" : day.Year == today.Year ? $"{day:dddd d MMMM}" : $"{day:dddd d MMMM yyyy}";
     }
 
     // ---- The queue and what happens to games ----
@@ -548,13 +688,23 @@ public sealed partial class DampfViewModel : ObservableObject
 
     internal void StateChanged(GameViewModel game, ScreenState before, ScreenState now)
     {
+        if (before == ScreenState.Working && now != ScreenState.Working)
+        {
+            Note(game, now);
+        }
+
         if (before == ScreenState.Working && now != ScreenState.Working && Busy == game)
         {
             Busy = Games.FirstOrDefault(g => g.IsWorking);
             if (now == ScreenState.UpToDate)
             {
-                // Installed or updated (by the player or by itself): one toot, and that is all an update sounds like.
+                // Installed or updated (by the player or by itself): one toot, then the game's own sound if it has one.
                 SoundBoard.Play(Sfx.Toot, 0.8);
+                if (game.Sound is { } sound)
+                {
+                    _ = PlayAfterTootAsync(game.Name, game.Info?.Sound, sound);
+                }
+
                 Arrived?.Invoke(game);
             }
         }
@@ -565,6 +715,12 @@ public sealed partial class DampfViewModel : ObservableObject
 
         OnPropertyChanged(nameof(LineText));
         OnPropertyChanged(nameof(IdleText));
+    }
+
+    private static async Task PlayAfterTootAsync(string game, string? stamp, float[] sound)
+    {
+        await Task.Delay(SoundBoard.Length(Sfx.Toot) + TimeSpan.FromMilliseconds(150));
+        SoundBoard.PlayClip(sound, $"game-{game}-{stamp ?? "sound"}");
     }
 
     internal void GameStarted(GameViewModel game)
