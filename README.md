@@ -96,6 +96,10 @@ Dampf is quiet while it works: the only sound of an update is one toot when the 
 player or by itself), then the game's own sound if it has one (`--sound` when uploading), besides a clack when a button
 is pressed.
 
+A game that is running (any program from its folder, however it was started; on Linux also a Windows build through
+Proton or Wine) says "Running" and is not updated meanwhile, by the player or by itself: its files are in use. An update
+that waited for it starts as soon as the game is closed.
+
 A game installed or updated while the player was not looking stands out in the list ("Updated today at 16:37", in
 brass) until they look at it, and the status bar (and the tray icon's tip) says which game it was. The Log page lists
 every install and update, newest first: by whom (the player, or Dampf by itself), which build, how much was downloaded
@@ -187,7 +191,9 @@ Every build is the build of one system: Windows x64, Windows ARM64, Linux x64 or
 ## Ignoring files (.dupignore)
 
 Files the game writes when you run it from the package folder (logs, settings, crash reports in `Saved/`) don't
-belong in the build. List them per game with **Ignore list…** in the dashboard, or in `data/apps/<game>/.dupignore`:
+belong in the build. List them per game in a `.dupignore` at the top of the build folder (deveupdater sends it with the
+upload; it is not part of the build), with `--ignore-file`, with **Ignore list…** in the dashboard, or in
+`data/apps/<game>/.dupignore`:
 
 ```gitignore
 # Written by the game when it runs from the package folder:

@@ -24,6 +24,7 @@ public static class Program
         deveupdater play    --dir FOLDER
         deveupdater upload  --server URL --app NAME [--dir BUILD] [--platform SYSTEM [--force]] [--no-compression]
                             [--launch PATH] [--icon FILE] [--name "NAME PLAYERS SEE"] [--sound FILE.wav]
+                            [--ignore-file FILE]
         deveupdater verify  --dir FOLDER
 
         --dry-run (update, upload)   only say what would happen, per file; change nothing
@@ -47,6 +48,9 @@ public static class Program
         --name "NAME PLAYERS SEE"    upload: the game's name as players see it in Dampf; without it, NAME
         --sound FILE.wav             upload: the game's own sound, played in Dampf after its toot when the game is
                                      installed or updated (a .wav file of at most 15 seconds); --sound none removes it
+        --ignore-file FILE           upload: the game's ignore list: files the game writes while it runs (saves,
+                                     settings, logs), never part of the build nor touched on players' PCs. Without
+                                     it, a .dupignore at the top of BUILD is used (and is not part of the build)
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -72,7 +76,7 @@ public static class Program
         ["update"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], ["--check-all-files", "--dry-run", "--all"]),
         ["play"] = (["--dir"], []),
         ["verify"] = (["--dir"], []),
-        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name", "--sound"], ["--no-compression", "--dry-run", "--all", "--force"]),
+        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name", "--sound", "--ignore-file"], ["--no-compression", "--dry-run", "--all", "--force"]),
     };
 
     /// <summary>What goes after an option that takes a value, in messages.</summary>
@@ -87,6 +91,7 @@ public static class Program
         "--launch" => "PATH",
         "--icon" => "FILE",
         "--sound" => "FILE.wav",
+        "--ignore-file" => "FILE",
         "--name" => "\"NAME PLAYERS SEE\"",
         _ => "VALUE",
     };
@@ -262,7 +267,7 @@ public static class Program
 
         if (command == "upload")
         {
-            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name"), Arg("--sound")), token);
+            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name"), Arg("--sound"), Arg("--ignore-file")), token);
         }
 
         platform ??= Platforms.Current;
@@ -422,7 +427,7 @@ public static class Program
     }
 
     private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force,
-        (string? Launch, string? Icon, string? Name, string? Sound) game, CancellationToken token)
+        (string? Launch, string? Icon, string? Name, string? Sound, string? IgnoreFile) game, CancellationToken token)
     {
         if (!Directory.Exists(folder))
         {
@@ -469,6 +474,21 @@ public static class Program
             if (WavFile.Decode(sound, 8000, out var soundProblem) == null)
             {
                 Console.Error.WriteLine($"--sound {soundFile}: {soundProblem}");
+                return 2;
+            }
+        }
+
+        // The game's ignore list: --ignore-file, or the build's own .dupignore (the uploader picks that up itself).
+        string? ignoreText = null;
+        if (game.IgnoreFile is { } ignoreFile)
+        {
+            try
+            {
+                ignoreText = await File.ReadAllTextAsync(ignoreFile, token);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"--ignore-file {ignoreFile} cannot be read: {e.Message}");
                 return 2;
             }
         }
@@ -528,7 +548,13 @@ public static class Program
             DisplayName = game.Name?.Trim(),
             Sound = sound,
             RemoveSound = removeSound,
+            IgnoreText = ignoreText,
         });
+        if (uploader.IgnoreText is { } ignoring)
+        {
+            int rules = Core.Index.IgnoreList.Parse(ignoring).Count;
+            Console.WriteLine($"The game's ignore list: {rules} rule{(rules == 1 ? string.Empty : "s")} from {(game.IgnoreFile ?? ".dupignore in the build folder")}{(dryRun ? string.Empty : " (saved for the game)")}.");
+        }
         string what = $"the {Platforms.Label(platform)} build of {app}";
         Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");
         foreach (var path in uploader.LeftOut)

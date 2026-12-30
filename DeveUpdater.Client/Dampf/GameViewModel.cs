@@ -79,7 +79,16 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     public bool IsWorking => Main.State == ScreenState.Working;
 
     /// <summary>The line under the game's name in the list.</summary>
+    /// <summary>The game is running (a program from its folder): it is not updated meanwhile (its files are in use).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(ButtonTip), nameof(CanPress), nameof(CanCheckAll))]
+    private bool _isRunning;
+
+    /// <summary>Whether "Check all files" can be used: not while it updates or runs.</summary>
+    public bool CanCheckAll => Main.ShowCheckAll && !IsRunning;
+
     public string Status => IsWaiting ? "Waiting in line"
+        : IsRunning && Main.State != ScreenState.Working ? "Running"
         : Main.State switch
         {
             ScreenState.Checking => "Asking the server…",
@@ -109,6 +118,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     /// <summary>The big button: Install, Update, Repair, Play, Stop, Try again…</summary>
     public string ButtonText => IsWaiting ? "Leave the line"
+        : IsRunning && Main.State != ScreenState.Working ? "Running"
         : Main.State switch
         {
             ScreenState.Working => "Stop",
@@ -116,9 +126,11 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             _ => Main.ButtonText,
         };
 
-    public string ButtonTip => IsWaiting ? "Another game is updating first; this one starts right after it. Click to take it out of the line." : Main.ButtonTip;
+    public string ButtonTip => IsWaiting ? "Another game is updating first; this one starts right after it. Click to take it out of the line."
+        : IsRunning && Main.State != ScreenState.Working ? $"{DisplayName} is running. It is not updated while it runs (its files are in use): close it, and an update waiting for it starts (by itself, when Dampf updates games by itself)."
+        : Main.ButtonTip;
 
-    public bool CanPress => Main.State != ScreenState.Checking && !(Main.State == ScreenState.WaitingForBuild && !Main.Installed);
+    public bool CanPress => Main.State != ScreenState.Checking && !(Main.State == ScreenState.WaitingForBuild && !Main.Installed) && !(IsRunning && Main.State != ScreenState.Working);
 
     /// <summary>The system of the build ("Windows x64"), or the systems there are builds for when there is none for this PC ("Only for Windows x64").</summary>
     public string? SystemText => Info switch
@@ -324,9 +336,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     /// <param name="automatic">Dampf updates it by itself (the player's setting): quietly, with a single toot at the end.</param>
     public async Task UpdateAsync(bool checkAll, bool automatic = false)
     {
-        if (IsBusy)
+        if (IsBusy || IsRunning)
         {
-            return;
+            return; // a game that runs is not updated: its files are in use
         }
 
         Automatic = automatic;
@@ -338,6 +350,11 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             await _owner.Line.WaitAsync(waiting.Token);
             got = true;
             IsWaiting = false;
+            if (await _owner.IsRunningAsync(this))
+            {
+                return; // started meanwhile (from a shortcut): it waits until it is closed
+            }
+
             _owner.Started(this);
             await Main.UpdateAsync(checkAll);
         }
@@ -385,6 +402,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
                 OnPropertyChanged(nameof(IsBusy));
                 OnPropertyChanged(nameof(IsWorking));
                 OnPropertyChanged(nameof(ShowGauges));
+                OnPropertyChanged(nameof(CanCheckAll));
                 _owner.StateChanged(this, before, Main.State);
                 break;
             case nameof(MainViewModel.Progress):

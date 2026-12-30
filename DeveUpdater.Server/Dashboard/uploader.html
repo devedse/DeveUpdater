@@ -79,7 +79,44 @@ change them).</p>
 <div class="label">Only the sound (nothing else changes)</div>
 <div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --sound jingle.wav --password ******</code><button data-copy>Copy</button></div>
 
-<h2>4. A build for every system (strongly advised)</h2>
+<h2>4. Leave out what the game writes itself (.dupignore)</h2>
+<p>A build folder you have played from also holds files that are not part of the game: the game wrote them while it
+ran. They must not be in the build. If they are, every player gets your copies, and every update puts yours back over
+theirs: their save games and settings would be lost.</p>
+<p>Leave out:</p>
+<ul>
+  <li><b>Save games</b>, and anything else the player makes in the game.</li>
+  <li><b>The player's settings</b>: graphics, keys, sound (often <code class="i">.ini</code> or
+    <code class="i">.cfg</code> files the game writes).</li>
+  <li><b>Logs, crash reports and dumps</b>: <code class="i">*.log</code>, <code class="i">*.dmp</code>.</li>
+  <li><b>Caches</b> the game builds while it runs, such as shader caches.</li>
+</ul>
+<p>Do <b>not</b> leave out what the game needs to start, such as the default settings it ships with.</p>
+<ul>
+  <li><b>Unreal</b>: everything the game writes is in a <code class="i">Saved</code> folder (save games, settings,
+    logs, crash reports): leave out <code class="i">Saved/</code>.</li>
+  <li><b>Unity</b> and <b>Godot</b> write saves and settings outside the game's folder (in the player's own folders), so
+    usually only logs: <code class="i">*.log</code>.</li>
+</ul>
+<p>Put a file called <code class="i">.dupignore</code> at the top of the build folder, with one rule per line.
+deveupdater sends it with the upload (it is not part of the build itself), and from then on those files are left out of
+every build of the game and never deleted or overwritten on players' PCs.</p>
+<div class="label">.dupignore</div>
+<div class="cmd"><code># Written by the game while it runs: not part of the build, never touched on players' PCs.
+Saved/
+*.log
+*.dmp</code><button data-copy>Copy</button></div>
+<ul>
+  <li>The rules work like a <code class="i">.gitignore</code>: <code class="i">*</code> is any name,
+    <code class="i">**</code> any number of folders, a <code class="i">/</code> at the end means a folder (anywhere in
+    the build), a <code class="i">/</code> at the start counts from the top of the build, <code class="i">!</code> makes
+    an exception, and <code class="i">#</code> starts a comment. Upper and lower case don't matter.</li>
+  <li>Kept elsewhere (in the game's project, say): <code class="i">--ignore-file path\to\.dupignore</code>.</li>
+  <li>The list replaces the game's list on the server; the dashboard shows it under <b>Ignore list…</b>. Add
+    <code class="i">--dry-run</code> to see what would be left out, before uploading.</li>
+</ul>
+
+<h2>5. A build for every system (strongly advised)</h2>
 <p>Upload the game for Windows and Linux, both x64 and ARM: <code class="i">win-x64</code>,
 <code class="i">win-arm64</code>, <code class="i">linux-x64</code> and <code class="i">linux-arm64</code>. Every player then
 gets a build made for their PC. Without one for their system, Dampf offers one that only runs with help (on Linux the

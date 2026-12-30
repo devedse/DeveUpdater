@@ -328,6 +328,7 @@ public sealed class ServerTests
         Assert.DoesNotContain("--app NAME --platform", html, "deveupdater works the system out itself");
         StringAssert.Contains(html, "--launch \"MyGame.exe\" --icon icon.png --name \"My Game\"", "how to give the game's program, icon and name");
         StringAssert.Contains(html, "A build for every system (strongly advised)");
+        StringAssert.Contains(html, "Leave out what the game writes itself (.dupignore)", "what to leave out of a build, and how");
         StringAssert.Contains(html, "--dir Build\\Linux-ARM64");
         Assert.DoesNotContain("lowbeam", html, "which games there are is only for Dampf");
         Assert.DoesNotContain("s3cret", html);

@@ -475,9 +475,10 @@ public sealed partial class DampfViewModel : ObservableObject
             }));
 
             OnPropertyChanged(nameof(IdleText));
+            await LookForRunningAsync();
             if (_settings.UpdateGames)
             {
-                foreach (var game in Games.Where(g => g.Main.State == ScreenState.UpdateAvailable && g.Main.Installed && !g.IsBusy).ToList())
+                foreach (var game in Games.Where(g => g.Main.State == ScreenState.UpdateAvailable && g.Main.Installed && !g.IsBusy && !g.IsRunning).ToList())
                 {
                     _ = game.UpdateAsync(checkAll: false, automatic: true);
                 }
@@ -591,6 +592,86 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             _ = SeeSoonAsync(value);
         }
+    }
+
+    // ---- Games that are running (not updated meanwhile) ----
+
+    /// <summary>Of the given games' folders, the ones a running program comes from (tests replace it).</summary>
+    public Func<IReadOnlyCollection<string>, ISet<string>> FindRunning { get; init; } = RunningGames.Among;
+
+    /// <summary>How often to look whether running games were closed.</summary>
+    public TimeSpan RunningCheck { get; init; } = TimeSpan.FromSeconds(4);
+
+    private bool _watchingRunning;
+
+    /// <summary>Whether <paramref name="game"/> is running right now (asked just before it is updated).</summary>
+    internal async Task<bool> IsRunningAsync(GameViewModel game)
+    {
+        if (!game.Main.Installed)
+        {
+            return false;
+        }
+
+        string folder = game.Main.InstallDirectory;
+        game.IsRunning = (await Task.Run(() => FindRunning([folder]))).Contains(folder);
+        return game.IsRunning;
+    }
+
+    /// <summary>
+    /// Looks which installed games are running. While any is, it looks again every few seconds; a game that was closed
+    /// and has an update waiting is updated then (when Dampf updates games by itself).
+    /// </summary>
+    internal async Task LookForRunningAsync()
+    {
+        var installed = Games.Where(g => g.Main.Installed).ToList();
+        var running = await Task.Run(() => FindRunning(installed.Select(g => g.Main.InstallDirectory).ToList()));
+        var closed = new List<GameViewModel>();
+        foreach (var game in Games)
+        {
+            bool now = game.Main.Installed && running.Contains(game.Main.InstallDirectory);
+            if (game.IsRunning && !now)
+            {
+                closed.Add(game);
+            }
+
+            game.IsRunning = now;
+        }
+
+        if (_settings.UpdateGames)
+        {
+            foreach (var game in closed.Where(g => g.Main.State == ScreenState.UpdateAvailable && !g.IsBusy))
+            {
+                _ = game.UpdateAsync(checkAll: false, automatic: true); // it waited for the game to be closed
+            }
+        }
+
+        if (Games.Any(g => g.IsRunning) && !_watchingRunning)
+        {
+            _ = WatchRunningAsync();
+        }
+    }
+
+    private async Task WatchRunningAsync()
+    {
+        _watchingRunning = true;
+        try
+        {
+            while (Games.Any(g => g.IsRunning) && _listening is not { IsCancellationRequested: true })
+            {
+                await Task.Delay(RunningCheck);
+                await LookForRunningAsync();
+            }
+        }
+        finally
+        {
+            _watchingRunning = false;
+        }
+    }
+
+    private async Task LookAgainSoonAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(2)); // the game's program has started by then
+        await LookForRunningAsync();
     }
 
     // ---- The log: what happened, and what the player has seen ----
@@ -764,6 +845,8 @@ public sealed partial class DampfViewModel : ObservableObject
     {
         SoundBoard.Play(Sfx.Toot);
         Launched?.Invoke(game);
+        game.IsRunning = true; // (and looked at again in a moment: from now on until it is closed)
+        _ = LookAgainSoonAsync();
 
         // A moment for the toot and the steam, then out of the way.
         _ = StepAsideSoonAsync();

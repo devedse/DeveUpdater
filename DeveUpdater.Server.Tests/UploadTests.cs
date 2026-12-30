@@ -75,6 +75,59 @@ public sealed class UploadTests
     }
 
     [TestMethod]
+    public async Task TheBuildsOwnDupignore_IsTheGamesIgnoreList_AndLeavesSavesSettingsAndLogsOut()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("Game.exe", [1, 2, 3]);
+        build.Write("Game/Content/data.pak", TestFolder.Random(20_000, 8));
+        build.Write("Game/Saved/SaveGames/slot1.sav", [9, 9]);
+        build.Write("Game/Saved/Config/Windows/GameUserSettings.ini", Encoding.UTF8.GetBytes("[x]"));
+        build.Write("crash.log", Encoding.UTF8.GetBytes("oops"));
+        build.Write(".dupignore", Encoding.UTF8.GetBytes("# Written by the game while it runs\nSaved/\n*.log\n"));
+        BuildUploader Upload(string? ignore = null) => new(new UploadOptions
+        {
+            Server = host.Factory.Server.BaseAddress,
+            App = "saver",
+            Platform = "win-x64",
+            Password = Password,
+            Folder = build.Path,
+            Handler = host.Factory.Server.CreateHandler(),
+            Program = null,
+            IgnoreText = ignore,
+        })
+        { PollInterval = TimeSpan.FromMilliseconds(20) };
+
+        using (var dry = Upload())
+        {
+            var preview = await dry.PreviewAsync();
+            CollectionAssert.AreEquivalent(new[] { "Game/Saved/SaveGames/slot1.sav", "Game/Saved/Config/Windows/GameUserSettings.ini", "crash.log" },
+                preview.Files.Where(f => f.Change == FileChange.Ignored).Select(f => f.Path).ToArray(), "a dry run shows what is left out");
+            Assert.IsFalse(preview.Files.Any(f => f.Path == ".dupignore"), "the list itself is not part of the build");
+        }
+
+        using (var uploader = Upload())
+        {
+            await uploader.UploadAsync();
+        }
+
+        CollectionAssert.AreEquivalent(new[] { "Game.exe", "Game/Content/data.pak" }, host.Catalog.Find("saver@win-x64")!.Store.Current!.Index.Files.Select(f => f.Path).ToArray(),
+            "the saves, the player's settings and the log are not in the build");
+        using var admin = host.Anonymous;
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + Password)));
+        StringAssert.Contains(await admin.GetStringAsync("api/admin/apps/saver/ignore"), "Saved/", "it is the game's list now");
+
+        // --ignore-file: another list replaces it (here only the logs: the Saved folder is in the build again).
+        using (var other = Upload("*.log\n"))
+        {
+            await other.UploadAsync();
+        }
+
+        Assert.AreEqual("*.log\n", await admin.GetStringAsync("api/admin/apps/saver/ignore"));
+        Assert.IsTrue(host.Catalog.Find("saver@win-x64")!.Store.Current!.Index.Files.Any(f => f.Path == "Game/Saved/SaveGames/slot1.sav"));
+    }
+
+    [TestMethod]
     public async Task TheProgramNameAndIcon_AreSetWhenUploading_AndAGameNobodyCanStartIsNotUploaded()
     {
         using var host = new TestServerHost(password: Password);

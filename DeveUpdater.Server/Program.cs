@@ -631,6 +631,43 @@ admin.MapDelete("/apps/{name}/sound", (string name) =>
     return Results.Text("Removed: just the toot again.", "text/plain; charset=utf-8");
 });
 
+// The game's ignore list from whoever uploads it (its .dupignore, or --ignore-file): saved like the dashboard saves it,
+// and applied to the current builds right away. Also for a game that has no build yet (its first upload).
+admin.MapPut("/apps/{name}/ignore", async (string name, HttpContext context) =>
+{
+    if (GameNameOf(name) is not { } game)
+    {
+        return Results.BadRequest(AppCatalog.InvalidSlotKeyMessage(name));
+    }
+
+    using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
+    string text = await reader.ReadToEndAsync(context.RequestAborted);
+    if (text.Length > 64 * 1024)
+    {
+        return Results.BadRequest("The ignore list is longer than 64 KB.");
+    }
+
+    if (catalog.FindGame(game) is { } known)
+    {
+        known.Main.Store.SaveIgnore(text);
+        int leftOut = await Task.Run(() => known.Slots.Sum(slot => Math.Max(0, catalog.ApplySettingsNow(slot))));
+        return Results.Text(leftOut > 0 ? $"Saved. {leftOut:N0} files of the current build are ignored now and left out of it." : "Saved.", "text/plain; charset=utf-8");
+    }
+
+    string file = Path.Combine(options.DataDirectory, "apps", game, ".dupignore");
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    if (string.IsNullOrWhiteSpace(text))
+    {
+        File.Delete(file);
+    }
+    else
+    {
+        await File.WriteAllTextAsync(file, text.ReplaceLineEndings("\n"), context.RequestAborted);
+    }
+
+    return Results.Text("Saved.", "text/plain; charset=utf-8");
+});
+
 // The app's ignore list (the same for all its builds; {name} may be "{app}@{system}").
 admin.MapGet("/apps/{name}/ignore", (string name)
     => Results.Text(catalog.FindGame(Platforms.SplitSlotKey(name).Game)?.Main.Store.Ignore.Text ?? string.Empty, "text/plain; charset=utf-8"));

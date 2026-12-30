@@ -76,6 +76,13 @@ public sealed record UploadOptions
     /// <summary>Remove the game's own sound (just the toot again).</summary>
     public bool RemoveSound { get; init; }
 
+    /// <summary>
+    /// The game's ignore list (.dupignore rules: what the game writes while it runs, such as saves, settings and logs),
+    /// saved with the upload. Null: the .dupignore at the top of the build folder, if there is one; else the list on the
+    /// server stays as it is.
+    /// </summary>
+    public string? IgnoreText { get; init; }
+
     /// <summary>Stop before uploading when it is not clear which program starts the game (tests of other things turn it off).</summary>
     public bool CheckLaunch { get; init; } = true;
 }
@@ -134,7 +141,25 @@ public sealed class BuildUploader : IDisposable
             string root = Path.GetFullPath(_options.Folder);
             var all = new DirectoryInfo(root).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
                 .Select(f => BuildPaths.Relative(root, f.FullName));
-            return all.Where(p => BuildPaths.IsStateFolder(p) || IsSelf(p)).OrderBy(p => p, BuildPaths.Comparer).ToList();
+            return all.Where(p => BuildPaths.IsStateFolder(p) || IsSelf(p) || IsIgnoreFile(p)).OrderBy(p => p, BuildPaths.Comparer).ToList();
+        }
+    }
+
+    /// <summary>The .dupignore at the top of the build folder: the game's ignore list, not part of the build.</summary>
+    private static bool IsIgnoreFile(string path) => path.Equals(".dupignore", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The ignore list this upload brings (see <see cref="UploadOptions.IgnoreText"/>), or null.</summary>
+    public string? IgnoreText
+    {
+        get
+        {
+            if (_options.IgnoreText != null)
+            {
+                return _options.IgnoreText;
+            }
+
+            string file = Path.Combine(_options.Folder, ".dupignore");
+            return File.Exists(file) ? File.ReadAllText(file) : null;
         }
     }
 
@@ -174,7 +199,7 @@ public sealed class BuildUploader : IDisposable
             }
         }
 
-        var files = BuildIndexer.ListFiles(_options.Folder, p => IsSelf(p) || BuildPaths.IsStateFolder(p))
+        var files = BuildIndexer.ListFiles(_options.Folder, p => IsSelf(p) || BuildPaths.IsStateFolder(p) || IsIgnoreFile(p))
             .Select(f => (f.Path, Executable: f.Path.Count(c => c == '/') <= 1 && StartsLikeAProgram(f.FullPath)))
             .ToList();
         string? launch = LaunchDetector.Choose(files, configured, out string? problem);
@@ -211,6 +236,13 @@ public sealed class BuildUploader : IDisposable
             var change = new AppSettingsChange { DisplayName = _options.DisplayName, Platform = _options.Launch == null ? null : _options.Platform, Launch = _options.Launch };
             using var content = JsonContent.Create(change, DeveUpdaterJson.Default.AppSettingsChange);
             using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/settings") { Content = content }, token).ConfigureAwait(false);
+            await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
+        }
+
+        if (IgnoreText is { } ignore)
+        {
+            using var content = new StringContent(ignore, Encoding.UTF8, "text/plain");
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/ignore") { Content = content }, token).ConfigureAwait(false);
             await EnsureSettingsSavedAsync(response).ConfigureAwait(false);
         }
 
@@ -337,15 +369,20 @@ public sealed class BuildUploader : IDisposable
     {
         var info = await GetJsonAsync("api/admin/info", DeveUpdaterJson.Default.ServerInfo, token).ConfigureAwait(false);
         var ignore = IgnoreList.Empty;
-        using (var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/ignore"), token).ConfigureAwait(false))
+        if (IgnoreText is { } text)
         {
+            ignore = IgnoreList.Parse(text); // the one this upload brings (saved before, or only looked at in a dry run)
+        }
+        else
+        {
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"api/admin/apps/{Uri.EscapeDataString(_options.App)}/ignore"), token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode)
             {
                 ignore = IgnoreList.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false)); // older servers have none
             }
         }
 
-        bool LeaveOut(string path) => IsSelf(path) || ignore.IsIgnored(path);
+        bool LeaveOut(string path) => IsSelf(path) || IsIgnoreFile(path) || ignore.IsIgnored(path);
         Ignored = BuildIndexer.ListFiles(_options.Folder, IsSelf).Where(f => ignore.IsIgnored(f.Path)).Select(f => (f.Path, f.Size)).ToList();
         long total = BuildIndexer.ListFiles(_options.Folder, LeaveOut).Sum(f => f.Size), hashed = 0;
         progress?.Report(new UploadProgress(UploadStage.Hashing, 0, total, "Reading the build"));

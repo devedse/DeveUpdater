@@ -156,8 +156,11 @@ internal static class DampfChecks
         string settings = Path.Combine(home.Path, "dampf", "settings.json");
         var context = new ClientContext { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, Server = FakeServer.Address, PublicKey = signer.PublicKey, ProgramDirectory = null };
         string library = Path.Combine(home.Path, "Games"); // not the real one
+        var playing = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(); // the games' folders that "run" (see FindRunning)
         DampfViewModel NewModel(string? games = null) => new(context, settings, fake, c => new MainViewModel(c) { Handler = fake, ThisPc = "win-x64", WaitInterval = TimeSpan.FromMilliseconds(100) })
         {
+            FindRunning = folders => folders.Where(playing.ContainsKey).ToHashSet(),
+            RunningCheck = TimeSpan.FromMilliseconds(100),
             ThisPc = "win-x64",
             Library = games ?? library,
             SeenAfter = TimeSpan.FromMilliseconds(50),
@@ -171,6 +174,12 @@ internal static class DampfChecks
         SettingsFileChecks(home.Path);
         OneDampfChecks();
         TrailerChecks(home.Path);
+
+        // The real look at running programs: this checker itself runs from its program's folder; nothing from an empty one.
+        string mine = Path.GetDirectoryName(Environment.ProcessPath)!, empty = Path.Combine(home.Path, "nothing-runs-here");
+        Directory.CreateDirectory(empty);
+        var runningNow = RunningGames.Among([mine, empty]);
+        Check(runningNow.Contains(mine) && !runningNow.Contains(empty), $"a program running from a game's folder is found ({Path.GetFileName(Environment.ProcessPath)} in {mine}); none in an empty one");
         // Started with the system into the tray, then opened from the tray: it stays open (it hid itself again at once).
         {
             var tray = new DampfViewModel(context, Path.Combine(home.Path, "tray", "dampf-settings.json"), fake) { Library = library };
@@ -390,9 +399,23 @@ internal static class DampfChecks
         Publish("lowbeam");
         Await(model.RefreshAsync());
         Check(lowbeam.Main.State == ScreenState.UpdateAvailable, "off (the default): a new build only says Update");
+        // While Lowbeam runs it is not updated (its files are in use), also not by itself: it says "Running", and is
+        // updated as soon as it is closed.
+        playing[lowbeam.Main.InstallDirectory] = true;
+        Await(model.RefreshAsync());
+        Check(lowbeam is { IsRunning: true, Status: "Running", ButtonText: "Running", CanPress: false, CanCheckAll: false }, "a game that runs says so, and cannot be updated meanwhile");
         heard.Clear();
         model.UpdateGames = true;
+        var meanwhile = DateTime.UtcNow.AddSeconds(1.5);
+        while (DateTime.UtcNow < meanwhile)
+        {
+            Pump();
+        }
+
+        Check(lowbeam.Main.State == ScreenState.UpdateAvailable && heard.Count == 0, "updating by itself: not while the game runs");
+        playing.Clear();
         Settle(_ => lowbeam.Main.State == ScreenState.UpToDate, model);
+        Check(!lowbeam.IsRunning && lowbeam.Automatic, "the game is closed: updated by itself right away");
         Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot]), "updated by itself: one toot: " + string.Join(", ", heard));
         Check(lowbeam.Main.State == ScreenState.UpToDate && lowbeam.Automatic, "on: a new build is installed by itself (quietly, with a single toot)");
 

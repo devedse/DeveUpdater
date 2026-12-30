@@ -48,7 +48,7 @@
                   ToolTip.Tip="More: check every file, open the folder.">
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
-                <MenuItem Header="Check all files" Command="{Binding CheckAllFilesCommand}" IsEnabled="{Binding Main.ShowCheckAll}"
+                <MenuItem Header="Check all files" Command="{Binding CheckAllFilesCommand}" IsEnabled="{Binding CanCheckAll}"
                           ToolTip.Tip="Reads every file of the game and repairs what is damaged, downloading only what is needed." />
                 <MenuItem Header="Open the folder" Command="{Binding OpenFolderCommand}"
                           ToolTip.Tip="Opens the game's folder." />
