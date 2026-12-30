@@ -116,6 +116,7 @@ internal static class DampfChecks
         Check(System.Text.Json.JsonSerializer.Deserialize("""{ "updateDampf": false }""", DampfJson.Default.DampfSettings)!.UpdateDampf,
             "the \"off\" that Dampf 1.0.22 saved does not turn updating Dampf itself off");
         SettingsFileChecks(home.Path);
+        OneDampfChecks();
         var model = NewModel();
         Check(model.IsSignIn, "a first start shows the station (the password, once)");
         var window = new DampfWindow(model, minimized: false);
@@ -250,6 +251,7 @@ internal static class DampfChecks
         bool left = false;
         again.TrainLeaves += () => left = true;
         Check(again.IsSignIn && !again.NeedsPassword, "started again: the station, without the ticket booth");
+        Check(again.RefreshInterval == TimeSpan.FromMinutes(1), "while Dampf runs it looks for new builds (of the games and itself) every minute");
         Await(again.StartAsync());
         var leaving = DateTime.UtcNow.AddSeconds(5);
         while (!left && DateTime.UtcNow < leaving)
@@ -421,6 +423,29 @@ internal static class DampfChecks
         Save(linuxWindow, output, "dampf-linux");
         linuxWindow.Close();
         Console.WriteLine("All Dampf checks passed.");
+    }
+
+    /// <summary>Only one Dampf: a second start asks the first to show itself, and ends.</summary>
+    private static void OneDampfChecks()
+    {
+        string name = OneDampf.NameFor(Path.Combine(Path.GetTempPath(), "dampf-" + Guid.NewGuid().ToString("N")));
+        Check(OneDampf.Claim(name, show: false), "the first Dampf runs");
+        int knocks = 0;
+        OneDampf.Listen(name, () => Interlocked.Increment(ref knocks));
+        Thread.Sleep(300);
+        Check(!OneDampf.Claim(name, show: true), "a second start does not run");
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref knocks) == 0 && DateTime.UtcNow < until)
+        {
+            Thread.Sleep(20);
+        }
+
+        Check(knocks == 1, "and asks the first to show itself (out of the tray)");
+        Check(!OneDampf.Claim(name, show: false) && knocks == 1, "started by the system at login, it just ends (no window pops up)");
+        OneDampf.Release();
+        Check(OneDampf.Claim(name, show: false), "once the first has ended, Dampf can start again");
+        OneDampf.Release();
+        Check(OneDampf.NameFor("/games/Dampf") != OneDampf.NameFor("/other/Dampf"), "a Dampf in another folder is another Dampf");
     }
 
     /// <summary>dampf-settings.json: where it is, what it says, and that Dampf leaves what someone changed in it alone.</summary>

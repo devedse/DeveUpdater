@@ -63,7 +63,8 @@ public sealed class Locomotive : Control
     private double _angle, _sinceChuff, _sinceIdle, _sinceDrain;
     private int _quarter;
     private bool _frameRequested;
-    private TimeSpan? _last;
+    private readonly FrameClock _clock = new();
+    private Avalonia.Threading.DispatcherTimer? _idle;
 
     public Locomotive()
     {
@@ -160,7 +161,19 @@ public sealed class Locomotive : Control
             SmokeLayer.Emit(this, ToLocal(new Point(396, 198)), PuffKind.Steam, 0.6, new Vector(-120 * s, 40 * s));
         }
 
-        InvalidateVisual();
+        if (Math.Abs(speed) > 0.01)
+        {
+            InvalidateVisual(); // only the wheels and rods move; standing still, nothing needs drawing again
+        }
+    }
+
+    /// <summary>While it stands: a little smoke now and then, by a timer (no frames needed for that).</summary>
+    private void IdleSmoke()
+    {
+        if (Animate && Smokes && Math.Abs(Speed) <= 0.01 && IsEffectivelyVisible && TopLevel.GetTopLevel(this) is not Window { WindowState: WindowState.Minimized })
+        {
+            SmokeLayer.Emit(this, ChimneyTop, PuffKind.Smoke, 0.5 * PuffSize, new Vector(4, -40 * Scale));
+        }
     }
 
     private void Chuffed(double speed)
@@ -300,12 +313,20 @@ public sealed class Locomotive : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _idle ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromSeconds(1.1), Avalonia.Threading.DispatcherPriority.Background, (_, _) => IdleSmoke());
+        _idle.Start();
         RequestFrame();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _idle?.Stop();
     }
 
     private void RequestFrame()
     {
-        if (_frameRequested || !Animate || TopLevel.GetTopLevel(this) is not { } top)
+        if (_frameRequested || !Animate || !Moving || TopLevel.GetTopLevel(this) is not { } top)
         {
             return;
         }
@@ -319,29 +340,30 @@ public sealed class Locomotive : Control
         _frameRequested = false;
         if (!Animate || TopLevel.GetTopLevel(this) is not { } top || !IsEffectivelyVisible)
         {
-            _last = null;
+            _clock.Reset();
             return;
         }
 
-        double seconds = _last is { } last ? (time - last).TotalSeconds : 1 / 60.0;
-        _last = time;
         if (top is Window { WindowState: WindowState.Minimized })
         {
-            _last = null;
+            _clock.Reset();
             Avalonia.Threading.DispatcherTimer.RunOnce(RequestFrame, TimeSpan.FromSeconds(1));
             return;
         }
 
-        Step(seconds);
-        if (Math.Abs(Speed) > 0.01 || Smokes || DrainCocksOpen)
+        Step(_clock.Tick(time));
+        if (Moving)
         {
             RequestFrame();
         }
         else
         {
-            _last = null;
+            _clock.Reset();
         }
     }
+
+    /// <summary>Whether something moves (and so needs a frame every screen refresh).</summary>
+    private bool Moving => Math.Abs(Speed) > 0.01 || DrainCocksOpen;
 
     private static IBrush Vertical(params (string Color, double Offset)[] stops)
     {

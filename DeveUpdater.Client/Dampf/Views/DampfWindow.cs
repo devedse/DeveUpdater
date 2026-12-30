@@ -89,6 +89,8 @@ public sealed class DampfWindow : Window, IDampfView
         return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
     }
 
+    public bool InUse => IsVisible && WindowState != WindowState.Minimized;
+
     public void StepAside()
     {
         if (_model.Tray && _tray != null)
@@ -160,7 +162,8 @@ public sealed class DampfWindow : Window, IDampfView
         }
     }
 
-    private void ShowAgain()
+    /// <summary>Shows the window again: out of the tray, back from minimised, to the front (also when Dampf is started a second time).</summary>
+    public void ShowAgain()
     {
         Show();
         if (WindowState == WindowState.Minimized)

@@ -25,7 +25,12 @@ public sealed class PipeBar : Control
 
     private double _glint, _shown, _sinceSpark;
     private bool _frameRequested;
-    private TimeSpan? _last;
+    private readonly FrameClock _clock = new();
+    private (Color Color, IBrush Brush)? _fill;
+
+    private static readonly IBrush Glint = new ImmutableLinearGradientBrush(
+        [new ImmutableGradientStop(0, Color.FromArgb(0, 255, 255, 255)), new ImmutableGradientStop(0.5, Color.FromArgb(120, 255, 255, 255)), new ImmutableGradientStop(1, Color.FromArgb(0, 255, 255, 255))],
+        startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(1, 0, RelativeUnit.Relative));
 
     public PipeBar()
     {
@@ -66,10 +71,15 @@ public sealed class PipeBar : Control
         if (fraction > 0)
         {
             var c = Fill;
-            Color Shade(double f) => Color.FromRgb((byte)Math.Clamp(c.R * f, 0, 255), (byte)Math.Clamp(c.G * f, 0, 255), (byte)Math.Clamp(c.B * f, 0, 255));
-            var brush = new ImmutableLinearGradientBrush(
-                [new ImmutableGradientStop(0, Shade(1.25)), new ImmutableGradientStop(0.45, c), new ImmutableGradientStop(1, Shade(0.6))],
-                startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
+            if (_fill is not { } fill || fill.Color != c)
+            {
+                Color Shade(double f) => Color.FromRgb((byte)Math.Clamp(c.R * f, 0, 255), (byte)Math.Clamp(c.G * f, 0, 255), (byte)Math.Clamp(c.B * f, 0, 255));
+                _fill = (c, new ImmutableLinearGradientBrush(
+                    [new ImmutableGradientStop(0, Shade(1.25)), new ImmutableGradientStop(0.45, c), new ImmutableGradientStop(1, Shade(0.6))],
+                    startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative)));
+            }
+
+            var brush = _fill.Value.Brush;
             var filled = inner.WithWidth(Math.Max(inner.Height, inner.Width * fraction));
             using (context.PushOpacity(IsIndeterminate ? 0.35 : 1))
             {
@@ -80,10 +90,7 @@ public sealed class PipeBar : Control
             double x = filled.X + ((filled.Width + 60) * _glint) - 30;
             using (context.PushClip(new RoundedRect(filled, inner.Height / 2)))
             {
-                var glint = new ImmutableLinearGradientBrush(
-                    [new ImmutableGradientStop(0, Color.FromArgb(0, 255, 255, 255)), new ImmutableGradientStop(0.5, Color.FromArgb(120, 255, 255, 255)), new ImmutableGradientStop(1, Color.FromArgb(0, 255, 255, 255))],
-                    startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(1, 0, RelativeUnit.Relative));
-                context.DrawRectangle(glint, null, new Rect(x - 30, filled.Y, 60, filled.Height));
+                context.DrawRectangle(Glint, null, new Rect(x - 30, filled.Y, 60, filled.Height));
             }
         }
 
@@ -155,16 +162,14 @@ public sealed class PipeBar : Control
         top.RequestAnimationFrame(time =>
         {
             _frameRequested = false;
-            double seconds = _last is { } last ? Math.Clamp((time - last).TotalSeconds, 0, 0.1) : 0;
-            _last = time;
-            Step(seconds);
+            Step(_clock.Tick(time));
             if (Busy)
             {
                 RequestFrame();
             }
             else
             {
-                _last = null;
+                _clock.Reset();
             }
         });
     }

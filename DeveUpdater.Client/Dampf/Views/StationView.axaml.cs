@@ -19,7 +19,7 @@ public sealed partial class StationView : UserControl
     private DampfViewModel? _model;
     private double? _leaving;
     private double _x, _speed;
-    private TimeSpan? _last;
+    private readonly FrameClock _clock = new();
     private bool _frameRequested;
 
     public StationView()
@@ -210,16 +210,14 @@ public sealed partial class StationView : UserControl
         top.RequestAnimationFrame(time =>
         {
             _frameRequested = false;
-            double seconds = _last is { } last ? Math.Clamp((time - last).TotalSeconds, 0, 0.05) : 1 / 60.0;
-            _last = time;
-            Step(seconds);
+            Step(_clock.Tick(time));
             if (_leaving != null)
             {
                 RequestFrame();
             }
             else
             {
-                _last = null;
+                _clock.Reset();
             }
         });
     }

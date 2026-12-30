@@ -36,7 +36,7 @@ public sealed class ProgressTrain : Control
     private double _x, _speed;
     private Phase _phase;
     private bool _frameRequested;
-    private TimeSpan? _last;
+    private readonly FrameClock _clock = new();
 
     public ProgressTrain()
     {
@@ -189,16 +189,14 @@ public sealed class ProgressTrain : Control
         top.RequestAnimationFrame(time =>
         {
             _frameRequested = false;
-            double seconds = _last is { } last ? Math.Clamp((time - last).TotalSeconds, 0, 0.1) : 1 / 60.0;
-            _last = time;
-            Step(seconds);
+            Step(_clock.Tick(time));
             if (Running || Shunting || Math.Abs(Target - _x) > 0.05)
             {
                 RequestFrame();
             }
             else
             {
-                _last = null;
+                _clock.Reset();
                 _train.Speed = 0;
                 _train.Smokes = false;
             }

@@ -85,6 +85,10 @@ updating games by themselves (quietly, with a single toot) are off until the pla
 itself when it starts is on (off: it only says there is a new version). Sound effects and the smoke are on; the
 sound button in the header turns the sound off, after one last sad toot.
 
+Only one Dampf runs at a time: starting it again brings the running one up (out of the tray). While it runs, it looks
+for new builds of the games and of itself every minute; it updates itself right away while minimised or in the tray,
+and otherwise offers the update with a button (never while a game downloads).
+
 ## Upload a build (instead of copying)
 
 From your build machine, with `deveupdater`: one program, for Windows and Linux (x64 and ARM). The page

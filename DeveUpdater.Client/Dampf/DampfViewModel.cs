@@ -28,6 +28,9 @@ public interface IDampfView
     /// <summary>A game was started: get out of the way (to the tray, or minimised).</summary>
     void StepAside();
 
+    /// <summary>Whether the player can see Dampf (shown, not minimised, not in the tray).</summary>
+    bool InUse { get; }
+
     /// <summary>Close Dampf for good (a new version of it is starting).</summary>
     void Quit();
 
@@ -105,8 +108,8 @@ public sealed partial class DampfViewModel : ObservableObject
     /// <summary>This PC's system; tests pretend to be another PC.</summary>
     public string ThisPc { get; init; } = Platforms.Current;
 
-    /// <summary>How long to wait between looking for new builds while Dampf is open.</summary>
-    public TimeSpan RefreshInterval { get; init; } = TimeSpan.FromMinutes(15);
+    /// <summary>How long to wait between looking for new builds (of the games and of Dampf) while Dampf runs: a minute.</summary>
+    public TimeSpan RefreshInterval { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Only one game updates at a time: the others wait in line for this.</summary>
     internal SemaphoreSlim Line { get; } = new(1, 1);
@@ -274,7 +277,7 @@ public sealed partial class DampfViewModel : ObservableObject
     /// </summary>
     public async Task StartAsync()
     {
-        var updating = CheckForDampfUpdateAsync();
+        var updating = CheckForDampfUpdateAsync(atStart: true);
         if (!NeedsPassword)
         {
             if (SkipStation)
@@ -313,6 +316,8 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             await LoadGamesAsync(quiet: true);
         }
+
+        await CheckForDampfUpdateAsync(atStart: false);
     }
 
     /// <summary>Gets the list of games from the server (or the one from last time) and checks every game.</summary>
@@ -515,12 +520,33 @@ public sealed partial class DampfViewModel : ObservableObject
     [ObservableProperty]
     private double _dampfUpdateProgress;
 
-    private async Task CheckForDampfUpdateAsync()
+    /// <summary>
+    /// Looks for a newer Dampf. With "update Dampf itself" on, it is installed: at the start, or later while the
+    /// window is minimised or in the tray (it then comes back the same way); while the player looks at Dampf, or a game
+    /// downloads, it only says so (the "Update Dampf" button), so Dampf does not restart under their nose.
+    /// </summary>
+    private async Task CheckForDampfUpdateAsync(bool atStart)
     {
-        if (!_context.Branded || _context.SelfUpdateFailed != null)
+        if (!_context.Branded || _context.SelfUpdateFailed != null || _checkingDampf || UpdatingDampf)
         {
             return;
         }
+
+        _checkingDampf = true;
+        try
+        {
+            await FindDampfUpdateAsync(atStart);
+        }
+        finally
+        {
+            _checkingDampf = false;
+        }
+    }
+
+    private bool _checkingDampf, _dampfUpdateFailed;
+
+    private async Task FindDampfUpdateAsync(bool atStart)
+    {
 
         try
         {
@@ -537,19 +563,23 @@ public sealed partial class DampfViewModel : ObservableObject
             return;
         }
 
-        if (_settings.UpdateDampf)
+        bool unseen = View is { InUse: false };
+        if (_settings.UpdateDampf && !_dampfUpdateFailed && !Games.Any(g => g.IsWorking) && (atStart || unseen))
         {
             DampfUpdateText = "Updating Dampf…";
-            await UpdateDampfAsync();
+            await InstallDampfAsync(quietly: !atStart && unseen);
         }
-        else
+        else if (!UpdatingDampf)
         {
             DampfUpdateText = _update.Info.Version == ClientContext.Version ? "A new Dampf is here" : $"Dampf {_update.Info.Version} is here";
         }
     }
 
     [RelayCommand]
-    private async Task UpdateDampfAsync()
+    private Task UpdateDampfAsync() => InstallDampfAsync(quietly: false);
+
+    /// <param name="quietly">Dampf is minimised or in the tray: the new one starts the same way (no train, no window).</param>
+    private async Task InstallDampfAsync(bool quietly)
     {
         if (_update is not { } update || UpdatingDampf || Games.Any(g => g.IsWorking))
         {
@@ -561,13 +591,24 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             using var server = NewServer();
             var progress = new Progress<UpdateProgress>(p => DampfUpdateProgress = p.Fraction * 100);
-            if (await SelfUpdate.InstallUpdateAsync(_context, server, update, progress, CancellationToken.None))
+            var arguments = _context.Arguments.Where(a => a != StartWithSystem.Switch).ToList();
+            if (quietly)
             {
-                SoundBoard.Play(Sfx.Toot);
+                arguments.Add(StartWithSystem.Switch);
+            }
+
+            if (await SelfUpdate.InstallUpdateAsync(_context with { Arguments = arguments }, server, update, progress, CancellationToken.None))
+            {
+                if (!quietly)
+                {
+                    SoundBoard.Play(Sfx.Toot);
+                }
+
                 View?.Quit();
                 return;
             }
 
+            _dampfUpdateFailed = true; // not again by itself in this run; the button stays
             DampfUpdateText = $"Dampf {update.Info.Version} could not be downloaded. Try again later";
         }
         finally

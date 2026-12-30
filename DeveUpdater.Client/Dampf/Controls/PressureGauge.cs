@@ -37,7 +37,10 @@ public sealed class PressureGauge : Control
 
     private double _needle, _velocity, _time;
     private bool _frameRequested;
-    private TimeSpan? _last;
+    private readonly FrameClock _clock = new();
+    private (string Text, double Size, FormattedText Formatted)? _caption, _reading;
+    private IBrush? _accent;
+    private static readonly IBrush ReadingInk = new ImmutableSolidColorBrush(Color.Parse("#3a2c1c"));
 
     public PressureGauge()
     {
@@ -77,7 +80,7 @@ public sealed class PressureGauge : Control
     /// <summary>Swings the needle on by <paramref name="seconds"/>: a spring towards the value, with a tremble under pressure.</summary>
     public void Step(double seconds)
     {
-        seconds = Math.Clamp(seconds, 0, 0.05);
+        seconds = Math.Clamp(seconds, 0, FrameClock.Longest);
         _time += seconds;
         double target = Math.Clamp(Value, 0, 1);
         if (target > 0.02)
@@ -124,13 +127,13 @@ public sealed class PressureGauge : Control
         // Caption and reading.
         if (Caption is { Length: > 0 } caption)
         {
-            var text = new FormattedText(caption, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Text, Math.Max(8, r * 0.15), Ink);
+            var text = Formatted(ref _caption, caption, Math.Max(8, r * 0.15), Ink);
             context.DrawText(text, new Point(c.X - (text.Width / 2), c.Y - (r * 0.42)));
         }
 
         if (Reading is { Length: > 0 } reading)
         {
-            var text = new FormattedText(reading, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Text, Math.Max(8, r * 0.15), new ImmutableSolidColorBrush(Color.Parse("#3a2c1c")));
+            var text = Formatted(ref _reading, reading, Math.Max(8, r * 0.15), ReadingInk);
             context.DrawText(text, new Point(c.X - (text.Width / 2), c.Y + (r * 0.36)));
         }
 
@@ -149,8 +152,19 @@ public sealed class PressureGauge : Control
         }
 
         context.DrawGeometry(Needle, null, needle);
-        context.DrawEllipse(new ImmutableSolidColorBrush(Accent), null, tip, r * 0.045, r * 0.045);
+        context.DrawEllipse(_accent ??= new ImmutableSolidColorBrush(Accent), null, tip, r * 0.045, r * 0.045);
         context.DrawEllipse(Bezel, null, c, r * 0.09, r * 0.09);
+    }
+
+    /// <summary>The laid-out text, made again only when the text or its size changes (laying out text every frame is slow).</summary>
+    private static FormattedText Formatted(ref (string Text, double Size, FormattedText Formatted)? cache, string text, double size, IBrush ink)
+    {
+        if (cache is not { } c || c.Text != text || Math.Abs(c.Size - size) > 0.01)
+        {
+            cache = (text, size, new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Text, size, ink));
+        }
+
+        return cache.Value.Formatted;
     }
 
     private static Point At(Point c, double radius, double fraction)
@@ -168,6 +182,7 @@ public sealed class PressureGauge : Control
         }
         else if (change.Property == ReadingProperty || change.Property == CaptionProperty || change.Property == AccentProperty)
         {
+            _accent = null;
             InvalidateVisual();
         }
     }
@@ -192,22 +207,20 @@ public sealed class PressureGauge : Control
     private void OnFrame(TimeSpan time)
     {
         _frameRequested = false;
-        double seconds = _last is { } last ? (time - last).TotalSeconds : 1 / 60.0;
-        _last = time;
         if (!IsEffectivelyVisible)
         {
-            _last = null;
+            _clock.Reset();
             return;
         }
 
-        Step(seconds);
+        Step(_clock.Tick(time));
         if (Moving)
         {
             RequestFrame();
         }
         else
         {
-            _last = null;
+            _clock.Reset();
         }
     }
 

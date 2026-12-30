@@ -41,6 +41,11 @@ public sealed class App : Application
                     e.SetObserved();
                 };
                 desktop.MainWindow = dampfWindow;
+                if (Program.OneDampfName is { } name)
+                {
+                    Dampf.OneDampf.Listen(name, () => Dispatcher.UIThread.Post(dampfWindow.ShowAgain));
+                }
+
                 base.OnFrameworkInitializationCompleted();
                 return;
             }

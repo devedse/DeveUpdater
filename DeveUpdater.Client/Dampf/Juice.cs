@@ -42,7 +42,7 @@ public static class Juice
     private static readonly ConditionalWeakTable<Control, Transforms> Table = new();
     private static readonly List<Run> Runs = [];
     private static bool s_frameRequested;
-    private static TimeSpan? s_last;
+    private static readonly FrameClock Clock = new();
 
     /// <summary>When true, animations only move on <see cref="Step"/>.</summary>
     public static bool Manual { get; set; }
@@ -79,8 +79,14 @@ public static class Juice
     /// <summary>Moves every animation on by <paramref name="seconds"/>.</summary>
     public static void Step(double seconds)
     {
-        foreach (var run in Runs.ToList())
+        for (int i = Runs.Count - 1; i >= 0; i--)
         {
+            if (i >= Runs.Count)
+            {
+                continue; // an animation that finished started others meanwhile
+            }
+
+            var run = Runs[i];
             if (run.Delay > 0)
             {
                 run.Delay -= seconds;
@@ -201,16 +207,14 @@ public static class Juice
         top.RequestAnimationFrame(time =>
         {
             s_frameRequested = false;
-            double seconds = s_last is { } last ? Math.Clamp((time - last).TotalSeconds, 0, 0.05) : 1 / 60.0;
-            s_last = time;
-            Step(seconds);
+            Step(Clock.Tick(time));
             if (Runs.Count > 0 && Runs.Find(r => TopLevel.GetTopLevel(r.Target) != null) is { } next)
             {
                 RequestFrame(next.Target);
             }
             else
             {
-                s_last = null;
+                Clock.Reset();
 
                 // What is not on screen now finishes at once (it would otherwise wait half-way, or stay invisible).
                 foreach (var run in Runs.ToList())

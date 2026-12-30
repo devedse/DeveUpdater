@@ -9,6 +9,9 @@ internal static class Program
 
     public static string? Problem { get; private set; }
 
+    /// <summary>The name this Dampf is known by to a second start (see <see cref="Dampf.OneDampf"/>).</summary>
+    public static string? OneDampfName { get; private set; }
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -28,7 +31,26 @@ internal static class Program
         SelfUpdate.RemoveLeftovers();
         Context = ClientContext.Create(args, out var problem) is { } context ? context with { SelfUpdateFailed = updateFailed } : null;
         Problem = problem;
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+
+        // Only one Dampf: a second start shows the one that runs (out of the tray) and ends; started by the system at
+        // login while one runs, it just ends.
+        if (Context is { IsDampf: true } dampf)
+        {
+            OneDampfName = Dampf.OneDampf.NameFor(SelfUpdate.Program is { } self ? Path.GetDirectoryName(self) : null);
+            if (!Dampf.OneDampf.Claim(OneDampfName, show: !dampf.Arguments.Contains(Dampf.StartWithSystem.Switch)))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        finally
+        {
+            Dampf.OneDampf.Release();
+        }
     }
 
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
