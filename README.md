@@ -81,9 +81,20 @@ elsewhere and start Dampf again. A folder below Dampf's is written relative to i
 `%LOCALAPPDATA%\Dampf` (`~/.local/share/Dampf`). One game updates at a
 time, the others wait in line. Every start begins at the station: the train toots and leaves (started with the
 system, Dampf skips it). In its settings, keeping Dampf in the system tray, starting it when the player logs in and
-updating games by themselves (quietly, with a single toot) are off until the player turns them on; Dampf updating
-itself when it starts is on (off: it only says there is a new version). Sound effects and the smoke are on; the
-sound button in the header turns the sound off, after one last sad toot.
+updating games by themselves are off until the player turns them on; Dampf updating itself when it starts is on (off:
+it only says there is a new version). Sound effects and the smoke are on; the sound button in the header turns the
+sound off, after one last sad toot.
+
+Dampf is quiet while it works: the only sound of an update is one toot when the game is installed or updated (by the
+player or by itself), besides a clack when a button is pressed. The steam is for the start: at the station, as the
+train leaves and a few moments after; then the window stays clear.
+
+The status bar shows the update as one trip of a little train, from the left to the right, and it never drives back.
+The train brings what is downloaded; while part of the game is built from the files the player already has, a track
+gang lays a second track behind it at the same time (their trolley of rails empties as they go). A signal at the end
+of that stretch clears once both are done, and the train goes on while the new files are put in place; then it steams
+off to the right and the next one rolls in. The text beside it names the step its percentage is of ("Downloading,
+46%"). The Settings page shows only the settings: the list of games comes back with the Library.
 
 Only one Dampf runs at a time: starting it again brings the running one up (out of the tray). While it runs, it looks
 for new builds of the games and of itself every minute; it updates itself right away while minimised or in the tray,

@@ -12,6 +12,7 @@ using DeveUpdater.Client.Dampf.Controls;
 using DeveUpdater.Client.Dampf.Views;
 using DeveUpdater.Client.ViewModels;
 using DeveUpdater.Core;
+using DeveUpdater.Core.Client;
 using DeveUpdater.Core.Index;
 using DeveUpdater.Core.Publishing;
 using DeveUpdater.Core.Tests;
@@ -32,6 +33,10 @@ internal static class DampfChecks
     public static void Run(string output)
     {
         Juice.Manual = true; // the pictures show exact moments
+        DampfView.SteamAfterStart = TimeSpan.FromSeconds(0.5);
+        TripChecks();
+        var heard = new List<DeveUpdater.Client.Dampf.Sound.Sfx>();
+        DeveUpdater.Client.Dampf.Sound.SoundBoard.Played += heard.Add;
         using var server = new TestFolder();
         using var signer = BuildSigner.Create();
         var catalog = new AppCatalog(server.Path, TimeSpan.FromSeconds(30), 4096, signer);
@@ -169,6 +174,9 @@ internal static class DampfChecks
         }
 
         Check(model.IsLibrary, "after the train has left, the games are there");
+        Check(window.View.SmokeLayer.Steaming, "while Dampf starts there is steam");
+        EdgeChecks(window, model);
+        Check(!window.View.SmokeLayer.Steaming, "a few moments after the start the steam stops; the window stays clear");
         Settle(m => !m.Games.Any(g => g.Main.State == ScreenState.Checking) && m.Games.Count == 3, model);
         Check(model.Games.Select(g => g.DisplayName).SequenceEqual(["Friday Deploy", "Hold the Gap", "Lowbeam"]), "every game on the server is listed");
         Check(model.Games.All(g => g.Main.State == ScreenState.NotInstalled && g.Status.StartsWith("Not installed", StringComparison.Ordinal)), "none is installed yet");
@@ -205,6 +213,7 @@ internal static class DampfChecks
         // Installing Lowbeam and Friday Deploy: one at a time, the other waits in line.
         var lowbeam = model.Games[2];
         var friday = model.Games[0];
+        heard.Clear();
         var installing = lowbeam.UpdateAsync(checkAll: false);
         var waiting = friday.UpdateAsync(checkAll: false);
         Check(friday.IsWaiting && friday.Status == "Waiting in line" && model.LineText == "Next: Friday Deploy", "one game updates at a time; the next waits in line: " + model.LineText);
@@ -212,6 +221,8 @@ internal static class DampfChecks
         Await(installing);
         Await(waiting);
         Check(lowbeam.Main.State == ScreenState.UpToDate && friday.Main.State == ScreenState.UpToDate, "both are installed, one after the other");
+        Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot, DeveUpdater.Client.Dampf.Sound.Sfx.Toot]),
+            "each game makes one sound: a toot when it is installed (nothing while it works): " + string.Join(", ", heard));
         Check(File.Exists(Path.Combine(model.Library, "lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in Games");
         string gameSettings = Path.Combine(home.Path, "dampf", "games", "lowbeam", "settings.json");
         Check(!File.Exists(gameSettings) || !File.ReadAllText(gameSettings).Contains("installDirectory", StringComparison.OrdinalIgnoreCase),
@@ -241,8 +252,10 @@ internal static class DampfChecks
         Publish("lowbeam");
         Await(model.RefreshAsync());
         Check(lowbeam.Main.State == ScreenState.UpdateAvailable, "off (the default): a new build only says Update");
+        heard.Clear();
         model.UpdateGames = true;
         Settle(_ => lowbeam.Main.State == ScreenState.UpToDate, model);
+        Check(heard.SequenceEqual([DeveUpdater.Client.Dampf.Sound.Sfx.Toot]), "updated by itself: one toot: " + string.Join(", ", heard));
         Check(lowbeam.Main.State == ScreenState.UpToDate && lowbeam.Automatic, "on: a new build is installed by itself (quietly, with a single toot)");
 
         // Started again: no station (the ticket is kept), the games straight away.
@@ -326,35 +339,52 @@ internal static class DampfChecks
         show.Selected = l;
         Save(showWindow, output, "dampf-library");
 
+        // Lowbeam updating: the status bar's trip. Reports as the update engine makes them.
+        var strip = showWindow.GetVisualDescendants().OfType<ProgressTrain>().Single();
+        double room = strip.Room;
+        void Report(UpdateStage stage, double done, double build = -1)
+        {
+            const long total = 1_000_000;
+            var report = new UpdateProgress(stage, (long)(done * total), total, l.Main.Status) { BuildDone = build < 0 ? 0 : (long)(build * total), BuildTotal = build < 0 ? 0 : total };
+            l.Main.Progress = report.Fraction * 100;
+            l.Main.BuildProgress = report.BuildFraction * 100;
+            l.Report(report);
+        }
+
         h.IsWaiting = true;
         l.Main.Installed = true;
         l.Main.State = ScreenState.Working;
         l.Main.StepText = "Step 3 of 4: Downloading, and building from the files you have";
         l.Main.Status = "Downloading the parts you do not have yet";
         l.Main.IsIndeterminate = false;
-        l.Main.Progress = 46;
         l.Main.Detail = "Downloading: 655 MB of 1.42 GB · 38 MB/s · about 21 s left";
         l.Main.BuildDetail = "From your files: 7.0 GB of 9.9 GB · 410 MB/s · about 7 s left";
-        l.Main.BuildProgress = 71;
         l.Main.Speed = 38 * 1024 * 1024;
         l.Main.BuildSpeed = 410 * 1024 * 1024;
-        show.Busy = l;
+        Check(show.Busy == l, "the status bar follows the update");
+        Report(UpdateStage.Downloading, 0.46, 0.71);
         Pump();
         foreach (var gauge in showWindow.GetVisualDescendants().OfType<PressureGauge>())
         {
             gauge.Settle();
         }
 
-        showWindow.GetVisualDescendants().OfType<ProgressTrain>().Single().Settle();
+        strip.Settle();
+        Check(strip.GangOut && strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * (Trip.WorkStart + ((Trip.WorkEnd - Trip.WorkStart) * 0.46)))) < 1,
+            "downloading and building at once: the train brings the download, a track gang lays the second track, the signal is at stop");
         Save(showWindow, output, "dampf-updating");
 
-        // The juice: switching games, turning a valve, and Lowbeam arriving (a golden ring, a bounce, steam everywhere).
+        // The juice and a whole trip (for the film): switching games, turning a valve, then an update from the start:
+        // looking at the files, the download (the train) while the gang builds from the player's files (quicker, as on
+        // a real disk), the signal clearing, installing, and the train steaming off while a new one comes.
         int reel = 0;
         var showSmoke = showWindow.View.SmokeLayer;
-        void Frames(double seconds)
+        void Frames(double seconds, Action<double>? each = null)
         {
-            for (double t = 0; t < seconds; t += 1 / 30.0)
+            int count = (int)Math.Round(seconds * 30);
+            for (int i = 0; i < count; i++)
             {
+                each?.Invoke(count > 1 ? (double)i / (count - 1) : 1); // 0 to 1, both included
                 Juice.Step(1 / 30.0);
                 showSmoke.Step(1 / 30.0);
                 foreach (var bar in showWindow.GetVisualDescendants().OfType<PipeBar>())
@@ -367,11 +397,7 @@ internal static class DampfChecks
                     gauge.Step(1 / 30.0);
                 }
 
-                foreach (var strip in showWindow.GetVisualDescendants().OfType<ProgressTrain>())
-                {
-                    strip.Step(1 / 30.0);
-                }
-
+                strip.Step(1 / 30.0);
                 foreach (var engine in showWindow.GetVisualDescendants().OfType<Locomotive>())
                 {
                     engine.Step(1 / 30.0);
@@ -390,29 +416,73 @@ internal static class DampfChecks
 
         Frames(0.3);
         show.Selected = f;
-        Frames(0.9);
+        Frames(0.8);
         show.Selected = l;
-        Frames(0.9);
+        Frames(0.8);
         showWindow.GetVisualDescendants().OfType<SteamPipe>().First().TurnValve();
-        Frames(1.1);
-        l.Main.Progress = 100;
-        l.Main.BuildProgress = 100;
-        Frames(0.5);
+        Frames(0.6);
+
+        l.Main.State = ScreenState.UpToDate; // this update is over: the next one is a new trip
+        l.Main.Status = "Up to date. Ready to play.";
+        Frames(4.5);
+        Check(!strip.Shunting && strip.TrainX < 1, "a new trip starts at the start of the line");
+        l.Main.State = ScreenState.Working;
+        l.Main.Status = "Looking at the files you already have";
+        Check(show.Busy == l && l.TrainAt == 0, "a new update, a new trip");
+        Frames(0.8, t => Report(UpdateStage.Scanning, t));
+        l.Main.Status = "Downloading 1.4 GB and building 9.9 GB from the files you have";
+        double furthest = 0;
+        bool back = false;
+        Frames(5.5, t =>
+        {
+            Report(UpdateStage.Downloading, t, Math.Min(1, t * 1.8));
+            back |= strip.TrainX < furthest - 0.01;
+            furthest = Math.Max(furthest, strip.TrainX);
+        });
+        Frames(1.8); // it catches up, and waits at the signal
+        Check(!back, "the train never goes back during the trip");
+        Check(strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * Trip.WorkEnd)) < 1.5, $"the download is in: the train is at the signal, which waits for the step to end (x {strip.TrainX:0.0} of {room * Trip.WorkEnd:0.0}, arm {strip.SignalArm:0.00})");
+        l.Main.Status = "Putting the new files in place";
+        Frames(1.2, t => Report(UpdateStage.Installing, t));
+        Frames(1.8);
+        Check(strip.SignalArm > 0.99 && Math.Abs(strip.TrainX - room) < 1.5, "the signal clears, and the train goes on to the end of the line while the files are put in place");
         l.Main.Speed = l.Main.BuildSpeed = 0;
         l.Main.State = ScreenState.UpToDate; // arrived
         l.Main.Status = "Up to date. Ready to play.";
         Check(show.Busy == null, "after the update the status bar lets go of the game");
-        var stripTrain = showWindow.GetVisualDescendants().OfType<ProgressTrain>().Single();
-        Check(stripTrain.Shunting, "the update is over: the little train steams off to the right");
+        Check(strip.Shunting, "the update is over: the little train steams off to the right");
         Frames(0.35);
         Save(showWindow, output, "dampf-arrived", drift: false);
         Frames(4.2);
-        Check(!stripTrain.Shunting, "and the next train has rolled in and waits at the start");
+        Check(!strip.Shunting && !strip.GangOut, "and the next train has rolled in and waits at the start; the gang has gone home");
+
+        // A slow disk: the download is in first, and the train waits at the signal until the gang is done.
+        l.Main.State = ScreenState.Working;
+        l.Main.Speed = 38 * 1024 * 1024;
+        l.Main.BuildSpeed = 30 * 1024 * 1024;
+        Report(UpdateStage.Scanning, 1);
+        Report(UpdateStage.Downloading, 1, 0.55);
+        Frames(3);
+        Check(strip.SignalArm == 0 && Math.Abs(strip.TrainX - (room * Trip.WorkEnd)) < 1.5 && strip.GangOut, "the train waits at the signal while the gang still builds");
+        Save(showWindow, output, "dampf-signal", drift: false);
+        Report(UpdateStage.Downloading, 1, 1);
+        Report(UpdateStage.Installing, 0);
+        Frames(1);
+        Check(strip.SignalArm > 0.99, "the gang is done: the signal clears");
+        Report(UpdateStage.Installing, 1);
+        l.Main.State = ScreenState.UpToDate;
+        Frames(4.5);
 
         show.Selected = f;
         Save(showWindow, output, "dampf-ready");
         show.ShowPageCommand.Execute(DampfPage.Settings);
+        var list = showWindow.View.FindControl<DockPanel>("GamesList")!;
+        Pump();
+        Check(!list.IsEffectivelyVisible, "the settings page hides the games");
         Save(showWindow, output, "dampf-settings");
+        show.ShowPageCommand.Execute(DampfPage.Library);
+        Pump();
+        Check(list.IsEffectivelyVisible, "and back in the library they are there again");
         showWindow.Close();
 
         var linuxWindow = new DampfWindow(linux, minimized: false);
@@ -423,6 +493,109 @@ internal static class DampfChecks
         Save(linuxWindow, output, "dampf-linux");
         linuxWindow.Close();
         Console.WriteLine("All Dampf checks passed.");
+    }
+
+    /// <summary>
+    /// The mouse right at the edge of a button or a game's line: a button pressed there is still clicked (it squishes when
+    /// pressed, but not out from under the mouse), and a line that leans in under the mouse does not flicker.
+    /// </summary>
+    private static void EdgeChecks(Window window, DampfViewModel model)
+    {
+        Settle(m => m.Games.Count == 3, model);
+        void For(double seconds)
+        {
+            var until = DateTime.UtcNow.AddSeconds(seconds);
+            while (DateTime.UtcNow < until)
+            {
+                Pump();
+            }
+        }
+
+        void Click(Point at)
+        {
+            window.MouseMove(at);
+            For(0.25);
+            window.MouseDown(at, Avalonia.Input.MouseButton.Left);
+            For(0.35); // it squishes
+            window.MouseUp(at, Avalonia.Input.MouseButton.Left);
+            For(0.25);
+        }
+
+        var nav = window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("nav")).ToList();
+        var settings = nav.Single(b => Equals(b.Content, "Settings"));
+        var library = nav.Single(b => Equals(b.Content, "Library"));
+        foreach (var (button, page, edge) in new[] { (settings, DampfPage.Settings, 1.5), (library, DampfPage.Library, -1.5), (settings, DampfPage.Settings, -1.5), (library, DampfPage.Library, 1.5) })
+        {
+            Click(button.TranslatePoint(new Point(edge > 0 ? edge : button.Bounds.Width + edge, button.Bounds.Height / 2), window)!.Value);
+            Check(model.Page == page, $"a click right at the {(edge > 0 ? "left" : "right")} edge of {button.Content} clicks it");
+        }
+
+        // Right above the top pipe's valve wheel (its rim is drawn into the header): the button there gets the click.
+        var pipe = window.GetVisualDescendants().OfType<SteamPipe>().First();
+        var aboveValve = pipe.TranslatePoint(new Point(pipe.Bounds.Width * pipe.ValveAt, -2), window)!.Value;
+        var there = nav.First(b => b.TranslatePoint(new Point(0, 0), window)!.Value.X <= aboveValve.X && aboveValve.X < b.TranslatePoint(new Point(b.Bounds.Width, 0), window)!.Value.X);
+        var otherPage = there == settings ? DampfPage.Library : DampfPage.Settings;
+        model.ShowPageCommand.Execute(otherPage);
+        int turns = pipe.Turns;
+        Click(aboveValve);
+        Check(model.Page != otherPage && pipe.Turns == turns, $"a click on {there.Content} right above the valve wheel clicks {there.Content}, not the valve");
+        Click(pipe.TranslatePoint(new Point(pipe.Bounds.Width * pipe.ValveAt, pipe.Bounds.Height / 2), window)!.Value);
+        Check(pipe.Turns == turns + 1, "the valve itself still turns when clicked");
+
+        model.ShowPageCommand.Execute(DampfPage.Library);
+        For(0.2);
+        var item = window.GetVisualDescendants().OfType<ListBoxItem>().First();
+        var line = item.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>().First(); // the highlight
+        var left = line.TranslatePoint(new Point(1.5, line.Bounds.Height / 2), window)!.Value;
+        window.MouseMove(left);
+        Pump();
+        int flips = 0;
+        bool over = item.IsPointerOver;
+        var watch = DateTime.UtcNow.AddSeconds(0.8);
+        while (DateTime.UtcNow < watch)
+        {
+            Pump();
+            if (item.IsPointerOver != over)
+            {
+                flips++;
+                over = item.IsPointerOver;
+            }
+        }
+
+        Check(over && flips == 0, $"a game's line under the mouse at its very edge stays under the mouse (no flicker; changed {flips} times)");
+        window.MouseMove(new Point(-50, -50));
+        Pump();
+    }
+
+    /// <summary>An update as one trip: never back, a gang only when building from the player's files, the signal.</summary>
+    private static void TripChecks()
+    {
+        static UpdateProgress At(UpdateStage stage, double done, double build = -1)
+            => new(stage, (long)(done * 1000), 1000, "") { BuildDone = build < 0 ? 0 : (long)(build * 1000), BuildTotal = build < 0 ? 0 : 1000 };
+        var trip = new Trip();
+        trip.Report(At(UpdateStage.Checking, 0));
+        trip.Report(At(UpdateStage.Scanning, 1));
+        Check(trip.Train == Trip.WorkStart && trip.Gang < 0 && !trip.Clear, "a trip: looking at the files takes the train to where the download starts");
+        trip.Report(At(UpdateStage.Downloading, 0, 0));
+        Check(trip.Train == Trip.WorkStart, "the next step starting at 0 does not send the train back");
+        trip.Report(At(UpdateStage.Downloading, 0.5, 0.8));
+        Check(Math.Abs(trip.Train - ((Trip.WorkStart + Trip.WorkEnd) / 2)) < 1e-9 && trip.Gang == 0.8, "downloading and building at once: the train and the gang each at their own pace");
+        trip.Report(At(UpdateStage.Downloading, 1, 0.9));
+        trip.Report(At(UpdateStage.Downloading, 0.1)); // a few parts downloaded again (they changed on the disk meanwhile)
+        Check(trip.Train == Trip.WorkEnd && trip.Gang == 0.9 && !trip.Clear, "parts downloaded again: the train waits at the signal, nothing goes back");
+        trip.Report(At(UpdateStage.Checking, 0)); // a newer build was published meanwhile
+        trip.Report(At(UpdateStage.Scanning, 0.3));
+        Check(trip.Train == Trip.WorkEnd, "starting over with a newer build: the train waits where it is");
+        trip.Report(At(UpdateStage.Installing, 0.5));
+        Check(trip.Clear && trip.Gang == 1 && Math.Abs(trip.Train - ((Trip.WorkEnd + 1) / 2)) < 1e-9, "installing: the signal is clear, the gang is done, the train goes on");
+        trip.Report(At(UpdateStage.Installing, 1));
+        Check(trip.Train == 1, "done: the end of the line");
+        trip.Reset();
+        trip.Report(At(UpdateStage.Downloading, 0.3));
+        Check(trip.Gang < 0, "nothing built from the player's files: no gang");
+        trip.Reset();
+        trip.Report(At(UpdateStage.Building, 0.4));
+        Check(trip.Train == Trip.WorkEnd && trip.Gang == 0.4, "nothing to download: the train goes up to the signal and waits for the gang");
     }
 
     /// <summary>Only one Dampf: a second start asks the first to show itself, and ends.</summary>

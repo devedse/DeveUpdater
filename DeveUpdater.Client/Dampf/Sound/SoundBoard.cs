@@ -51,6 +51,9 @@ public static class SoundBoard
     private static bool s_shutDown;
     private static double s_volume = 0.8;
 
+    /// <summary>Every sound as it is played (for tests: how quiet Dampf is).</summary>
+    internal static event Action<Sfx>? Played;
+
     /// <summary>Whether sounds are played at all (the player's setting).</summary>
     public static bool Enabled { get; set; } = true;
 
@@ -74,6 +77,8 @@ public static class SoundBoard
             {
                 return;
             }
+
+            Played?.Invoke(sfx);
 
             float gain = (float)(Math.Min(volume, 2) * Volume * Level(sfx));
             pitch = Math.Clamp(pitch, 0.25, 4);

@@ -48,8 +48,6 @@ public sealed class DampfWindow : Window, IDampfView
         }
 
         Opened += async (_, _) => await model.StartAsync();
-        Activated += (_, _) => Controls.SteamPipe.HissAllowed = true;
-        Deactivated += (_, _) => Controls.SteamPipe.HissAllowed = false;
         Closing += (_, e) =>
         {
             if (!_quitting && _model.Tray && _tray != null)

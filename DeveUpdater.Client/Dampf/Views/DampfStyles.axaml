@@ -130,19 +130,42 @@
     <Setter Property="Foreground" Value="{StaticResource DampfSteam}" />
   </Style>
 
-  <!-- Juice: buttons grow a little under the mouse, squish when pressed and spring back. -->
+  <!--
+    Juice: buttons grow a little under the mouse, squish when pressed and spring back. Only what is drawn moves: the
+    button itself keeps its place and size under the mouse (a transparent panel), so a press near its edge cannot squish
+    it out from under the mouse (which flickered, and lost the click).
+  -->
   <Style Selector="Button.brass, Button.iron, Button.quiet, Button.nav">
-    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel Background="Transparent">
+          <ContentPresenter x:Name="PART_ContentPresenter"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Padding="{TemplateBinding Padding}"
+                            RecognizesAccessKey="True"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                            RenderTransformOrigin="50%,50%" />
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Button.brass /template/ ContentPresenter#PART_ContentPresenter, Button.iron /template/ ContentPresenter#PART_ContentPresenter, Button.quiet /template/ ContentPresenter#PART_ContentPresenter, Button.nav /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Transitions">
       <Transitions>
         <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="BackEaseOut" />
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="Button.brass:pointerover, Button.iron:pointerover">
+  <Style Selector="Button.brass:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="RenderTransform" Value="scale(1.04)" />
   </Style>
-  <Style Selector="Button.brass:pressed, Button.iron:pressed, Button.quiet:pressed, Button.nav:pressed">
+  <Style Selector="Button.brass:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.quiet:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.nav:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="RenderTransform" Value="scale(0.92)" />
   </Style>
 
@@ -182,6 +205,10 @@
     <Setter Property="Margin" Value="0" />
     <Setter Property="CornerRadius" Value="0" />
   </Style>
+  <!-- The whole line answers the mouse, its edges too (not only where there is text or a picture). -->
+  <Style Selector="ListBox.games ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
   <Style Selector="ListBox.games ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="#26303d" />
   </Style>
@@ -191,15 +218,15 @@
   <Style Selector="ListBox.games ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="#1f2731" />
   </Style>
-  <!-- A game's line leans in under the mouse. -->
-  <Style Selector="ListBox.games ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+  <!-- A game's line leans in under the mouse: what is on it moves, the line itself (under the mouse) stays put. -->
+  <Style Selector="ListBox.games ListBoxItem Grid.line">
     <Setter Property="Transitions">
       <Transitions>
         <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2" Easing="BackEaseOut" />
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="ListBox.games ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="ListBox.games ListBoxItem:pointerover Grid.line">
     <Setter Property="RenderTransform" Value="translateX(5px)" />
   </Style>
 

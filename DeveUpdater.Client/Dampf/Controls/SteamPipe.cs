@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
+using Avalonia.Rendering;
 using Avalonia.Threading;
 using DeveUpdater.Client.Dampf.Sound;
 
@@ -20,9 +21,14 @@ public enum VentSide
 
 /// <summary>
 /// A copper steam pipe along an edge of the window, with flanges, a red valve wheel, and vents that let off steam now
-/// and then (with a hiss). The more <see cref="Pressure"/>, the more often (busy downloading: a lot).
+/// and then (while there is steam: see <see cref="SmokeLayer.Steaming"/>). The more <see cref="Pressure"/>, the more
+/// often (busy downloading: a lot).
 /// </summary>
-public sealed class SteamPipe : Control
+/// <remarks>
+/// The valve wheel is drawn bigger than the pipe is thick, but only the pipe itself answers the mouse: the rim that
+/// sticks out must not take clicks meant for a button next to the pipe.
+/// </remarks>
+public sealed class SteamPipe : Control, ICustomHitTest
 {
     public static readonly StyledProperty<Orientation> OrientationProperty = AvaloniaProperty.Register<SteamPipe, Orientation>(nameof(Orientation));
 
@@ -75,12 +81,19 @@ public sealed class SteamPipe : Control
         }
     }
 
+    /// <summary>How often the valve was turned (for tests).</summary>
+    internal int Turns { get; private set; }
+
+    /// <summary>Only the pipe's own space (not what is drawn outside it) answers the mouse.</summary>
+    public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point);
+
     private bool NearValve(Point p)
         => ValveAt is >= 0 and <= 1 && Math.Abs(p.X - ValveCentre.X) < 16 && Math.Abs(p.Y - ValveCentre.Y) < 16;
 
-    /// <summary>Spins the valve wheel round and lets off a lot of steam, with a long hiss.</summary>
+    /// <summary>Spins the valve wheel round with a clack (and lets off a lot of steam, while there is steam).</summary>
     public void TurnValve()
     {
+        Turns++;
         double from = _valveAngle;
         Dampf.Juice.Animate(this, "valve", 0.7, t =>
         {
@@ -88,8 +101,7 @@ public sealed class SteamPipe : Control
             InvalidateVisual();
         });
         Blow(2.6);
-        SoundBoard.Play(Sfx.Hiss, 0.8, 0.8);
-        SoundBoard.Play(Sfx.Click, 0.8, 0.7);
+        SoundBoard.Play(Sfx.Click, 0.6, 0.7);
     }
 
     public Orientation Orientation
@@ -121,11 +133,6 @@ public sealed class SteamPipe : Control
         get => GetValue(PressureProperty);
         set => SetValue(PressureProperty, value);
     }
-
-    /// <summary>Whether a vent may hiss (the window is in front; not too often).</summary>
-    public static bool HissAllowed { get; set; } = true;
-
-    private static DateTime s_lastHiss;
 
     private IReadOnlyList<double> VentPositions
         => Vents.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries).Select(v => double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : -1).Where(d => d is >= 0 and <= 1).ToList();
@@ -192,13 +199,7 @@ public sealed class SteamPipe : Control
             }
 
             _timers[i] = (6 - (4.6 * pressure)) + (_random.NextDouble() * (8 - (6 * pressure)));
-            Vent(vents[i], 0.9 + (pressure * 0.8) + (_random.NextDouble() * 0.6));
-            // Quiet while nothing happens: the vents only hiss (now and then) while a game updates.
-            if (HissAllowed && pressure > 0 && DateTime.UtcNow - s_lastHiss > TimeSpan.FromSeconds(6) && _random.NextDouble() < 0.4)
-            {
-                s_lastHiss = DateTime.UtcNow;
-                SoundBoard.Play(Sfx.Hiss, 0.18 + (_random.NextDouble() * 0.1), 0.85 + (_random.NextDouble() * 0.3));
-            }
+            Vent(vents[i], 0.9 + (pressure * 0.8) + (_random.NextDouble() * 0.6)); // without a sound: Dampf is quiet while it works
         }
     }
 

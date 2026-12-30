@@ -134,6 +134,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private double _buildSpeed;
 
+    /// <summary>Every progress report of an update, as it comes (after the properties above are set from it).</summary>
+    public event Action<UpdateProgress>? Reported;
+
     [ObservableProperty]
     private string? _error;
 
@@ -724,6 +727,7 @@ public sealed partial class MainViewModel : ObservableObject
         BuildDetail = both ? "From your files: " + _buildRate.Describe(p.BuildDone, p.BuildTotal) : null;
         Speed = p.Stage == UpdateStage.Installing ? 0 : _rate.Speed;
         BuildSpeed = both ? _buildRate.Speed : 0;
+        Reported?.Invoke(p);
     }
 
     /// <summary>

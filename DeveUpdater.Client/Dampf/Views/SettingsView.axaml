@@ -28,7 +28,7 @@
     </Style>
   </UserControl.Styles>
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel Margin="48,38,48,36" MaxWidth="760" HorizontalAlignment="Left">
+    <StackPanel Margin="48,38,48,36" MaxWidth="760" HorizontalAlignment="Center">
       <TextBlock Classes="title" Text="Settings" FontSize="44" Margin="0,0,0,22" />
 
       <c:Plate Classes="section">
@@ -78,7 +78,7 @@
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel>
               <TextBlock Classes="label" Text="Sound effects" />
-              <TextBlock Classes="explain" Text="Toots, chuffs, hisses and the station bell." />
+              <TextBlock Classes="explain" Text="The train at the station, one toot when a game is installed or updated, and a clack when you press something. Quiet the rest of the time." />
             </StackPanel>
             <ToggleSwitch Grid.Column="1" IsChecked="{Binding Sound}" ToolTip.Tip="Play Dampf's sound effects." />
           </Grid>
@@ -89,9 +89,9 @@
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel>
               <TextBlock Classes="label" Text="Smoke and steam" />
-              <TextBlock Classes="explain" Text="Steam from the pipes and smoke drifting through the window. Turn it off on a slow computer." />
+              <TextBlock Classes="explain" Text="Steam and smoke while Dampf starts: at the station, as the train leaves, and for a few moments after. Then the window stays clear." />
             </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Smoke}" ToolTip.Tip="Show smoke and steam drifting through the window." />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding Smoke}" ToolTip.Tip="Show steam and smoke while Dampf starts." />
           </Grid>
         </StackPanel>
       </c:Plate>

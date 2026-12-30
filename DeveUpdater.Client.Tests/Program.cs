@@ -25,6 +25,11 @@ AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOp
 SynchronizationContext.SetSynchronizationContext(new AvaloniaSynchronizationContext());
 var output = args.Length == 0 ? "artifacts/ui-tests" : args[0];
 Directory.CreateDirectory(output);
+if (Environment.GetEnvironmentVariable("DAMPF_ONLY") == "1")
+{
+    DeveUpdater.Client.Tests.DampfChecks.Run(output); // only Dampf's checks (quicker while working on Dampf)
+    return 0;
+}
 
 using var server = new TestFolder();
 using var signer = BuildSigner.Create();

@@ -18,18 +18,19 @@ public sealed partial class DampfView : UserControl
 {
     private DampfViewModel? _model;
     private GameViewModel? _busy;
+    private int _startUps;
 
     public DampfView()
     {
         InitializeComponent();
-        AddHandler(Button.ClickEvent, (_, _) => SoundBoard.Play(Sfx.Click), RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(Button.ClickEvent, (_, _) => SoundBoard.Play(Sfx.Click, 0.6), RoutingStrategies.Bubble, handledEventsToo: true);
 
         // A switch flips with a clack and a puff.
         AddHandler(ToggleButton.IsCheckedChangedEvent, (sender, e) =>
         {
             if (e.Source is ToggleSwitch toggle && toggle.IsEffectivelyVisible)
             {
-                SoundBoard.Play(Sfx.Click, 1, toggle.IsChecked == true ? 1.15 : 0.85);
+                SoundBoard.Play(Sfx.Click, 0.6, toggle.IsChecked == true ? 1.15 : 0.85);
                 SmokeLayer.Emit(toggle, new Point(toggle.Bounds.Width - 20, 4), PuffKind.Steam, 0.6, new Vector(0, -60));
             }
         }, RoutingStrategies.Bubble, handledEventsToo: true);
@@ -45,6 +46,9 @@ public sealed partial class DampfView : UserControl
 
     /// <summary>The smoke over everything.</summary>
     public SmokeLayer SmokeLayer => Smoke;
+
+    /// <summary>How long the steam lasts once the games are there after the station (then the window stays clear).</summary>
+    public static TimeSpan SteamAfterStart { get; set; } = TimeSpan.FromSeconds(4);
 
     protected override void OnDataContextChanged(EventArgs e)
     {
@@ -63,6 +67,28 @@ public sealed partial class DampfView : UserControl
             _model.Launched += OnLaunched;
             _model.PropertyChanged += OnModelChanged;
             Smoke.IsOn = _model.Smoke;
+            Smoke.Steaming = _model.IsSignIn; // started straight into the games (with the system): no steam at all
+        }
+    }
+
+    /// <summary>
+    /// Steam at start-up only: at the station and as the train leaves, and a few moments with the games; then the
+    /// window stays clear.
+    /// </summary>
+    private async void SteamForStartUp()
+    {
+        if (_model!.IsSignIn)
+        {
+            _startUps++;
+            Smoke.Steaming = true;
+            return;
+        }
+
+        int startUp = _startUps;
+        await Task.Delay(SteamAfterStart);
+        if (startUp == _startUps && _model is { IsSignIn: false })
+        {
+            Smoke.Steaming = false;
         }
     }
 
@@ -75,6 +101,20 @@ public sealed partial class DampfView : UserControl
                 break;
             case nameof(DampfViewModel.Page):
                 TopPipe.Blow(1.2);
+                if (_model!.IsSignIn || Smoke.Steaming)
+                {
+                    SteamForStartUp(); // the station again (signed out) steams again
+                }
+
+                if (_model.IsSettings)
+                {
+                    Juice.Rise(SettingsPage, 14, 0.32);
+                }
+                else if (_model.IsLibrary)
+                {
+                    Juice.Rise(GamesList, 10, 0.3);
+                }
+
                 break;
             case nameof(DampfViewModel.Sound):
                 // Off: a sad droop and a last little sigh of steam. On: a happy jump.
@@ -142,7 +182,7 @@ public sealed partial class DampfView : UserControl
         }
     }
 
-    /// <summary>A game arrived: every pipe blows, the window shudders, the game's icon bounces in a golden ring, and after the bell, a toot.</summary>
+    /// <summary>A game arrived (its one toot is the model's): the window shudders and the game's icon bounces in a golden ring.</summary>
     private void OnArrived(GameViewModel game)
     {
         TopPipe.Blow(2.5);
@@ -159,14 +199,6 @@ public sealed partial class DampfView : UserControl
             view.Celebrate();
         }
 
-        Juice.Animate(Logo, "toot", 0.01, _ => { }, delay: 0.45, done: () =>
-        {
-            if (!game.Automatic)
-            {
-                SoundBoard.Play(Sfx.Toot, 0.6); // after the bell (an update by itself has had its single toot)
-            }
-
-            Logo.Whistle(1.2);
-        });
+        Logo.Whistle(1.2);
     }
 }

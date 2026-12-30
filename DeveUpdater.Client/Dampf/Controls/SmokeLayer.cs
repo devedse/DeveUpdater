@@ -38,7 +38,7 @@ public sealed class SmokeLayer : Control
     private static readonly ConditionalWeakTable<TopLevel, SmokeLayer> Layers = new();
 
     private CompositionCustomVisual? _visual;
-    private bool _isOn = true, _ambient = true, _animate = true;
+    private bool _isOn = true, _ambient = true, _animate = true, _steaming = true;
     private double _wind = 14;
 
     public SmokeLayer()
@@ -58,7 +58,22 @@ public sealed class SmokeLayer : Control
         }
     }
 
-    /// <summary>Whether big faint clouds drift through the window by themselves.</summary>
+    /// <summary>
+    /// Whether there is steam now. Dampf steams at start-up (the station, the train leaving, the first moments with the
+    /// games); after that the window stays clear: no new puffs and no clouds drifting through (what is still there drifts
+    /// off).
+    /// </summary>
+    public bool Steaming
+    {
+        get => _steaming;
+        set
+        {
+            _steaming = value;
+            SendSettings();
+        }
+    }
+
+    /// <summary>Whether big faint clouds drift through the window by themselves (while <see cref="Steaming"/>).</summary>
     public bool Ambient
     {
         get => _ambient;
@@ -111,7 +126,7 @@ public sealed class SmokeLayer : Control
     /// <summary>Adds puffs at <paramref name="point"/> (in this layer's coordinates).</summary>
     public void Add(Point point, PuffKind kind, double strength = 1, Vector? direction = null)
     {
-        if (_isOn)
+        if (_isOn && _steaming)
         {
             _visual?.SendHandlerMessage(new Steamworks.Puffs(point, kind, strength, direction));
         }
@@ -159,7 +174,7 @@ public sealed class SmokeLayer : Control
         }
     }
 
-    private void SendSettings() => _visual?.SendHandlerMessage(new Steamworks.Settings(_isOn, _ambient, _wind, _animate));
+    private void SendSettings() => _visual?.SendHandlerMessage(new Steamworks.Settings(_isOn, _ambient && _steaming, _wind, _animate));
 
     /// <summary>The smoke itself, on the render thread: every puff, moved and drawn once per screen refresh.</summary>
     private sealed class Steamworks : CompositionCustomVisualHandler

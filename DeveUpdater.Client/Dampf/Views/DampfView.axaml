@@ -16,7 +16,7 @@
   </UserControl.DataTemplates>
   <Grid>
     <!-- The games and the settings. -->
-    <Grid x:Name="Deck" RowDefinitions="58,14,*,14,64" IsVisible="{Binding !IsSignIn}">
+    <Grid x:Name="Deck" RowDefinitions="58,14,*,14,74" IsVisible="{Binding !IsSignIn}">
       <!-- The header: Dampf, the pages, and news about Dampf itself. -->
       <Border Background="#0f1318">
         <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="16,0,18,0">
@@ -57,9 +57,9 @@
       </Border>
       <c:SteamPipe x:Name="TopPipe" Grid.Row="1" Orientation="Horizontal" Vents="0.16 0.43 0.71 0.93" VentSide="Down" ValveAt="0.27" />
 
-      <Grid Grid.Row="2" ColumnDefinitions="264,14,*">
-        <!-- The games. -->
-        <DockPanel Background="{DynamicResource DampfPanel}">
+      <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*">
+        <!-- The games (not on the settings page). -->
+        <DockPanel x:Name="GamesList" Width="264" Background="{DynamicResource DampfPanel}" IsVisible="{Binding !IsSettings}">
           <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,16" Spacing="4">
             <TextBlock Text="{Binding Library}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Library}" />
             <TextBlock Classes="fog" Text="{Binding FreeSpaceText}" FontSize="12.5" />
@@ -70,7 +70,7 @@
           <ListBox Classes="games" ItemsSource="{Binding Games}" SelectedItem="{Binding Selected}">
             <ListBox.ItemTemplate>
               <DataTemplate DataType="d:GameViewModel">
-                <Grid ColumnDefinitions="44,*" ColumnSpacing="12">
+                <Grid Classes="line" ColumnDefinitions="44,*" ColumnSpacing="12">
                   <Border Width="44" Height="44" CornerRadius="11" ClipToBounds="True" Background="#222a35">
                     <Image Source="{Binding Icon}" Stretch="UniformToFill" />
                   </Border>
@@ -129,7 +129,7 @@
             </ListBox.Styles>
           </ListBox>
         </DockPanel>
-        <c:SteamPipe x:Name="SidePipe" Grid.Column="1" Orientation="Vertical" Vents="0.3 0.78" VentSide="Right" ValveAt="0.55" />
+        <c:SteamPipe x:Name="SidePipe" Grid.Column="1" Width="14" Orientation="Vertical" Vents="0.3 0.78" VentSide="Right" ValveAt="0.55" IsVisible="{Binding !IsSettings}" />
 
         <!-- The selected game, or the settings. -->
         <Panel Grid.Column="2" ClipToBounds="True">
@@ -138,17 +138,19 @@
             <TextBlock Classes="title" Text="No games yet" FontSize="36" HorizontalAlignment="Center" />
             <TextBlock Classes="fog" Text="As soon as there is a game on the server, it shows up here." HorizontalAlignment="Center" />
           </StackPanel>
-          <v:SettingsView IsVisible="{Binding IsSettings}" />
+          <v:SettingsView x:Name="SettingsPage" IsVisible="{Binding IsSettings}" />
         </Panel>
       </Grid>
 
       <c:SteamPipe x:Name="BottomPipe" Grid.Row="3" Orientation="Horizontal" Vents="0.08 0.58" VentSide="Up" ValveAt="0.86" />
 
-      <!-- The status bar: the little train pulls the current update along. -->
+      <!-- The status bar: an update is a trip of the little train; a track gang builds from the player's own files. -->
       <Border Grid.Row="4" Background="#0f1318">
         <Grid ColumnDefinitions="*,Auto" Margin="16,0,20,0">
-          <c:ProgressTrain x:Name="StripTrain" Height="40" VerticalAlignment="Bottom" Margin="0,0,24,6"
-                           Value="{Binding Busy.Main.Progress, FallbackValue=0}" Running="{Binding HasBusy}" Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" />
+          <c:ProgressTrain x:Name="StripTrain" Height="66" VerticalAlignment="Bottom" Margin="0,0,24,3"
+                           Trip="{Binding Busy.TrainAt, FallbackValue=0}" Gang="{Binding Busy.GangAt, FallbackValue=-1}" Clear="{Binding Busy.SignalClear, FallbackValue=False}"
+                           Running="{Binding HasBusy}" Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" GangPace="{Binding Busy.BuildNeedle, FallbackValue=0}"
+                           ToolTip.Tip="An update is one trip from left to right. The train brings what is downloaded; the track gang behind it builds the rest from the files you already have. The signal clears when both are done, then the new files are put in place." />
           <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="300" Spacing="2">
             <TextBlock IsVisible="{Binding HasBusy}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding Busy.StripText}" />
             <TextBlock Classes="fog" Text="{Binding Busy.SpeedText}" IsVisible="{Binding HasBusy}" FontSize="12.5" />

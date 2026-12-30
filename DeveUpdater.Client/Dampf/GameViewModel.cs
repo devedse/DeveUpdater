@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DeveUpdater.Client.ViewModels;
 using DeveUpdater.Core;
+using DeveUpdater.Core.Client;
 
 namespace DeveUpdater.Client.Dampf;
 
@@ -38,6 +39,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
         Main.View = this;
         _lastState = Main.State;
         Main.PropertyChanged += OnMainChanged;
+        Main.Reported += Report;
     }
 
     public ClientContext Context { get; }
@@ -82,7 +84,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             ScreenState.UpdateAvailable => "Update ready",
             ScreenState.NeedsRepair => "Needs a repair",
             ScreenState.UpToDate => Main.Error != null ? "Playable, server not reachable" : "Ready to play",
-            ScreenState.Working => $"Updating, {Main.Progress:0}%",
+            ScreenState.Working => Working,
             ScreenState.NoBuild => "No build yet",
             ScreenState.WaitingForBuild => "New build coming",
             ScreenState.OtherBuildOffered => "Windows build only",
@@ -133,6 +135,55 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     public string? Facts => Info?.PublishedAt is { } at ? "Published " + When(at.ToLocalTime()) : null;
 
     public bool ShowGauges => Main.State == ScreenState.Working;
+
+    /// <summary>The update as a trip along the status bar's line (the little train, the track gang, the signal).</summary>
+    public Trip Trip { get; } = new();
+
+    /// <summary>How far along the line the little train is, 0 to 1 (never back during one update).</summary>
+    public double TrainAt => Trip.Train;
+
+    /// <summary>How far the track gang is along its stretch, 0 to 1; -1 when nothing is built from the player's files.</summary>
+    public double GangAt => Trip.Gang;
+
+    /// <summary>Whether the signal is clear: downloading and building are both done.</summary>
+    public bool SignalClear => Trip.Clear;
+
+    /// <summary>The step of the update going on now (null: not updating, or before its first report).</summary>
+    private UpdateStage? _stage;
+
+    /// <summary>
+    /// While updating: the step and how far it is ("Downloading, 46%"), so a percentage that starts again at the next
+    /// step says why.
+    /// </summary>
+    private string Working => _stage switch
+    {
+        UpdateStage.Scanning => $"Looking at your files, {Main.Progress:0}%",
+        UpdateStage.Downloading => $"Downloading, {Main.Progress:0}%",
+        UpdateStage.Building => $"Building from your files, {Main.Progress:0}%",
+        UpdateStage.Installing => $"Installing, {Main.Progress:0}%",
+        _ => Main.IsIndeterminate ? "Updating" : $"Updating, {Main.Progress:0}%",
+    };
+
+    /// <summary>A progress report of the update: the trip goes on.</summary>
+    internal void Report(UpdateProgress progress)
+    {
+        bool changed = _stage != progress.Stage;
+        _stage = progress.Stage;
+        Trip.Report(progress);
+        OnTripChanged();
+        if (changed)
+        {
+            OnPropertyChanged(nameof(Status));
+            OnPropertyChanged(nameof(StripText));
+        }
+    }
+
+    private void OnTripChanged()
+    {
+        OnPropertyChanged(nameof(TrainAt));
+        OnPropertyChanged(nameof(GangAt));
+        OnPropertyChanged(nameof(SignalClear));
+    }
 
     /// <summary>The download gauge's needle (0–1), on a scale that grows with the speed (10, 25, 50, 100, 250… MB/s).</summary>
     public double SpeedNeedle => Main.Speed / Scale(Main.Speed);
@@ -255,6 +306,13 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             case nameof(MainViewModel.State):
                 var before = _lastState;
                 _lastState = Main.State;
+                if ((Main.State == ScreenState.Working) != (before == ScreenState.Working))
+                {
+                    _stage = null;
+                    Trip.Reset(); // a trip per update (the status bar's train keeps its own until it has left)
+                    OnTripChanged();
+                }
+
                 OnPropertyChanged(nameof(Status));
                 OnPropertyChanged(nameof(StripText));
                 OnPropertyChanged(nameof(Mood));

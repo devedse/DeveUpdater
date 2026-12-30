@@ -264,8 +264,7 @@ public sealed partial class DampfViewModel : ObservableObject
     {
         if (page != Page && !IsSignIn)
         {
-            Page = page;
-            SoundBoard.Play(Sfx.Whoosh, 0.5);
+            Page = page; // the button's clack is enough
         }
     }
 
@@ -458,12 +457,8 @@ public sealed partial class DampfViewModel : ObservableObject
     /// <summary>A game's update starts (it got its turn).</summary>
     internal void Started(GameViewModel game)
     {
-        Busy = game;
+        Busy = game; // quietly: the one sound of an update is the toot when it is done
         OnPropertyChanged(nameof(LineText));
-        if (!game.Automatic)
-        {
-            SoundBoard.Play(Sfx.Toot, 0.55);
-        }
     }
 
     internal void StateChanged(GameViewModel game, ScreenState before, ScreenState now)
@@ -473,8 +468,8 @@ public sealed partial class DampfViewModel : ObservableObject
             Busy = Games.FirstOrDefault(g => g.IsWorking);
             if (now == ScreenState.UpToDate)
             {
-                // Updated by itself: a single toot. Installed or updated by the player: the bell (and a toot after it).
-                SoundBoard.Play(game.Automatic ? Sfx.Toot : Sfx.Ding, game.Automatic ? 0.7 : 1);
+                // Installed or updated (by the player or by itself): one toot, and that is all an update sounds like.
+                SoundBoard.Play(Sfx.Toot, 0.8);
                 Arrived?.Invoke(game);
             }
         }
