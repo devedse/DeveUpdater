@@ -36,6 +36,7 @@ internal static class SoundSynth
             Sfx.Ding => Ding(rng),
             Sfx.Wrong => Wrong(rng),
             Sfx.Whoosh => Whoosh(rng),
+            Sfx.SadToot => SadToot(rng),
             _ => [],
         };
         return Finish(sound, fadeIn: sfx == Sfx.Click ? 0.0004 : 0.004, drive: sfx is Sfx.Departure or Sfx.Chuff ? 2.5 : 0);
@@ -174,6 +175,25 @@ internal static class SoundSynth
             glide: t => 1 - 0.22 * Smooth(t / 0.95),
             vibrato: t => 0.004 + 0.03 * Smooth((t - 0.25) / 0.3), vibratoRate: 6.5);
         Steam(buf, 1.3, 0.04, 0.05, 0.08, 0.12, rng);
+        return buf;
+    }
+
+    /// <summary>
+    /// The whistle's sad goodbye when the sound is turned off: "poot, poot, poooooot", each a step lower, in a sad minor
+    /// third; the last one sags a long way down while its wobble grows and slows, as if the boiler runs dry; then the
+    /// last of the steam sputters out.
+    /// </summary>
+    private static float[] SadToot(Noise rng)
+    {
+        var buf = Buffer(3.0);
+        Whistle(buf, 0, 0.17, [392.00, 466.16], [1, 0.75], rng, release: 0.08, scoop: 0.03);
+        Whistle(buf, 0.36, 0.17, [369.99, 440.00], [1, 0.75], rng, release: 0.08, scoop: 0.03);
+        Whistle(buf, 0.72, 1.45, [349.23, 415.30], [1, 0.75], rng, release: 0.45, scoop: 0.04, breath: 1.1,
+            glide: t => 1 - 0.32 * Smooth(Math.Max(0, t - 0.25) / 1.6),
+            vibrato: t => 0.004 + 0.045 * Smooth((t - 0.35) / 0.9), vibratoRate: 4.2);
+        Steam(buf, 2.55, 0.01, 0.02, 0.05, 0.10, rng);
+        Steam(buf, 2.7, 0.01, 0.01, 0.04, 0.06, rng);
+        Steam(buf, 2.82, 0.01, 0.01, 0.03, 0.035, rng);
         return buf;
     }
 

@@ -67,6 +67,7 @@ internal static class SoundChecks
         Sfx.Ding => (0.8, 2.0),
         Sfx.Wrong => (1.0, 2.0),
         Sfx.Whoosh => (0.2, 0.6),
+        Sfx.SadToot => (2.5, 3.2),
         _ => (0, 0),
     };
 

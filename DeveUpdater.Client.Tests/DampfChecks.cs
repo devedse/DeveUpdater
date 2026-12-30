@@ -102,16 +102,19 @@ internal static class DampfChecks
 
         using var home = new TestFolder();
         string settings = Path.Combine(home.Path, "dampf", "settings.json");
-        new DampfSettings { Library = Path.Combine(home.Path, "Games") }.Save(settings); // not the real one
         var context = new ClientContext { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, Server = FakeServer.Address, PublicKey = signer.PublicKey, ProgramDirectory = null };
-        DampfViewModel NewModel() => new(context, settings, fake, c => new MainViewModel(c) { Handler = fake, ThisPc = "win-x64", WaitInterval = TimeSpan.FromMilliseconds(100) })
+        string library = Path.Combine(home.Path, "Games"); // not the real one
+        DampfViewModel NewModel(string? games = null) => new(context, settings, fake, c => new MainViewModel(c) { Handler = fake, ThisPc = "win-x64", WaitInterval = TimeSpan.FromMilliseconds(100) })
         {
             ThisPc = "win-x64",
+            Library = games ?? library,
         };
 
         // A first start: the station.
-        Check(new DampfSettings() is { Tray: false, StartWithSystem: false, UpdateGames: false, UpdateDampf: false, Sound: true, Smoke: true },
-            "the tray, starting with the system and updating by itself are off until turned on; sound and smoke are on");
+        Check(new DampfSettings() is { Tray: false, StartWithSystem: false, UpdateGames: false, UpdateDampf: true, Sound: true, Smoke: true },
+            "the tray, starting with the system and updating games by themselves are off until turned on; Dampf updating itself, sound and smoke are on");
+        Check(System.Text.Json.JsonSerializer.Deserialize("""{ "updateDampf": false }""", DampfJson.Default.DampfSettings)!.UpdateDampf,
+            "the \"off\" that Dampf 1.0.22 saved does not turn updating Dampf itself off");
         var model = NewModel();
         Check(model.IsSignIn, "a first start shows the station (the password, once)");
         var window = new DampfWindow(model, minimized: false);
@@ -167,7 +170,7 @@ internal static class DampfChecks
         Settle(m => !m.Games.Any(g => g.Main.State == ScreenState.Checking) && m.Games.Count == 3, model);
         Check(model.Games.Select(g => g.DisplayName).SequenceEqual(["Friday Deploy", "Hold the Gap", "Lowbeam"]), "every game on the server is listed");
         Check(model.Games.All(g => g.Main.State == ScreenState.NotInstalled && g.Status.StartsWith("Not installed", StringComparison.Ordinal)), "none is installed yet");
-        Check(model.Games.All(g => g.Main.InstallDirectory == Path.Combine(model.Library, g.DisplayName)), "each game goes into its own folder in the library: " + model.Games[0].Main.InstallDirectory);
+        Check(model.Games.All(g => g.Main.InstallDirectory == Path.Combine(model.Library, g.Name)), "each game goes into its own folder in Games next to Dampf: " + model.Games[0].Main.InstallDirectory);
         Settle(m => m.Games.All(g => g.Icon != null), model);
 
         // On the window's own frames (not stepped by hand), a game that is picked comes fully into view.
@@ -207,7 +210,7 @@ internal static class DampfChecks
         Await(installing);
         Await(waiting);
         Check(lowbeam.Main.State == ScreenState.UpToDate && friday.Main.State == ScreenState.UpToDate, "both are installed, one after the other");
-        Check(File.Exists(Path.Combine(model.Library, "Lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in the library");
+        Check(File.Exists(Path.Combine(model.Library, "lowbeam", "Data", "content.pak")), "Lowbeam is in its folder in Games");
 
         // A new build of Lowbeam where only part of the big file changed: downloaded and built from what is there.
         var old = TestFolder.Random(6_000_000, "lowbeam".Length + 7);
@@ -235,12 +238,35 @@ internal static class DampfChecks
         Check(lowbeam.Main.State == ScreenState.UpdateAvailable, "off (the default): a new build only says Update");
         model.UpdateGames = true;
         Settle(_ => lowbeam.Main.State == ScreenState.UpToDate, model);
-        Check(lowbeam.Main.State == ScreenState.UpToDate, "on: a new build is installed by itself");
+        Check(lowbeam.Main.State == ScreenState.UpToDate && lowbeam.Automatic, "on: a new build is installed by itself (quietly, with a single toot)");
 
         // Started again: no station (the ticket is kept), the games straight away.
         window.Close();
         var again = NewModel();
-        Check(again.IsLibrary, "started again: straight to the games, no password");
+        bool left = false;
+        again.TrainLeaves += () => left = true;
+        Check(again.IsSignIn && !again.NeedsPassword, "started again: the station, without the ticket booth");
+        Await(again.StartAsync());
+        var leaving = DateTime.UtcNow.AddSeconds(5);
+        while (!left && DateTime.UtcNow < leaving)
+        {
+            Pump();
+        }
+
+        Check(left, "at every start the train leaves by itself");
+        again.ShowLibrary();
+        Check(again.IsLibrary && again.Games.Count == 3, "and then the games are there");
+        var minimized = new DampfViewModel(context, settings, fake) { SkipStation = true, Library = library };
+        Await(minimized.StartAsync());
+        Check(minimized.IsLibrary, "started minimised (with the system): no train, straight to the games");
+        minimized.Stop();
+        again.Stop();
+
+        // Sound off: the sad goodbye, then quiet; and on again.
+        again.Sound = false;
+        Check(!DeveUpdater.Client.Dampf.Sound.SoundBoard.Enabled && !DampfSettings.Load(settings).Sound, "the sound can be turned off (after one last sad poot)");
+        again.ToggleSoundCommand.Execute(null);
+        Check(DeveUpdater.Client.Dampf.Sound.SoundBoard.Enabled && again.Sound, "and on again");
 
         // The password changed on the server: back to the station, and it says why.
         passwordChanged = true;
@@ -260,13 +286,14 @@ internal static class DampfChecks
         offline = false;
 
         // Linux, and a game with only a Windows build: it offers the Windows build.
-        var linux = new DampfViewModel(context, settings, fake, c => new MainViewModel(c) { Handler = fake, ThisPc = "linux-x64" }) { ThisPc = "linux-x64" };
+        var linux = new DampfViewModel(context, settings, fake, c => new MainViewModel(c) { Handler = fake, ThisPc = "linux-x64" }) { ThisPc = "linux-x64", Library = library };
+        linux.ShowLibrary();
         Await(linux.LoadGamesAsync());
         var holdthegap = linux.Games.Single(g => g.Name == "holdthegap");
         Check(holdthegap.Main.State == ScreenState.OtherBuildOffered && holdthegap.Status == "Windows build only", "on Linux a Windows-only game offers its Windows build");
         // Pictures, with the sizes, speeds and folders of real games (the test's games are small and quick).
-        (DampfSettings.Load(settings) with { Library = @"D:\Dampf\Games" }).Save(settings);
-        var show = NewModel();
+        var show = NewModel(@"D:\Dampf\Games");
+        show.ShowLibrary();
         var showWindow = new DampfWindow(show, minimized: false);
         showWindow.Show();
         Quiet(showWindow);
@@ -279,7 +306,7 @@ internal static class DampfChecks
         f.Main.Installed = true;
         f.Main.State = ScreenState.UpToDate;
         f.Main.Status = "Up to date. Ready to play.";
-        f.Main.InstallDirectory = @"D:\Dampf\Games\Friday Deploy";
+        f.Main.InstallDirectory = @"D:\Dampf\Games\fridaydeploy";
         h.Info = h.Info! with { TotalSize = 384_280_941, PublishedAt = today.AddHours(19.7) };
         h.Main.Installed = true;
         h.Main.State = ScreenState.UpdateAvailable;
@@ -289,7 +316,7 @@ internal static class DampfChecks
         l.Main.Installed = false;
         l.Main.State = ScreenState.NotInstalled;
         l.Main.Status = "Not installed yet. The game is 11.3 GB; files you already have in the folder are used.";
-        l.Main.InstallDirectory = @"D:\Dampf\Games\Lowbeam";
+        l.Main.InstallDirectory = @"D:\Dampf\Games\lowbeam";
         show.Selected = l;
         Save(showWindow, output, "dampf-library");
 
@@ -334,6 +361,16 @@ internal static class DampfChecks
                     gauge.Step(1 / 30.0);
                 }
 
+                foreach (var strip in showWindow.GetVisualDescendants().OfType<ProgressTrain>())
+                {
+                    strip.Step(1 / 30.0);
+                }
+
+                foreach (var engine in showWindow.GetVisualDescendants().OfType<Locomotive>())
+                {
+                    engine.Step(1 / 30.0);
+                }
+
                 if (frames != null)
                 {
                     SaveFrame(showWindow, Path.Combine(frames, $"juice-{reel++:D4}.png"));
@@ -359,9 +396,12 @@ internal static class DampfChecks
         l.Main.State = ScreenState.UpToDate; // arrived
         l.Main.Status = "Up to date. Ready to play.";
         Check(show.Busy == null, "after the update the status bar lets go of the game");
+        var stripTrain = showWindow.GetVisualDescendants().OfType<ProgressTrain>().Single();
+        Check(stripTrain.Shunting, "the update is over: the little train steams off to the right");
         Frames(0.35);
         Save(showWindow, output, "dampf-arrived", drift: false);
-        Frames(1.4);
+        Frames(4.2);
+        Check(!stripTrain.Shunting, "and the next train has rolled in and waits at the start");
 
         show.Selected = f;
         Save(showWindow, output, "dampf-ready");
@@ -431,6 +471,11 @@ internal static class DampfChecks
         foreach (var view in window.GetVisualDescendants().OfType<StationView>())
         {
             view.Animate = false;
+        }
+
+        foreach (var strip in window.GetVisualDescendants().OfType<ProgressTrain>())
+        {
+            strip.Animate = false;
         }
     }
 

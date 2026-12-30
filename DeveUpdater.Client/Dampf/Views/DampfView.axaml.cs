@@ -76,6 +76,25 @@ public sealed partial class DampfView : UserControl
             case nameof(DampfViewModel.Page):
                 TopPipe.Blow(1.2);
                 break;
+            case nameof(DampfViewModel.Sound):
+                // Off: a sad droop and a last little sigh of steam. On: a happy jump.
+                if (_model!.Sound)
+                {
+                    Juice.Bounce(SoundButton, 10, 0.5);
+                    SmokeLayer.Emit(SoundButton, new Point(20, 2), PuffKind.Steam, 1.2, new Vector(0, -90));
+                }
+                else
+                {
+                    var droop = Juice.Parts(SoundButton);
+                    Juice.Animate(SoundButton, "droop", 2.6, t =>
+                    {
+                        droop.Rotate.Angle = 25 * Juice.CubicOut(Math.Min(1, t * 1.6)) * (1 - Math.Max(0, (t - 0.8) / 0.2));
+                        droop.Translate.Y = 5 * Math.Sin(Math.PI * Math.Min(1, t * 1.25));
+                    });
+                    SmokeLayer.Emit(SoundButton, new Point(20, 2), PuffKind.Steam, 0.4, new Vector(-8, -25));
+                }
+
+                break;
             case nameof(DampfViewModel.Busy):
                 Watch(_model!.Busy);
                 break;
@@ -142,7 +161,11 @@ public sealed partial class DampfView : UserControl
 
         Juice.Animate(Logo, "toot", 0.01, _ => { }, delay: 0.45, done: () =>
         {
-            SoundBoard.Play(Sfx.Toot, 0.6);
+            if (!game.Automatic)
+            {
+                SoundBoard.Play(Sfx.Toot, 0.6); // after the bell (an update by itself has had its single toot)
+            }
+
             Logo.Whistle(1.2);
         });
     }

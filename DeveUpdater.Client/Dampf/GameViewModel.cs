@@ -65,6 +65,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(IsBusy))]
     private bool _isWaiting;
 
+    /// <summary>Whether the update that is running (or waiting) is one Dampf started by itself.</summary>
+    public bool Automatic { get; private set; }
+
     /// <summary>Whether it is working or waiting its turn (the big button then stops it).</summary>
     public bool IsBusy => IsWaiting || Main.State == ScreenState.Working;
 
@@ -196,9 +199,6 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     private Task CheckAllFilesAsync() => UpdateAsync(checkAll: true);
 
     [RelayCommand]
-    private Task ChangeFolderAsync() => Main.ChangeFolderCommand.ExecuteAsync(null);
-
-    [RelayCommand]
     private void OpenFolder()
     {
         try
@@ -213,13 +213,15 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     }
 
     /// <summary>Waits for its turn (one game updates at a time), then updates.</summary>
-    public async Task UpdateAsync(bool checkAll)
+    /// <param name="automatic">Dampf updates it by itself (the player's setting): quietly, with a single toot at the end.</param>
+    public async Task UpdateAsync(bool checkAll, bool automatic = false)
     {
         if (IsBusy)
         {
             return;
         }
 
+        Automatic = automatic;
         using var waiting = _waiting = new CancellationTokenSource();
         IsWaiting = true;
         bool got = false;

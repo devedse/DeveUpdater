@@ -32,6 +32,9 @@ public enum Sfx
 
     /// <summary>A soft rush of steam, for changing pages.</summary>
     Whoosh,
+
+    /// <summary>"Poot, poot, poooooot": the whistle's sad goodbye when the sound is turned off.</summary>
+    SadToot,
 }
 
 /// <summary>

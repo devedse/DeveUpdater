@@ -66,7 +66,7 @@ public sealed partial class DampfViewModel : ObservableObject
             _settings = _settings with { Ticket = null, Games = null, Selected = null };
         }
 
-        _page = _settings.Ticket == null ? DampfPage.SignIn : DampfPage.Library;
+        _page = DampfPage.SignIn; // every start begins at the station: the train leaves (after the password, the first time)
         ApplySound();
         Games.CollectionChanged += (_, _) =>
         {
@@ -160,8 +160,14 @@ public sealed partial class DampfViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(SignInCommand))]
     private bool _signingIn;
 
-    /// <summary>The password was right: the train leaves (the view shows the library when it is gone).</summary>
-    public event Action? SignedIn;
+    /// <summary>The train leaves the station (the view shows the library when it is gone): after the password, and at every start.</summary>
+    public event Action? TrainLeaves;
+
+    /// <summary>Whether Dampf still needs the password (the ticket booth is open).</summary>
+    public bool NeedsPassword => _settings.Ticket == null;
+
+    /// <summary>Started minimised or in the tray (with the system): no train, straight to the games.</summary>
+    public bool SkipStation { get; init; }
 
     /// <summary>The password was wrong: the booth shakes.</summary>
     public event Action? Refused;
@@ -183,7 +189,7 @@ public sealed partial class DampfViewModel : ObservableObject
             Password = string.Empty;
             Save(_settings with { Server = _context.Server.AbsoluteUri, Ticket = ticket });
             SoundBoard.Play(Sfx.TootToot);
-            SignedIn?.Invoke();
+            TrainLeaves?.Invoke();
             _ = LoadGamesAsync();
         }
         catch (WrongPasswordException)
@@ -244,14 +250,35 @@ public sealed partial class DampfViewModel : ObservableObject
     public async Task StartAsync()
     {
         var updating = CheckForDampfUpdateAsync();
-        if (!IsSignIn)
+        if (!NeedsPassword)
         {
+            if (SkipStation)
+            {
+                Page = DampfPage.Library;
+            }
+            else
+            {
+                // Signed in already: two toots and the train leaves by itself (a click skips it).
+                _ = LeaveSoonAsync();
+            }
+
             await LoadGamesAsync();
         }
 
         await updating;
         _refresh ??= new DispatcherTimer(RefreshInterval, DispatcherPriority.Background, async (_, _) => await RefreshAsync());
         _refresh.Start();
+    }
+
+    /// <summary>Half a second to see the station, then two toots and off.</summary>
+    private async Task LeaveSoonAsync()
+    {
+        await Task.Delay(500);
+        if (IsSignIn && !NeedsPassword)
+        {
+            SoundBoard.Play(Sfx.TootToot);
+            TrainLeaves?.Invoke();
+        }
     }
 
     /// <summary>Asks the server for the games again, and every game that is not busy for its build.</summary>
@@ -323,7 +350,7 @@ public sealed partial class DampfViewModel : ObservableObject
             {
                 foreach (var game in Games.Where(g => g.Main.State == ScreenState.UpdateAvailable && g.Main.Installed && !g.IsBusy).ToList())
                 {
-                    _ = game.UpdateAsync(checkAll: false);
+                    _ = game.UpdateAsync(checkAll: false, automatic: true);
                 }
             }
         }
@@ -359,6 +386,11 @@ public sealed partial class DampfViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// A game's place: always Games\{name} next to Dampf (by its name on the server, which does not change when its
+    /// display name does), with its settings in Dampf's own folder. Installs made elsewhere (with a game's own
+    /// downloader) are not looked at.
+    /// </summary>
     private ClientContext GameContext(KnownGame game) => new()
     {
         App = game.Name,
@@ -366,16 +398,11 @@ public sealed partial class DampfViewModel : ObservableObject
         Server = _context.Server,
         PublicKey = _context.PublicKey,
         Library = Library,
+        InstallDirectoryOverride = Path.Combine(Library, game.Name),
         ProgramDirectory = null,
         Arguments = [],
-        SettingsPath = GameSettingsPath(game.Name),
+        SettingsPath = Path.Combine(Path.GetDirectoryName(_settingsPath)!, "games", game.Name, "settings.json"),
     };
-
-    /// <summary>Where a game's settings are: Dampf's own folder in tests, else where its downloader keeps them (so both find the same install).</summary>
-    private string GameSettingsPath(string game)
-        => _settingsPath == DampfSettings.DefaultPath
-            ? new ClientContext { App = game, DisplayName = game, Server = _context.Server }.SettingsPath
-            : Path.Combine(Path.GetDirectoryName(_settingsPath)!, "games", game, "settings.json");
 
     private async Task LoadArtAsync(GameViewModel game)
     {
@@ -402,7 +429,10 @@ public sealed partial class DampfViewModel : ObservableObject
     {
         Busy = game;
         OnPropertyChanged(nameof(LineText));
-        SoundBoard.Play(Sfx.Toot, 0.55);
+        if (!game.Automatic)
+        {
+            SoundBoard.Play(Sfx.Toot, 0.55);
+        }
     }
 
     internal void StateChanged(GameViewModel game, ScreenState before, ScreenState now)
@@ -412,7 +442,8 @@ public sealed partial class DampfViewModel : ObservableObject
             Busy = Games.FirstOrDefault(g => g.IsWorking);
             if (now == ScreenState.UpToDate)
             {
-                SoundBoard.Play(Sfx.Ding);
+                // Updated by itself: a single toot. Installed or updated by the player: the bell (and a toot after it).
+                SoundBoard.Play(game.Automatic ? Sfx.Toot : Sfx.Ding, game.Automatic ? 0.7 : 1);
                 Arrived?.Invoke(game);
             }
         }
@@ -431,7 +462,13 @@ public sealed partial class DampfViewModel : ObservableObject
         Launched?.Invoke(game);
 
         // A moment for the toot and the steam, then out of the way.
-        DispatcherTimer.RunOnce(() => View?.StepAside(), TimeSpan.FromSeconds(0.8));
+        _ = StepAsideSoonAsync();
+    }
+
+    private async Task StepAsideSoonAsync()
+    {
+        await Task.Delay(800);
+        View?.StepAside();
     }
 
     /// <summary>A game was started (time for a bounce and steam before Dampf steps aside).</summary>
@@ -476,6 +513,7 @@ public sealed partial class DampfViewModel : ObservableObject
 
         if (_settings.UpdateDampf)
         {
+            DampfUpdateText = "Updating Dampf…";
             await UpdateDampfAsync();
         }
         else
@@ -585,23 +623,37 @@ public sealed partial class DampfViewModel : ObservableObject
         }
     }
 
+    /// <summary>Sound effects on or off. Off: the whistle says a sad goodbye, one last time. On: a happy toot.</summary>
     public bool Sound
     {
         get => _settings.Sound;
         set
         {
-            if (value != _settings.Sound)
+            if (value == _settings.Sound)
             {
-                Save(_settings with { Sound = value });
-                ApplySound();
-                OnPropertyChanged();
-                if (value)
-                {
-                    SoundBoard.Play(Sfx.Toot, 0.6);
-                }
+                return;
+            }
+
+            if (!value)
+            {
+                SoundBoard.Play(Sfx.SadToot); // still on for this one
+            }
+
+            Save(_settings with { Sound = value });
+            ApplySound();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SoundTip));
+            if (value)
+            {
+                SoundBoard.Play(Sfx.TootToot, 0.7);
             }
         }
     }
+
+    public string SoundTip => Sound ? "Sound is on. Click to turn it off (the whistle will miss you)." : "Sound is off. Click to turn it on.";
+
+    [RelayCommand]
+    private void ToggleSound() => Sound = !Sound;
 
     /// <summary>0 to 100.</summary>
     public double Volume
@@ -637,29 +689,16 @@ public sealed partial class DampfViewModel : ObservableObject
     private string? _settingsProblem;
 
     /// <summary>
-    /// The default library: a "Games" folder next to Dampf ("Dampf Games" when Dampf is in Downloads, on the Desktop,
-    /// in Documents or in the home folder itself, so games do not end up between other files). A development build
-    /// uses %LOCALAPPDATA%\Dampf\Games.
+    /// Where games go: the "Games" folder next to Dampf, each game in its own folder in it. A development build uses
+    /// %LOCALAPPDATA%\Dampf\Games.
     /// </summary>
     public static string DefaultLibrary
-    {
-        get
-        {
-            if (SelfUpdate.Program is { } program && Path.GetDirectoryName(program) is { } here)
-            {
-                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                string[] shared = [home, Path.Combine(home, "Downloads"), Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)];
-                var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-                bool isShared = shared.Any(s => s.Length > 0 && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(s)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(here)), comparison));
-                return Path.Combine(here, isShared ? "Dampf Games" : "Games");
-            }
+        => SelfUpdate.Program is { } program && Path.GetDirectoryName(program) is { } here
+            ? Path.Combine(here, "Games")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Dampf", "Games");
 
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Dampf", "Games");
-        }
-    }
-
-    /// <summary>The folder new games go into.</summary>
-    public string Library => _settings.Library ?? DefaultLibrary;
+    /// <summary>The folder games go into (tests use their own).</summary>
+    public string Library { get; init; } = DefaultLibrary;
 
     /// <summary>"182 GB free" on the library's drive.</summary>
     public string FreeSpaceText
@@ -676,40 +715,6 @@ public sealed partial class DampfViewModel : ObservableObject
             {
                 return string.Empty;
             }
-        }
-    }
-
-    [RelayCommand]
-    private async Task ChangeLibraryAsync()
-    {
-        if (View == null || await View.PickFolderAsync("Where should Dampf put new games?", Library) is not { } folder)
-        {
-            return;
-        }
-
-        Save(_settings with { Library = folder });
-        OnPropertyChanged(nameof(Library));
-        OnPropertyChanged(nameof(FreeSpaceText));
-
-        // Games that are not installed yet move along; installed ones stay where they are.
-        foreach (var game in Games.Where(g => g.Main.State is ScreenState.NotInstalled or ScreenState.OtherBuildOffered or ScreenState.NoBuild && !g.IsBusy && !g.Main.Installed).ToList())
-        {
-            int at = Games.IndexOf(game);
-            var moved = new GameViewModel(this, GameContext(new KnownGame { Name = game.Name, DisplayName = game.DisplayName }), game.Info, c =>
-            {
-                var main = _newMain(c);
-                main.InstallDirectory = c.DefaultInstallDirectory;
-                return main;
-            });
-            moved.Icon = game.Icon;
-            moved.Haze = game.Haze;
-            Games[at] = moved;
-            if (Selected == game)
-            {
-                Selected = moved;
-            }
-
-            _ = moved.CheckAsync();
         }
     }
 
@@ -735,8 +740,13 @@ public sealed partial class DampfViewModel : ObservableObject
 
     private void Save(DampfSettings settings)
     {
+        bool ticket = settings.Ticket != _settings.Ticket;
         _settings = settings;
         settings.Save(_settingsPath);
+        if (ticket)
+        {
+            OnPropertyChanged(nameof(NeedsPassword));
+        }
     }
 
     private ServerClient NewServer() => new(_context.Server, Core.Dampf.Name, ClientContext.Version, _handler);

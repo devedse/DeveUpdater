@@ -43,6 +43,15 @@
               </StackPanel>
             </Border>
             <TextBlock Classes="fog" Text="{Binding ServerText}" VerticalAlignment="Center" FontSize="13" />
+            <Button x:Name="SoundButton" Classes="iron" Width="40" Height="36" Padding="0" CornerRadius="18" Command="{Binding ToggleSoundCommand}"
+                    HorizontalContentAlignment="Center" ToolTip.Tip="{Binding SoundTip}">
+              <Panel Width="22" Height="22">
+                <Path Data="M3 9 h4 l5 -4 v14 l-5 -4 h-4 z" Fill="{DynamicResource DampfSteam}" />
+                <Path Data="M15.5 8.5 a4.5 4.5 0 0 1 0 7 M18 6 a8 8 0 0 1 0 12" Stroke="{DynamicResource DampfBrass}" StrokeThickness="2" StrokeLineCap="Round"
+                      IsVisible="{Binding Sound}" />
+                <Path Data="M15 9 l6 6 M21 9 l-6 6" Stroke="#ff8a7a" StrokeThickness="2.2" StrokeLineCap="Round" IsVisible="{Binding !Sound}" />
+              </Panel>
+            </Button>
           </StackPanel>
         </Grid>
       </Border>

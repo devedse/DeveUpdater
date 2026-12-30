@@ -12,10 +12,9 @@ public sealed record KnownGame
 }
 
 /// <summary>
-/// Dampf's own settings, in %LOCALAPPDATA%\Dampf\settings.json (~/.local/share/Dampf on Linux). Everything that changes
-/// how Dampf behaves on its own (the tray, starting with the system, updating by itself) is off until the player turns it
-/// on; sound and smoke are on. The games keep their own settings where their downloaders keep them, so a game installed
-/// with its downloader is found by Dampf too.
+/// Dampf's own settings, in %LOCALAPPDATA%\Dampf\settings.json (~/.local/share/Dampf on Linux). The tray, starting with
+/// the system and updating games by themselves are off until the player turns them on; Dampf updating itself, sound and
+/// smoke are on. Each game has its own settings in games\{name} next to these.
 /// </summary>
 public sealed record DampfSettings
 {
@@ -24,9 +23,6 @@ public sealed record DampfSettings
 
     /// <summary>What the server gave for the password (see <see cref="Core.Dampf.TicketFor"/>); null: not signed in.</summary>
     public string? Ticket { get; init; }
-
-    /// <summary>The folder new games go into (each in its own subfolder); null: <see cref="DampfViewModel.DefaultLibrary"/>.</summary>
-    public string? Library { get; init; }
 
     /// <summary>Keep running in the system tray when the window is closed.</summary>
     public bool Tray { get; init; }
@@ -37,8 +33,12 @@ public sealed record DampfSettings
     /// <summary>Update installed games by themselves when there is a new build.</summary>
     public bool UpdateGames { get; init; }
 
-    /// <summary>Update Dampf itself when it starts and there is a new version (else it only says so).</summary>
-    public bool UpdateDampf { get; init; }
+    /// <summary>
+    /// Update Dampf itself when it starts and there is a new version (else it only says so). On by default (and saved
+    /// under a new name, so the "off" that Dampf 1.0.22 saved for everyone does not count).
+    /// </summary>
+    [JsonPropertyName("updateDampfItself")]
+    public bool UpdateDampf { get; init; } = true;
 
     public bool Sound { get; init; } = true;
 

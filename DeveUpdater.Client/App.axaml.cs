@@ -26,8 +26,9 @@ public sealed class App : Application
             // Dampf: the same program, built for every game at once.
             if (Program.Context is { IsDampf: true } dampf)
             {
-                var dampfModel = new Dampf.DampfViewModel(dampf);
-                var dampfWindow = new Dampf.Views.DampfWindow(dampfModel, minimized: dampf.Arguments.Contains(Dampf.StartWithSystem.Switch));
+                bool minimized = dampf.Arguments.Contains(Dampf.StartWithSystem.Switch);
+                var dampfModel = new Dampf.DampfViewModel(dampf) { SkipStation = minimized };
+                var dampfWindow = new Dampf.Views.DampfWindow(dampfModel, minimized);
                 Dispatcher.UIThread.UnhandledException += (_, e) =>
                 {
                     e.Handled = true;

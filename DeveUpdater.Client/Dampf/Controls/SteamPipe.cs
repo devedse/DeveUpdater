@@ -193,7 +193,8 @@ public sealed class SteamPipe : Control
 
             _timers[i] = (6 - (4.6 * pressure)) + (_random.NextDouble() * (8 - (6 * pressure)));
             Vent(vents[i], 0.9 + (pressure * 0.8) + (_random.NextDouble() * 0.6));
-            if (HissAllowed && DateTime.UtcNow - s_lastHiss > TimeSpan.FromSeconds(4) && _random.NextDouble() < 0.5)
+            // Quiet while nothing happens: the vents only hiss (now and then) while a game updates.
+            if (HissAllowed && pressure > 0 && DateTime.UtcNow - s_lastHiss > TimeSpan.FromSeconds(6) && _random.NextDouble() < 0.4)
             {
                 s_lastHiss = DateTime.UtcNow;
                 SoundBoard.Play(Sfx.Hiss, 0.18 + (_random.NextDouble() * 0.1), 0.85 + (_random.NextDouble() * 0.3));

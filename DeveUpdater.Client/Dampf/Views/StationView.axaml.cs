@@ -67,14 +67,14 @@ public sealed partial class StationView : UserControl
         base.OnDataContextChanged(e);
         if (_model != null)
         {
-            _model.SignedIn -= Depart;
+            _model.TrainLeaves -= Depart;
             _model.Refused -= Shake;
         }
 
         _model = DataContext as DampfViewModel;
         if (_model != null)
         {
-            _model.SignedIn += Depart;
+            _model.TrainLeaves += Depart;
             _model.Refused += Shake;
         }
     }

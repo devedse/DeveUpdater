@@ -46,7 +46,7 @@
               <TextBlock Classes="label" Text="Update Dampf itself when it starts" />
               <TextBlock Classes="explain" Text="Off: Dampf tells you when there is a new version of itself, and you choose when." />
             </StackPanel>
-            <ToggleSwitch Grid.Column="1" IsChecked="{Binding UpdateDampf}" ToolTip.Tip="Update Dampf itself as soon as it starts and there is a new version. Off by default." />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding UpdateDampf}" ToolTip.Tip="Update Dampf itself as soon as it starts and there is a new version. On by default." />
           </Grid>
         </StackPanel>
       </c:Plate>
@@ -98,12 +98,11 @@
 
       <c:Plate Classes="section">
         <StackPanel Spacing="10">
-          <TextBlock Classes="heading" Text="Where new games go" Margin="0" />
+          <TextBlock Classes="heading" Text="Where the games are" Margin="0" />
           <TextBlock Text="{Binding Library}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.9" />
           <TextBlock Classes="explain" Text="{Binding FreeSpaceText}" />
+          <TextBlock Classes="explain" Text="Every game goes into this folder next to Dampf, each in its own folder. Move Dampf, and the games are installed next to it." />
           <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-            <Button Classes="iron" Content="Change…" Command="{Binding ChangeLibraryCommand}"
-                    ToolTip.Tip="Choose another folder for new games. Installed games stay where they are." />
             <Button Classes="iron" Content="Open folder" Command="{Binding OpenLibraryCommand}" ToolTip.Tip="Opens the folder with the games." />
           </StackPanel>
         </StackPanel>
