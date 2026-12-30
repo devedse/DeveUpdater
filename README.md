@@ -73,7 +73,11 @@ asks for the new one). Without `DAMPF_PASSWORD`, Dampf cannot sign in. The list 
 admin password or Dampf's sign-in; each game's own page and downloads stay public. No game can be called `dampf`.
 
 Games go into the `Games` folder next to Dampf, each in its own folder named after the game (installs made with a
-game's own downloader are not looked at; move Dampf and the games are installed next to it). One game updates at a
+game's own downloader are not looked at). All of Dampf's settings are in `dampf-settings.json` next to it (its other
+data in `.dampf` beside it), so the folder can be copied or moved as a whole; set `gamesFolder` there to put the games
+elsewhere (a folder next to Dampf, or a full path) and start Dampf again. Nothing is kept in the registry except
+"start with Windows". When Dampf's folder cannot be written (Program Files), the settings are in
+`%LOCALAPPDATA%\Dampf` (`~/.local/share/Dampf`). One game updates at a
 time, the others wait in line. Every start begins at the station: the train toots and leaves (started with the
 system, Dampf skips it). In its settings, keeping Dampf in the system tray, starting it when the player logs in and
 updating games by themselves (quietly, with a single toot) are off until the player turns them on; Dampf updating

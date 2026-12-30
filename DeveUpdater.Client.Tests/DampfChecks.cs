@@ -115,6 +115,7 @@ internal static class DampfChecks
             "the tray, starting with the system and updating games by themselves are off until turned on; Dampf updating itself, sound and smoke are on");
         Check(System.Text.Json.JsonSerializer.Deserialize("""{ "updateDampf": false }""", DampfJson.Default.DampfSettings)!.UpdateDampf,
             "the \"off\" that Dampf 1.0.22 saved does not turn updating Dampf itself off");
+        SettingsFileChecks(home.Path);
         var model = NewModel();
         Check(model.IsSignIn, "a first start shows the station (the password, once)");
         var window = new DampfWindow(model, minimized: false);
@@ -417,6 +418,54 @@ internal static class DampfChecks
         Save(linuxWindow, output, "dampf-linux");
         linuxWindow.Close();
         Console.WriteLine("All Dampf checks passed.");
+    }
+
+    /// <summary>dampf-settings.json: where it is, what it says, and that Dampf leaves what someone changed in it alone.</summary>
+    private static void SettingsFileChecks(string root)
+    {
+        string folder = Path.Combine(root, "settings-checks");
+        Directory.CreateDirectory(folder);
+        var (file, data) = DampfSettings.Locate(folder);
+        Check(file == Path.Combine(folder, "dampf-settings.json") && data == Path.Combine(folder, ".dampf"), "the settings are a file next to Dampf, its other data in .dampf beside it");
+        Check(DampfSettings.Locate(null).File != file, "a development build keeps them in the user's app data");
+
+        Check(DampfSettings.ResolveFolder("Games", folder) == Path.Combine(folder, "Games")
+              && DampfSettings.ResolveFolder(Path.Combine(root, "Elsewhere"), folder) == Path.Combine(root, "Elsewhere")
+              && DampfSettings.ResolveFolder("~/Spiele", folder) == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Spiele"),
+            "gamesFolder is a folder next to Dampf, a full path, or one in the home folder (~)");
+
+        new DampfSettings().Save(file);
+        string text = File.ReadAllText(file);
+        Check(text.StartsWith("// Dampf's settings.", StringComparison.Ordinal) && text.Contains("\"gamesFolder\": \"Games\"", StringComparison.Ordinal)
+              && DampfSettings.TryLoad(file, out _)!.GamesFolder == "Games", "the file explains itself at the top, lists every setting, and reads back");
+
+        // Dampf reads the file before it changes something, so a change made in the file meanwhile stays.
+        var context = new ClientContext { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, Server = FakeServer.Address, ProgramDirectory = null };
+        var model = new DampfViewModel(context, file);
+        Check(model.Library == Path.Combine(folder, "Games"), "the games go into Games next to Dampf: " + model.Library);
+        File.WriteAllText(file, File.ReadAllText(file).Replace("\"gamesFolder\": \"Games\"", "\"gamesFolder\": \"D:\\\\Spiele\"", StringComparison.Ordinal));
+        model.UpdateGames = true;
+        var after = DampfSettings.TryLoad(file, out _)!;
+        Check(after.GamesFolder == @"D:\Spiele" && after.UpdateGames, "a setting changed in Dampf keeps what was changed in the file meanwhile");
+        Check(new DampfViewModel(context, file).Library == DampfSettings.ResolveFolder(@"D:\Spiele", folder), "and the next start uses the new games folder");
+
+        // A file with a typo is left alone, and Dampf says why.
+        File.WriteAllText(file, "{ \"gamesFolder\": \"Games\", oops }");
+        var broken = new DampfViewModel(context, file);
+        broken.Smoke = false;
+        Check(broken.SettingsProblem != null && File.ReadAllText(file) == "{ \"gamesFolder\": \"Games\", oops }", "a file that cannot be read is not overwritten, and Dampf says so: " + broken.SettingsProblem);
+
+        // The settings of an earlier Dampf (in app data) move next to Dampf once, so the password is not asked again.
+        string old = Path.Combine(root, "old-appdata", "settings.json");
+        new DampfSettings { Ticket = "abc", Server = FakeServer.Address.AbsoluteUri }.Save(old);
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(root, "old-appdata", "games", "lowbeam")).FullName, "settings.json"), "{ \"otherBuild\": \"win-x64\" }");
+        string moved = Path.Combine(root, "moved", "dampf-settings.json");
+        DampfSettings.MoveIn(old, moved, Path.Combine(root, "moved", ".dampf"));
+        Check(DampfSettings.Load(moved).Ticket == "abc" && File.Exists(Path.Combine(root, "moved", ".dampf", "games", "lowbeam", "settings.json")),
+            "an earlier Dampf's settings (and its games' choices) move next to Dampf");
+        new DampfSettings().Save(old);
+        DampfSettings.MoveIn(old, moved, Path.Combine(root, "moved", ".dampf"));
+        Check(DampfSettings.Load(moved).Ticket == "abc", "only once: the file next to Dampf wins after that");
     }
 
     /// <summary>The answer of api/dampf/games for one game, like the real server's.</summary>

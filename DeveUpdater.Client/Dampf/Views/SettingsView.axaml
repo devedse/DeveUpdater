@@ -101,9 +101,12 @@
           <TextBlock Classes="heading" Text="Where the games are" Margin="0" />
           <TextBlock Text="{Binding Library}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.9" />
           <TextBlock Classes="explain" Text="{Binding FreeSpaceText}" />
-          <TextBlock Classes="explain" Text="Every game goes into this folder next to Dampf, each in its own folder. Move Dampf, and the games are installed next to it." />
+          <TextBlock Classes="explain" Text="Every game goes into this folder, each in its own folder. To use another one, change gamesFolder in Dampf's settings file and start Dampf again. Games in the old folder are not moved: move them along yourself, or Dampf installs them again." />
+          <TextBlock Classes="explain" Text="{Binding SettingsFile, StringFormat='Settings file: {0}'}" />
           <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
             <Button Classes="iron" Content="Open folder" Command="{Binding OpenLibraryCommand}" ToolTip.Tip="Opens the folder with the games." />
+            <Button Classes="iron" Content="Open the settings file" Command="{Binding OpenSettingsFileCommand}"
+                    ToolTip.Tip="Opens dampf-settings.json (next to Dampf), with every setting, in your editor." />
           </StackPanel>
         </StackPanel>
       </c:Plate>

@@ -37,7 +37,8 @@ public interface IDampfView
 
 /// <summary>
 /// Dampf: every game on the server in one window. Sign in once with the server's Dampf password (the ticket is kept),
-/// then the list of games: each installs into its own folder in the library (by default a folder next to Dampf), and
+/// then the list of games: each installs into its own folder in the games folder (Games next to Dampf, or what
+/// dampf-settings.json says), and
 /// updates and starts like with its own downloader. One game updates at a time. Dampf itself updates when it starts
 /// (or says that it can).
 /// </summary>
@@ -45,6 +46,9 @@ public sealed partial class DampfViewModel : ObservableObject
 {
     private readonly ClientContext _context;
     private readonly string _settingsPath;
+    private readonly string _dataDirectory;
+    private readonly string _baseDirectory;
+    private string? _library;
     private readonly HttpMessageHandler? _handler;
     private readonly Func<ClientContext, MainViewModel> _newMain;
     private DampfSettings _settings;
@@ -52,18 +56,35 @@ public sealed partial class DampfViewModel : ObservableObject
     private DispatcherTimer? _refresh;
     private SelfUpdate.Update? _update;
 
-    /// <param name="settingsPath">Where Dampf's settings are (tests use their own).</param>
+    /// <param name="settingsPath">
+    /// Where Dampf's settings are (tests use their own; Dampf's other data and the games folder then go beside it).
+    /// Null: dampf-settings.json next to Dampf (see <see cref="DampfSettings.Locate"/>), with the settings of an
+    /// earlier Dampf moved in.
+    /// </param>
     /// <param name="newMain">Makes a game's downloader logic (tests give it their server).</param>
     public DampfViewModel(ClientContext context, string? settingsPath = null, HttpMessageHandler? handler = null, Func<ClientContext, MainViewModel>? newMain = null)
     {
         _context = context;
-        _settingsPath = settingsPath ?? DampfSettings.DefaultPath;
+        if (settingsPath == null)
+        {
+            string? program = SelfUpdate.Program is { } p ? Path.GetDirectoryName(p) : null;
+            (_settingsPath, _dataDirectory) = DampfSettings.Locate(program);
+            DampfSettings.MoveIn(DampfSettings.OldPath, _settingsPath, _dataDirectory);
+            _baseDirectory = program ?? _dataDirectory;
+        }
+        else
+        {
+            _settingsPath = settingsPath;
+            _dataDirectory = _baseDirectory = Path.GetDirectoryName(Path.GetFullPath(settingsPath))!;
+        }
+
         _handler = handler;
         _newMain = newMain ?? (c => new MainViewModel(c) { Handler = handler });
-        _settings = DampfSettings.Load(_settingsPath);
-        if (_settings.Server != context.Server.AbsoluteUri)
+        _settings = Scrub(DampfSettings.TryLoad(_settingsPath, out var problem) ?? new DampfSettings());
+        if (problem != null)
         {
-            _settings = _settings with { Ticket = null, Games = null, Selected = null };
+            SettingsProblem = $"{DampfSettings.FileName} could not be read ({problem}). Dampf leaves it as it is; fix it and start Dampf again.";
+            SignInProblem = SettingsProblem;
         }
 
         _page = DampfPage.SignIn; // every start begins at the station: the train leaves (after the password, the first time)
@@ -187,7 +208,7 @@ public sealed partial class DampfViewModel : ObservableObject
             using var server = NewServer();
             string ticket = await server.SignInAsync(Password, CancellationToken.None);
             Password = string.Empty;
-            Save(_settings with { Server = _context.Server.AbsoluteUri, Ticket = ticket });
+            Change(s => s with { Server = _context.Server.AbsoluteUri, Ticket = ticket });
             SoundBoard.Play(Sfx.TootToot);
             TrainLeaves?.Invoke();
             _ = LoadGamesAsync();
@@ -225,7 +246,7 @@ public sealed partial class DampfViewModel : ObservableObject
             game.PressCommand.Execute(null); // stops it
         }
 
-        Save(_settings with { Ticket = null });
+        Change(s => s with { Ticket = null });
         Games.Clear();
         Selected = null;
         Page = DampfPage.SignIn;
@@ -310,7 +331,7 @@ public sealed partial class DampfViewModel : ObservableObject
             }
             catch (WrongPasswordException e)
             {
-                Save(_settings with { Ticket = null });
+                Change(s => s with { Ticket = null });
                 Games.Clear();
                 SignInProblem = e.Message + " Ask for the new one.";
                 Page = DampfPage.SignIn;
@@ -324,7 +345,7 @@ public sealed partial class DampfViewModel : ObservableObject
             var known = list?.Select(a => new KnownGame { Name = a.Name, DisplayName = a.DisplayName }).ToList() ?? _settings.Games?.ToList() ?? [];
             if (list != null)
             {
-                Save(_settings with { Games = known });
+                Change(s => s with { Games = known });
             }
 
             Merge(known, list);
@@ -401,12 +422,12 @@ public sealed partial class DampfViewModel : ObservableObject
         InstallDirectoryOverride = Path.Combine(Library, game.Name),
         ProgramDirectory = null,
         Arguments = [],
-        SettingsPath = Path.Combine(Path.GetDirectoryName(_settingsPath)!, "games", game.Name, "settings.json"),
+        SettingsPath = Path.Combine(_dataDirectory, "games", game.Name, "settings.json"),
     };
 
     private async Task LoadArtAsync(GameViewModel game)
     {
-        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(Path.GetDirectoryName(_settingsPath)!, "icons"), _handler, CancellationToken.None);
+        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, CancellationToken.None);
         if (icon != null)
         {
             game.Icon = icon;
@@ -418,7 +439,7 @@ public sealed partial class DampfViewModel : ObservableObject
     {
         if (value != null && value.Name != _settings.Selected)
         {
-            Save(_settings with { Selected = value.Name });
+            Change(s => s with { Selected = value.Name });
         }
     }
 
@@ -559,7 +580,7 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             if (value != _settings.Tray)
             {
-                Save(_settings with { Tray = value });
+                Change(s => s with { Tray = value });
                 OnPropertyChanged();
                 View?.TrayChanged(value);
             }
@@ -588,7 +609,7 @@ public sealed partial class DampfViewModel : ObservableObject
             }
 
             SettingsProblem = null;
-            Save(_settings with { StartWithSystem = value });
+            Change(s => s with { StartWithSystem = value });
             OnPropertyChanged();
         }
     }
@@ -600,7 +621,7 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             if (value != _settings.UpdateGames)
             {
-                Save(_settings with { UpdateGames = value });
+                Change(s => s with { UpdateGames = value });
                 OnPropertyChanged();
                 if (value)
                 {
@@ -617,7 +638,7 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             if (value != _settings.UpdateDampf)
             {
-                Save(_settings with { UpdateDampf = value });
+                Change(s => s with { UpdateDampf = value });
                 OnPropertyChanged();
             }
         }
@@ -639,7 +660,7 @@ public sealed partial class DampfViewModel : ObservableObject
                 SoundBoard.Play(Sfx.SadToot); // still on for this one
             }
 
-            Save(_settings with { Sound = value });
+            Change(s => s with { Sound = value });
             ApplySound();
             OnPropertyChanged();
             OnPropertyChanged(nameof(SoundTip));
@@ -664,7 +685,7 @@ public sealed partial class DampfViewModel : ObservableObject
             double v = Math.Clamp(value / 100, 0, 1);
             if (Math.Abs(v - _settings.Volume) > 0.001)
             {
-                Save(_settings with { Volume = v });
+                Change(s => s with { Volume = v });
                 ApplySound();
                 OnPropertyChanged();
             }
@@ -678,7 +699,7 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             if (value != _settings.Smoke)
             {
-                Save(_settings with { Smoke = value });
+                Change(s => s with { Smoke = value });
                 OnPropertyChanged();
             }
         }
@@ -689,16 +710,14 @@ public sealed partial class DampfViewModel : ObservableObject
     private string? _settingsProblem;
 
     /// <summary>
-    /// Where games go: the "Games" folder next to Dampf, each game in its own folder in it. A development build uses
-    /// %LOCALAPPDATA%\Dampf\Games.
+    /// Where games go, each in its own folder: the settings file's gamesFolder ("Games" next to Dampf, or a full path);
+    /// read when Dampf starts. Tests set their own.
     /// </summary>
-    public static string DefaultLibrary
-        => SelfUpdate.Program is { } program && Path.GetDirectoryName(program) is { } here
-            ? Path.Combine(here, "Games")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Dampf", "Games");
-
-    /// <summary>The folder games go into (tests use their own).</summary>
-    public string Library { get; init; } = DefaultLibrary;
+    public string Library
+    {
+        get => _library ??= DampfSettings.ResolveFolder(_settings.GamesFolder, _baseDirectory);
+        init => _library = value;
+    }
 
     /// <summary>"182 GB free" on the library's drive.</summary>
     public string FreeSpaceText
@@ -738,14 +757,54 @@ public sealed partial class DampfViewModel : ObservableObject
         SoundBoard.Volume = _settings.Volume;
     }
 
-    private void Save(DampfSettings settings)
+    /// <summary>
+    /// Changes the settings: reads the file first (so what someone changed in it meanwhile stays), changes only this,
+    /// and saves. A file that cannot be read is left alone (the change then lasts until Dampf closes).
+    /// </summary>
+    private void Change(Func<DampfSettings, DampfSettings> change)
     {
-        bool ticket = settings.Ticket != _settings.Ticket;
-        _settings = settings;
-        settings.Save(_settingsPath);
-        if (ticket)
+        var before = _settings;
+        var onDisk = DampfSettings.TryLoad(_settingsPath, out var problem);
+        if (problem != null)
+        {
+            _settings = change(_settings);
+            SettingsProblem = $"{DampfSettings.FileName} could not be read ({problem}), so Dampf leaves it as it is; this change lasts until Dampf closes.";
+        }
+        else
+        {
+            _settings = change(onDisk is { } read ? Scrub(read) : _settings);
+            _settings.Save(_settingsPath);
+        }
+
+        if (before.Ticket != _settings.Ticket)
         {
             OnPropertyChanged(nameof(NeedsPassword));
+        }
+    }
+
+    /// <summary>A sign-in (and list of games) for another server does not count here.</summary>
+    private DampfSettings Scrub(DampfSettings settings)
+        => settings.Server == _context.Server.AbsoluteUri ? settings : settings with { Ticket = null, Games = null, Selected = null };
+
+    /// <summary>The settings file (next to Dampf).</summary>
+    public string SettingsFile => _settingsPath;
+
+    /// <summary>Opens the settings file in the system's editor for it.</summary>
+    [RelayCommand]
+    private void OpenSettingsFile()
+    {
+        try
+        {
+            if (!File.Exists(_settingsPath))
+            {
+                _settings.Save(_settingsPath);
+            }
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_settingsPath) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            SettingsProblem = "The settings file could not be opened: " + e.Message;
         }
     }
 
