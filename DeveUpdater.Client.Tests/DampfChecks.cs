@@ -171,6 +171,30 @@ internal static class DampfChecks
         SettingsFileChecks(home.Path);
         OneDampfChecks();
         TrailerChecks(home.Path);
+        // Started with the system into the tray, then opened from the tray: it stays open (it hid itself again at once).
+        {
+            var tray = new DampfViewModel(context, Path.Combine(home.Path, "tray", "dampf-settings.json"), fake) { Library = library };
+            tray.Tray = true;
+            var hidden = new DampfWindow(tray, minimized: true);
+            hidden.Show();
+            for (int i = 0; i < 20; i++)
+            {
+                Pump();
+            }
+
+            Check(!hidden.IsVisible, "started with the system (and the tray on): in the tray, no window");
+            hidden.ShowAgain();
+            for (int i = 0; i < 40; i++)
+            {
+                Pump();
+            }
+
+            Check(hidden.IsVisible && hidden.InUse, "opened from the tray: the window shows, and stays");
+            tray.Tray = false;
+            tray.Stop();
+            hidden.Hide(); // (not closed: closing Dampf's window shuts its sound down, for the rest of these checks too)
+        }
+
         var model = NewModel();
         Check(model.IsSignIn, "a first start shows the station (the password, once)");
         var window = new DampfWindow(model, minimized: false);

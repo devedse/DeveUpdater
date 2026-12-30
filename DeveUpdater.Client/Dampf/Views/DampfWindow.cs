@@ -35,19 +35,29 @@ public sealed class DampfWindow : Window, IDampfView
         Content = View;
         model.View = this;
         TrayChanged(model.Tray);
-        if (minimized)
+        if (minimized && !model.Tray)
         {
-            if (model.Tray)
-            {
-                Opened += (_, _) => Hide();
-            }
-            else
-            {
-                WindowState = WindowState.Minimized;
-            }
+            WindowState = WindowState.Minimized;
         }
 
-        Opened += async (_, _) => await model.StartAsync();
+        // Only the first time it opens (it opens again every time it is shown from the tray): started with the system and
+        // the tray on, straight into the tray; and Dampf starts (the train, the games, its own update) once.
+        bool opened = false;
+        Opened += async (_, _) =>
+        {
+            if (opened)
+            {
+                return;
+            }
+
+            opened = true;
+            if (minimized && model.Tray)
+            {
+                Hide();
+            }
+
+            await model.StartAsync();
+        };
         Activated += (_, _) => model.Looked(); // what happened to the game shown counts as seen (after a moment)
         model.PropertyChanged += (_, e) =>
         {
