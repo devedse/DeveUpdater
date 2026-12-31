@@ -29,9 +29,9 @@ services:
       - ./data:/data                                   # incoming/ (your builds), apps/ and server/ (the server's)
     environment:
       PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into Dampf)
-      ADMIN_PASSWORD: "change-me"                      # protects the dashboard (use another one than Dampf's)
+      ADMIN_PASSWORD: "change-me"                      # only yours: the dashboard (hiding and showing games)
+      UPLOADER_PASSWORD: "change-me-too"               # for whoever uploads builds (deveupdater upload)
       DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf; without it no game shows
-      HIDDEN_GAMES_PASSWORD: "night-train"             # optional: for the games you hide from players
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long
 ```
 
@@ -75,16 +75,26 @@ Dampf itself is public: its page, its icon and its downloads. The Dampf password
 has it can see and download the games, nothing more. Changing it signs every Dampf out (it asks for the new one).
 Without `DAMPF_PASSWORD` nobody can sign in, so no game can be seen. No game can be called `dampf`.
 
+### Three passwords
+
+- `ADMIN_PASSWORD`: only yours. The dashboard (the web UI) and everything in it, such as hiding games and showing
+  them again. It works for uploads too.
+- `UPLOADER_PASSWORD`: for whoever uploads builds (`deveupdater upload`): uploads, and a game's name, program, icon,
+  sound and ignore list. Not the dashboard. Without it, uploads take the admin password (without either they are off).
+- `DAMPF_PASSWORD`: the players', in Dampf.
+
+Give them three different passwords; the dashboard warns when two are the same.
+
 ### Hidden games
 
 A game can be hidden from players: **Hide from players** on its card in the dashboard, or `deveupdater upload --hidden
-yes` (set before the upload starts, so a new game is never seen; `--hidden no` shows it again), or `"hidden": true` in
-its `settings.json`. A hidden game is gone from every Dampf at once, and with the Dampf password the server says nothing
-about it (as if it does not exist). It is only for the third password, `HIDDEN_GAMES_PASSWORD`: Dampf has a hidden mode
-that asks for it once (the dashboard says how to open it), then shows the hidden games too, marked, in a look of its
-own, until it is switched back; it stays on when Dampf starts again. The admin always sees every game. Without
-`HIDDEN_GAMES_PASSWORD`, hidden games are only seen in the dashboard. Changing it switches every Dampf back to the
-normal games (they ask for the new one next time).
+yes` (set before the upload starts, so a new game is never seen), or `"hidden": true` in its `settings.json`. It leaves
+the list in every Dampf at once. Showing it again is the admin's: **Show to players** in the dashboard, or
+`--hidden no` with the admin password (the uploader password cannot).
+
+Hidden is about what Dampf's list shows, not about who may have the game: Dampf has a hidden mode, which shows the
+hidden games too, marked, in a look of its own. It stays on (also when Dampf starts again) until it is switched back;
+the dashboard says how to switch it.
 
 Before Dampf, every game had a downloader of its own (from `http://server:8080/get/mygame`). Those are retired: that
 page now leads to Dampf's, and an installed one that looks for its update gets Dampf and turns into it (same file
@@ -149,7 +159,7 @@ or from the [latest release](https://github.com/devedse/DeveUpdater/releases/lat
 it is itself. Then:
 
 ```bash
-deveupdater upload --server https://updates.example.com --app mygame --dir path/to/build --password <ADMIN_PASSWORD>
+deveupdater upload --server https://updates.example.com --app mygame --dir path/to/build --password <UPLOADER_PASSWORD>
 ```
 
 Without `--dir` it uploads the current folder. `deveupdater` itself and any `.deveupdater` folder are left out, so it
@@ -174,7 +184,7 @@ line it asks for it (or set `DEVEUPDATER_PASSWORD`).
   game's program. They are saved in the game's `settings.json`, `icon.ico` and `sound.wav` on the server (below),
   which can also be put there by hand.
 
-It needs `ADMIN_PASSWORD` on the server; without it, uploads are switched off. A reverse proxy in front must allow
+It needs `UPLOADER_PASSWORD` (or `ADMIN_PASSWORD`) on the server; without either, uploads are switched off. A reverse proxy in front must allow
 request bodies of 16 MB (nginx: `client_max_body_size`).
 
 ## A build per system
@@ -247,9 +257,9 @@ Environment variables (all optional):
 | Variable | Default | |
 |---|---|---|
 | `PUBLIC_BASE_URL` | the request's address | Address players use; it goes into Dampf when it is downloaded. |
-| `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
+| `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Only yours: the dashboard (the web UI), hiding games and showing them again; uploads too. |
+| `UPLOADER_PASSWORD` / `UPLOADER_PASSWORD_FILE` | none | For whoever uploads builds; not the dashboard, and it can hide a game but not show it again. |
 | `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games; without it no game can be seen. |
-| `HIDDEN_GAMES_PASSWORD` / `HIDDEN_GAMES_PASSWORD_FILE` | none | The third password: Dampf shows the hidden games only with this one (see Hidden games). |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
 

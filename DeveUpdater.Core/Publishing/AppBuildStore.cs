@@ -19,8 +19,8 @@ public sealed record AppSettings
     public string? Arguments { get; init; }
 
     /// <summary>
-    /// Hidden from players: Dampf shows the game only with the password for hidden games (HIDDEN_GAMES_PASSWORD); for
-    /// everyone else it does not exist. For the whole game (not per system).
+    /// Hidden from players: Dampf shows the game only in its hidden mode (K, F and C together). For the whole game (not
+    /// per system). Whoever uploads can hide a game; only the admin shows it again.
     /// </summary>
     public bool? Hidden { get; init; }
 

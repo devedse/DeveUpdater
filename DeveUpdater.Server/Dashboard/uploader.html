@@ -75,6 +75,9 @@ change them).</p>
   <li><b>--sound</b>: the game's own sound, which Dampf plays right after its toot when the game is installed or
     updated: a <code class="i">.wav</code> file of at most 15 seconds (in Audacity: File, Export, Export as WAV).
     <code class="i">--sound none</code> removes it again.</li>
+  <li><b>--hidden yes</b>: players don't see the game in their list (Dampf shows it only in its hidden mode). Give it
+    with the first upload of a game that is not for everyone yet: it is hidden before anything is sent, so nobody sees
+    it come in. Only the server's admin can show it to everyone later.</li>
 </ul>
 <div class="label">Only the sound (nothing else changes)</div>
 <div class="cmd"><code>.\deveupdater.exe upload --server {{server}} --app NAME --sound jingle.wav --password ******</code><button data-copy>Copy</button></div>

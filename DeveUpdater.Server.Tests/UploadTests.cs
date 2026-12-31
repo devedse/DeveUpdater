@@ -75,18 +75,19 @@ public sealed class UploadTests
     }
 
     [TestMethod]
-    public async Task AnUpload_CanHideANewGame_BeforeAnyPlayerSeesIt()
+    public async Task AnUpload_CanHideANewGame_BeforeAnyPlayerSeesIt_ButOnlyTheAdminShowsItAgain()
     {
-        using var host = new TestServerHost(password: Password);
+        const string Uploader = "porter";
+        using var host = new TestServerHost(password: Password, uploaderPassword: Uploader);
         using var build = new TestFolder();
         build.Write("Hush.exe", TestFolder.Random(5000, 4));
         var seen = new List<string>();
-        BuildUploader Upload(bool hidden) => new(new UploadOptions
+        BuildUploader Upload(bool hidden, string password = Uploader) => new(new UploadOptions
         {
             Server = host.Factory.Server.BaseAddress,
             App = "hush",
             Platform = "win-x64",
-            Password = Password,
+            Password = password,
             Folder = build.Path,
             Handler = new Watching(host.Factory.Server.CreateHandler(), async () =>
             {
@@ -109,10 +110,17 @@ public sealed class UploadTests
         Assert.AreEqual(0, seen.Count, "players never saw it: " + string.Join(", ", seen));
         using (var uploader = Upload(hidden: false))
         {
-            await uploader.UploadAsync();
+            var refused = await Assert.ThrowsExactlyAsync<UpdateException>(() => uploader.UploadAsync());
+            StringAssert.Contains(refused.Message, "Only the server's admin");
         }
 
-        Assert.IsFalse(host.Catalog.FindGame("hush")!.Hidden, "--hidden no shows it again");
+        Assert.IsTrue(host.Catalog.FindGame("hush")!.Hidden, "whoever uploads cannot show it again");
+        using (var admin = Upload(hidden: false, password: Password))
+        {
+            await admin.UploadAsync();
+        }
+
+        Assert.IsFalse(host.Catalog.FindGame("hush")!.Hidden, "the admin can (--hidden no with the admin password)");
     }
 
     /// <summary>Runs <paramref name="look"/> after every request that goes through (to look at the server meanwhile).</summary>

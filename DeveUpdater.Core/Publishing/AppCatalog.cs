@@ -115,7 +115,7 @@ public sealed class GameView
 
     public string DisplayName => Main.DisplayName;
 
-    /// <summary>Hidden from players: only Dampf with the password for hidden games, and the admin, see it.</summary>
+    /// <summary>Hidden from players: Dampf shows it only in its hidden mode (K, F and C together).</summary>
     public bool Hidden => Slots.Any(s => s.Hidden); // (they all read the same settings.json; any says so: hidden)
 
     /// <summary>Something wrong with the app's incoming folder (files outside the system folders), or null.</summary>
@@ -239,19 +239,6 @@ public sealed partial class AppCatalog
                     .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
             }
-        }
-    }
-
-    /// <summary>
-    /// Whether <paramref name="name"/> (a game, or "{game}@{system}") is a hidden game, whatever the case it is written
-    /// in (so no way of writing it gets around that).
-    /// </summary>
-    public bool IsHidden(string name)
-    {
-        string game = Platforms.SplitSlotKey(name).Game;
-        lock (_lock)
-        {
-            return _apps.Values.Any(a => a.Hidden && a.Game.Equals(game, StringComparison.OrdinalIgnoreCase));
         }
     }
 

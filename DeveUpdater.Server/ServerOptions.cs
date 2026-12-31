@@ -13,7 +13,8 @@ namespace DeveUpdater.Server;
 /// SETTLE_SECONDS           60            how long incoming/{app} must be unchanged before it is published
 /// SCAN_INTERVAL_SECONDS    5             how often incoming/ is looked at
 /// BLOCK_SIZE               64KiB         block size of new builds (changing it changes every fingerprint)
-/// ADMIN_PASSWORD(_FILE)    (none)        protects the dashboard
+/// ADMIN_PASSWORD(_FILE)    (none)        the web UI (the dashboard: hiding and showing games), only for the server's owner
+/// UPLOADER_PASSWORD(_FILE) (none)        uploads (deveupdater upload); without it (and the admin's) uploads are off
 /// DAMPF_PASSWORD(_FILE)    (none)        the password players enter once in Dampf (the app with every game) to see the games
 /// DAMPF_DIR                (in image)    Dampf, prebuilt per system: {dir}/{rid}/Dampf(.exe), and version.txt
 /// UPLOADER_DIR             (in image)    the command line tool per system, {dir}/{rid}/deveupdater(.exe), offered for download
@@ -31,6 +32,10 @@ public sealed class ServerOptions
 
     public int BlockSize { get; init; } = BuildIndex.DefaultBlockSize;
 
+    /// <summary>
+    /// ADMIN_PASSWORD: the web UI (the dashboard: hiding games and showing them again, everything there), only for the
+    /// server's owner; it works for uploads too.
+    /// </summary>
     public string? AdminPassword { get; init; }
 
     /// <summary>
@@ -40,10 +45,11 @@ public sealed class ServerOptions
     public string? DampfPassword { get; init; }
 
     /// <summary>
-    /// HIDDEN_GAMES_PASSWORD: the third password, for the games that are hidden from players. Dampf shows those only with
-    /// this one (it asks for it in its hidden mode); null: only the admin sees hidden games.
+    /// UPLOADER_PASSWORD: for whoever uploads builds (deveupdater upload): uploads and a game's name, program, icon,
+    /// sound and ignore list, and hiding a game, but not showing a hidden one again, nor the web UI. The admin password
+    /// works for uploads too.
     /// </summary>
-    public string? HiddenGamesPassword { get; init; }
+    public string? UploaderPassword { get; init; }
 
     /// <summary>DAMPF_DIR: Dampf, built for every system with the server's image (see <see cref="DownloaderBuilder"/>).</summary>
     public string DampfDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "dampf");
@@ -84,7 +90,7 @@ public sealed class ServerOptions
             BlockSize = ParseSize(config["BLOCK_SIZE"] ?? "64KiB"),
             AdminPassword = password,
             DampfPassword = Secret(config, "DAMPF_PASSWORD"),
-            HiddenGamesPassword = Secret(config, "HIDDEN_GAMES_PASSWORD"),
+            UploaderPassword = Secret(config, "UPLOADER_PASSWORD"),
             DampfDirectory = config["DAMPF_DIR"] is { Length: > 0 } dampf ? dampf : Path.Combine(AppContext.BaseDirectory, "dampf"),
             DownloaderRids = (config["DOWNLOADER_RIDS"] ?? "win-x64,linux-x64").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             UploaderDirectory = config["UPLOADER_DIR"] is { Length: > 0 } uploader ? uploader : Path.Combine(AppContext.BaseDirectory, "uploader"),

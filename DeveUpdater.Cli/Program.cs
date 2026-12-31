@@ -35,7 +35,7 @@ public static class Program
                                      (Game.exe, Game.x86_64). A PC gets the build for its system.
                                      check, update: install the build for another system than this PC's ({Platforms.Current})
         --force                      upload: also when --platform and the game's program disagree
-        --password PASSWORD          upload: the server's ADMIN_PASSWORD. Better: set DEVEUPDATER_PASSWORD, or leave
+        --password PASSWORD          upload: the server's UPLOADER_PASSWORD. Better: set DEVEUPDATER_PASSWORD, or leave
                                      both out and type it when asked (on the command line it shows in the process
                                      list and the shell history)
         --dampf-password PASSWORD    check, update: the server's Dampf password (the games are only for Dampf).
@@ -51,9 +51,10 @@ public static class Program
         --ignore-file FILE           upload: the game's ignore list: files the game writes while it runs (saves,
                                      settings, logs), never part of the build nor touched on players' PCs. Without
                                      it, a .dupignore at the top of BUILD is used (and is not part of the build)
-        --hidden yes|no              upload: hide the game from players (yes), or show it again (no). A hidden game
-                                     is only in Dampf with the server's HIDDEN_GAMES_PASSWORD. Set before the
-                                     upload starts, so a new game is never seen. Without it: as it is
+        --hidden yes|no              upload: hide the game from players (yes): Dampf shows it only in its hidden
+                                     mode. Set before the upload starts, so a new game is never seen. Showing a
+                                     hidden game again (no) is for the server's admin only (the ADMIN_PASSWORD,
+                                     or the dashboard). Without it: as it is
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -62,7 +63,7 @@ public static class Program
         verify   reads every installed file and reports damaged and missing ones (and files the
                  downloader did not install); repairs nothing, needs no server (exit code 3 on problems)
         upload   makes BUILD (default: the current folder) the server's new build of NAME, sending only
-                 what the server does not have yet. It needs the server's ADMIN_PASSWORD: set the
+                 what the server does not have yet. It needs the server's UPLOADER_PASSWORD: set the
                  DEVEUPDATER_PASSWORD environment variable, or type it when asked.
                  deveupdater itself and .deveupdater folders are left out.
 
@@ -548,7 +549,7 @@ public static class Program
 
         if (string.IsNullOrEmpty(password))
         {
-            Console.Error.WriteLine("The server's ADMIN_PASSWORD is needed: set the DEVEUPDATER_PASSWORD environment variable (or use --password).");
+            Console.Error.WriteLine("The server's UPLOADER_PASSWORD is needed: set the DEVEUPDATER_PASSWORD environment variable (or use --password).");
             return 2;
         }
 
@@ -576,7 +577,7 @@ public static class Program
 
         if (hidden is { } hide && !dryRun)
         {
-            Console.WriteLine(hide ? $"{app} is hidden from players: only Dampf with the password for hidden games shows it." : $"{app} is shown to every player.");
+            Console.WriteLine(hide ? $"{app} is hidden from players: Dampf shows it only in its hidden mode." : $"{app} is shown to every player.");
         }
         string what = $"the {Platforms.Label(platform)} build of {app}";
         Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");
@@ -646,7 +647,7 @@ public static class Program
         s_askingPassword = true;
         try
         {
-            Console.Error.Write("The server's ADMIN_PASSWORD (not shown): ");
+            Console.Error.Write("The server's UPLOADER_PASSWORD (not shown): ");
             var typed = new System.Text.StringBuilder();
             for (var key = Console.ReadKey(intercept: true); key.Key != ConsoleKey.Enter; key = Console.ReadKey(intercept: true))
             {

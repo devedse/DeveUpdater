@@ -9,6 +9,7 @@ services:
       - ./data:/data                                   # incoming/ (your builds), apps/ and server/ (the server's)
     environment:
       PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (put into Dampf)
-      ADMIN_PASSWORD: "change-me"                      # protects the dashboard (use another one than Dampf's)
+      ADMIN_PASSWORD: "change-me"                      # only yours: the dashboard (hiding and showing games)
+      UPLOADER_PASSWORD: "change-me-too"               # for whoever uploads builds (deveupdater upload)
       DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf; without it no game shows
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long

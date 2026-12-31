@@ -4,7 +4,6 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DeveUpdater.Client.Dampf.Controls;
 using DeveUpdater.Client.Dampf.Sound;
@@ -29,20 +28,6 @@ public sealed partial class DampfView : UserControl
     {
         InitializeComponent();
         DampfLook.Apply(this, secret: false);
-        DampfLook.Apply(HiddenCard, secret: true); // the password card: a peek at hidden mode's look
-        HiddenBox.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter && _model?.UnlockHiddenCommand.CanExecute(null) == true)
-            {
-                _model.UnlockHiddenCommand.Execute(null);
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Escape)
-            {
-                _model?.CancelHiddenCommand.Execute(null);
-                e.Handled = true;
-            }
-        };
         AddHandler(Button.ClickEvent, (_, _) => SoundBoard.Play(Sfx.Click, 0.6), RoutingStrategies.Bubble, handledEventsToo: true);
 
         // A switch flips with a clack and a puff.
@@ -79,7 +64,6 @@ public sealed partial class DampfView : UserControl
             _model.Launched -= OnLaunched;
             _model.PropertyChanged -= OnModelChanged;
             _model.HiddenSwitching -= OnHiddenSwitching;
-            _model.HiddenRefused -= OnHiddenRefused;
         }
 
         _model = DataContext as DampfViewModel;
@@ -89,7 +73,6 @@ public sealed partial class DampfView : UserControl
             _model.Launched += OnLaunched;
             _model.PropertyChanged += OnModelChanged;
             _model.HiddenSwitching += OnHiddenSwitching;
-            _model.HiddenRefused += OnHiddenRefused;
             Switch.Release();
             DampfLook.Apply(this, _model.ShowsHidden); // as it was left (hidden mode stays on until switched back)
             Smoke.IsOn = _model.Smoke;
@@ -171,15 +154,6 @@ public sealed partial class DampfView : UserControl
             case nameof(DampfViewModel.ShowsHidden):
                 ShowLook(_model!.ShowsHidden);
                 break;
-            case nameof(DampfViewModel.AskingHiddenPassword):
-                if (_model!.AskingHiddenPassword)
-                {
-                    Juice.Pop(HiddenCard, 0.82, 0.45);
-                    Juice.Rise(HiddenAsk, 0, 0.2);
-                    Dispatcher.UIThread.Post(() => HiddenBox.Focus(), DispatcherPriority.Background);
-                }
-
-                break;
         }
     }
 
@@ -249,11 +223,6 @@ public sealed partial class DampfView : UserControl
         _down.Clear();
         _chordDone = false;
     }
-
-    /// <summary>A click next to the card: never mind.</summary>
-    private void OnShadePressed(object? sender, PointerPressedEventArgs e) => _model?.CancelHiddenCommand.Execute(null);
-
-    private void OnHiddenRefused() => Juice.Shake(HiddenCard, 10, 0.5);
 
     /// <summary>Hidden mode is about to go on or off: a picture of the window as it looks now, to take away with a wave.</summary>
     private void OnHiddenSwitching(bool toSecret) => Switch.Hold(Deck);

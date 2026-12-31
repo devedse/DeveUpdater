@@ -63,8 +63,8 @@ public sealed record AppInfo
     public string? Sound { get; init; }
 
     /// <summary>
-    /// Hidden from players: only Dampf with the password for hidden games (and the admin) sees the game. Only in the
-    /// list for those.
+    /// Hidden from players: Dampf shows the game only in its hidden mode (K, F and C). In Dampf's list only when it asks
+    /// for hidden games too (?all=true).
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Hidden { get; init; }
@@ -155,7 +155,6 @@ public sealed record Branding
 /// <remarks>
 /// <code>
 /// POST api/dampf/sign-in                ← DampfSignIn → DampfTicket; 401 wrong password; 503 no DAMPF_PASSWORD set
-/// POST api/dampf/hidden-games/sign-in   ← DampfSignIn with HIDDEN_GAMES_PASSWORD → DampfTicket that shows hidden games too
 /// GET  api/dampf/games?platform={system}  with "Authorization: Bearer {ticket}" → AppInfo per game (401: sign in again)
 /// GET  api/apps/dampf/downloader/{rid}/info, download/dampf/{rid}: Dampf itself, as for a game's downloader
 /// </code>
@@ -173,14 +172,6 @@ public static class Dampf
     /// </summary>
     public static string TicketFor(string password)
         => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password), "Dampf ticket"u8));
-
-    /// <summary>
-    /// The ticket for the password for hidden games (HIDDEN_GAMES_PASSWORD): it shows every game, the hidden ones too.
-    /// Made differently from <see cref="TicketFor"/>, so the same password for both would still not show hidden games
-    /// to whoever signs in with the Dampf password.
-    /// </summary>
-    public static string HiddenTicketFor(string password)
-        => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password), "Dampf ticket for hidden games"u8));
 }
 
 /// <summary>Dampf's sign-in: the server's Dampf password.</summary>

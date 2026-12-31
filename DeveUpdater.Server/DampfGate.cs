@@ -7,9 +7,8 @@ namespace DeveUpdater.Server;
 
 /// <summary>
 /// Dampf's way in: checks the Dampf password (DAMPF_PASSWORD) at sign-in, hands out its ticket, and checks the ticket
-/// that comes with every list of games. The password for hidden games (HIDDEN_GAMES_PASSWORD) works the same way, with
-/// a ticket of its own that shows the hidden games too. A wrong password costs a second, and an address that keeps
-/// guessing is told to wait (<see cref="MaxWrongTries"/> per <see cref="Window"/>, both passwords together).
+/// that comes with every list of games. A wrong password costs a second, and an address that keeps guessing is told
+/// to wait (<see cref="MaxWrongTries"/> per <see cref="Window"/>).
 /// </summary>
 public sealed class DampfGate(ServerOptions options)
 {
@@ -28,19 +27,6 @@ public sealed class DampfGate(ServerOptions options)
     /// <summary>Whether Dampf can sign in at all: the server has a Dampf password.</summary>
     public bool Enabled => options.DampfPassword != null;
 
-    /// <summary>What a request may see of the games.</summary>
-    public enum Access
-    {
-        /// <summary>No (valid) ticket: nothing.</summary>
-        None,
-
-        /// <summary>The Dampf password's ticket: every game except the hidden ones.</summary>
-        Players,
-
-        /// <summary>The ticket of the password for hidden games (or the admin): every game.</summary>
-        AllGames,
-    }
-
     public enum Outcome
     {
         /// <summary>The right password: here is the ticket.</summary>
@@ -56,13 +42,10 @@ public sealed class DampfGate(ServerOptions options)
         TooMany,
     }
 
-    /// <summary>
-    /// Checks <paramref name="password"/> for a sign-in from <paramref name="address"/>: the Dampf password, or with
-    /// <paramref name="hiddenGames"/> the password for hidden games.
-    /// </summary>
-    public async Task<(Outcome Outcome, string? Ticket)> SignInAsync(string password, string address, CancellationToken token, bool hiddenGames = false)
+    /// <summary>Checks <paramref name="password"/> for a sign-in from <paramref name="address"/>.</summary>
+    public async Task<(Outcome Outcome, string? Ticket)> SignInAsync(string password, string address, CancellationToken token)
     {
-        if ((hiddenGames ? options.HiddenGamesPassword : options.DampfPassword) is not { } right)
+        if (options.DampfPassword is not { } right)
         {
             return (Outcome.NoPassword, null);
         }
@@ -75,7 +58,7 @@ public sealed class DampfGate(ServerOptions options)
 
         if (SameText(password, right))
         {
-            return (Outcome.Signed, hiddenGames ? Dampf.HiddenTicketFor(right) : Dampf.TicketFor(right));
+            return (Outcome.Signed, Dampf.TicketFor(right));
         }
 
         NoteWrong(address, now);
@@ -102,41 +85,14 @@ public sealed class DampfGate(ServerOptions options)
             && !(Is(3, "downloader") || (Is(3, "downloaders") && parts.Length == 4));
     }
 
-    /// <summary>
-    /// The game a route of a game (see <see cref="IsGameRoute"/>) is about, as written in the path (maybe
-    /// "{game}@{system}"); null for other routes.
-    /// </summary>
-    public static string? GameOf(PathString path)
-    {
-        if (!IsGameRoute(path))
-        {
-            return null;
-        }
-
-        string[] parts = (path.Value ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return parts[0].Equals("icon", StringComparison.OrdinalIgnoreCase) ? parts[1] : parts[2];
-    }
-
-    /// <summary>
-    /// What the request may see: "Authorization: Bearer {ticket}" with the ticket of the current Dampf password
-    /// (<see cref="Access.Players"/>) or of the password for hidden games (<see cref="Access.AllGames"/>).
-    /// </summary>
-    public Access AccessOf(HttpContext context)
+    /// <summary>Whether the request carries "Authorization: Bearer {ticket}" with the ticket of the current Dampf password.</summary>
+    public bool IsSignedIn(HttpContext context)
     {
         string header = context.Request.Headers.Authorization.ToString();
-        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-        {
-            return Access.None;
-        }
-
-        string ticket = header[7..].Trim();
-        return options.HiddenGamesPassword is { } hidden && SameText(ticket, Dampf.HiddenTicketFor(hidden)) ? Access.AllGames
-            : options.DampfPassword is { } password && SameText(ticket, Dampf.TicketFor(password)) ? Access.Players
-            : Access.None;
+        return options.DampfPassword is { } password
+            && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            && SameText(header[7..].Trim(), Dampf.TicketFor(password));
     }
-
-    /// <summary>Whether the request carries the ticket of the Dampf password or of the password for hidden games.</summary>
-    public bool IsSignedIn(HttpContext context) => AccessOf(context) != Access.None;
 
     /// <summary>Compares in constant time (hashes first, so the length does not show either).</summary>
     private static bool SameText(string given, string expected)

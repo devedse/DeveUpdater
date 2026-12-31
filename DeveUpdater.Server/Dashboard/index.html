@@ -190,10 +190,8 @@ function storageOf(a) {
   return disk + saved;
 }
 
-// Who sees a hidden game: Dampf with the password for hidden games (K, F and C together in Dampf), and this dashboard.
-const hiddenTip = (model) => model.hiddenGamesPasswordSet
-  ? 'Only Dampf with the password for hidden games sees it: press K, F and C together in Dampf and enter that password.'
-  : 'Nobody sees it in Dampf yet: set HIDDEN_GAMES_PASSWORD, then press K, F and C together in Dampf and enter it.';
+// Who sees a hidden game: Dampf in its hidden mode (K, F and C together), and this dashboard.
+const hiddenTip = () => 'Dampf shows it only in its hidden mode (K, F and C pressed together in Dampf). Only you (the admin) can show it to every player again.';
 
 function appCard(a, model) {
   const none = !a.fingerprint;
@@ -218,7 +216,7 @@ function appCard(a, model) {
     </div>
     <div class="actions">
       <a class="btn" href="api/dashboard/${encodeURIComponent(a.name)}/sessions.csv" title="Every logged update session of this app as a spreadsheet (CSV).">Export log (CSV)</a>
-      <button class="btn" data-hide="${esc(a.name)}" data-hidden="${a.hidden}" title="${a.hidden ? `Shows ${esc(a.displayName)} to every player again: it appears in their Dampf right away.` : `Hides ${esc(a.displayName)} from players: it disappears from their Dampf right away, and nothing about it can be seen or downloaded with the Dampf password. ${esc(hiddenTip(model))}`}">${a.hidden ? 'Show to players' : 'Hide from players'}</button>
+      <button class="btn" data-hide="${esc(a.name)}" data-hidden="${a.hidden}" title="${a.hidden ? `Shows ${esc(a.displayName)} to every player again: it appears in their Dampf right away.` : `Hides ${esc(a.displayName)} from players: it leaves the list in their Dampf right away. ${esc(hiddenTip(model))}`}">${a.hidden ? 'Show to players' : 'Hide from players'}</button>
       <button class="btn" data-ignore="${esc(a.name)}" title="Which files are not part of the build (logs, settings and saves the game writes). ${a.ignoreRules ? a.ignoreRules + ' rules now.' : 'None yet.'}">Ignore list…${a.ignoreRules ? `<small>${a.ignoreRules} rules</small>` : ''}</button>
     </div>
     <details ${a.live.length ? 'open' : ''}>
@@ -241,7 +239,7 @@ function uploaderCard(model) {
   const ordered = mine ? [mine, ...model.uploaders.filter(u => u !== mine)] : model.uploaders;
   const hasWin = model.uploaders.some(u => u.rid.startsWith('win')), hasLinux = model.uploaders.some(u => u.rid.startsWith('linux'));
   const upload = (program) => `${program} upload --server ${server} --app NAME --password ******`;
-  const runTip = "Run it in the build folder (or add --dir). NAME: the game's folder name; ******: the server's ADMIN_PASSWORD.";
+  const runTip = "Run it in the build folder (or add --dir). NAME: the game's folder name; ******: the server's UPLOADER_PASSWORD.";
   const command = (os, text, tip) => `<span class="os">${esc(os)}</span><code title="${esc(tip)}">${esc(text)}</code><button class="btn" data-copy="${esc(text)}" title="Copies this command.">Copy</button>`;
   const buttons = ordered.map(u =>
     `<a class="btn ${u === mine ? 'primary' : ''}" href="${esc(u.url)}" download="${esc(u.fileName)}" title="Download ${esc(u.fileName)} for ${esc(u.label)}: one program, nothing to install. Version ${esc(model.version)}, the same as this server.${u !== mine ? '' : suggestion.emulated ? ' Your PC has an ARM processor: this x64 version runs on it too.' : ' This looks like your system.'}">Uploader for ${esc(u.label)}<small>${bytes(u.size)}</small></a>`).join('');
@@ -255,10 +253,11 @@ function uploaderCard(model) {
       <div>
         <div class="title"><h2>Uploader</h2><span class="badge" title="The uploader is built together with this server.">deveupdater ${esc(model.version)}</span></div>
         <div class="activity">Uploads a new build from your PC, sending only what the server does not have yet. Run it in the build folder; it leaves itself out of the build.</div>
-        ${model.uploadsEnabled ? '' : '<div class="problem" title="Set ADMIN_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set ADMIN_PASSWORD to allow them.</div>'}
+        ${model.uploadsEnabled ? '' : '<div class="problem" title="Set UPLOADER_PASSWORD in docker-compose.yml.">⚠ Uploads are switched off on this server: set UPLOADER_PASSWORD to allow them.</div>'}
+        ${model.uploadsEnabled && !model.uploaderPasswordSet ? '<div class="problem" title="Set UPLOADER_PASSWORD in docker-compose.yml: the password for whoever uploads builds. They cannot open this dashboard with it.">⚠ No UPLOADER_PASSWORD yet: uploads take the admin password now. Give uploaders their own password (UPLOADER_PASSWORD) so they cannot open this dashboard.</div>' : ''}
         ${model.uploaders.length
           ? `<div class="commands">${commands}</div>
-             <div class="hint">NAME is the game's name (a new name makes a new game), ****** the server's ADMIN_PASSWORD. deveupdater sees from the game's program which system the build is for (Windows x64, Windows ARM64, Linux x64, Linux ARM64). Add <code>--dry-run</code> to only see what would be sent. The <a href="uploader">instructions page</a> has the same without the password: give that link to whoever uploads builds.</div>`
+             <div class="hint">NAME is the game's name (a new name makes a new game), ****** the server's UPLOADER_PASSWORD (not the admin password: that one is only for this dashboard). deveupdater sees from the game's program which system the build is for (Windows x64, Windows ARM64, Linux x64, Linux ARM64). Add <code>--dry-run</code> to only see what would be sent. The <a href="uploader">instructions page</a> has the same without the password: give that link to whoever uploads builds.</div>`
           : `<div class="hint">This server has no uploader files (they come with its Docker image). Get deveupdater from the <a href="https://github.com/devedse/DeveUpdater/releases/latest">latest release</a>.</div>`}
       </div>
     </div>
@@ -276,9 +275,7 @@ function dampfCard(model) {
         ${model.dampfPasswordSet
           ? '<div class="hint" title="Set with DAMPF_PASSWORD in docker-compose.yml.">✓ The Dampf password is set: players can sign in.</div>'
           : '<div class="problem" title="Set DAMPF_PASSWORD in docker-compose.yml (not the admin password: whoever has it can only see and download games).">⚠ No Dampf password yet: set DAMPF_PASSWORD so players can sign in.</div>'}
-        ${model.hiddenGamesPasswordSet
-          ? '<div class="hint" title="Set with HIDDEN_GAMES_PASSWORD in docker-compose.yml.">✓ The password for hidden games is set. To see hidden games in Dampf, press K, F and C together and enter it; the same keys go back to the normal games.</div>'
-          : '<div class="hint" title="Set HIDDEN_GAMES_PASSWORD in docker-compose.yml: the third password, only for hidden games.">No password for hidden games (HIDDEN_GAMES_PASSWORD): games you hide are seen only here, not in any Dampf.</div>'}
+        <div class="hint" title="Hide a game with its Hide from players button below (whoever uploads can also hide a game with --hidden yes). Only you can show it again.">Games you hide are not in players' lists: Dampf shows them only in its hidden mode, which K, F and C pressed together switch on and off.</div>
       </div>
     </div>
     <div class="actions"><a class="btn" href="dampf" title="Dampf's public page with the downloads: give this link to players.">Dampf page</a></div>`;

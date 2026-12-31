@@ -26,7 +26,7 @@
             <TextBlock x:Name="Title" Classes="title" Text="{Binding DisplayName}" FontSize="64" TextTrimming="CharacterEllipsis" Margin="0,0,0,-6" />
             <WrapPanel x:Name="FactsLine" ItemSpacing="22" LineSpacing="4">
               <Border Classes="hiddenMark" IsVisible="{Binding Hidden}" Padding="8,2"
-                      ToolTip.Tip="Hidden from players: Dampf shows it only in hidden mode (K, F and C), with the password for hidden games.">
+                      ToolTip.Tip="Hidden from players: Dampf shows it only in hidden mode (K, F and C pressed together switch it on and off).">
                 <TextBlock Text="Hidden from players" Foreground="#d9c8ff" FontSize="12.5" />
               </Border>
               <TextBlock Classes="fog" Text="{Binding SystemText}" IsVisible="{Binding SystemText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />

@@ -217,16 +217,10 @@ public sealed class ServerClient : IDisposable
     /// <summary>Signs Dampf in with the server's Dampf password; returns the ticket to keep (see <see cref="Dampf"/>).</summary>
     /// <exception cref="WrongPasswordException">The password is not the server's.</exception>
     /// <exception cref="UpdateException">The server could not be reached, or has no Dampf password set.</exception>
-    /// <param name="hiddenGames">The password for hidden games: its ticket shows the hidden games too.</param>
-    public async Task<string> SignInAsync(string password, CancellationToken token, bool hiddenGames = false)
+    public async Task<string> SignInAsync(string password, CancellationToken token)
     {
         using var content = JsonContent.Create(new DampfSignIn { Password = password }, DeveUpdaterJson.Default.DampfSignIn);
-        using var response = await SendAsync(HttpMethod.Post, hiddenGames ? "api/dampf/hidden-games/sign-in" : "api/dampf/sign-in", content, token).ConfigureAwait(false);
-        if (hiddenGames && response.StatusCode == HttpStatusCode.NotFound)
-        {
-            throw new UpdateException("This server has no hidden games: it is older than Dampf.");
-        }
-
+        using var response = await SendAsync(HttpMethod.Post, "api/dampf/sign-in", content, token).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
             throw new WrongPasswordException("That is not the password.");
@@ -284,9 +278,15 @@ public sealed class ServerClient : IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<AppInfo>> GetGamesAsync(string ticket, string? platform, CancellationToken token)
+    /// <param name="all">Also the games hidden from players (marked <see cref="AppInfo.Hidden"/>; Dampf shows them in its hidden mode).</param>
+    public async Task<IReadOnlyList<AppInfo>> GetGamesAsync(string ticket, string? platform, CancellationToken token, bool all = false)
     {
-        string path = platform == null ? "api/dampf/games" : $"api/dampf/games?platform={Uri.EscapeDataString(platform)}";
+        string path = "api/dampf/games" + (platform == null ? string.Empty : $"?platform={Uri.EscapeDataString(platform)}");
+        if (all)
+        {
+            path += (platform == null ? "?" : "&") + "all=true";
+        }
+
         using var response = await SendAsync(HttpMethod.Get, path, null, token, bearer: ticket).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {

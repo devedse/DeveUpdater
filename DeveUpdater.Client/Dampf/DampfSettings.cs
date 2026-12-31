@@ -10,7 +10,7 @@ public sealed record KnownGame
 
     public required string DisplayName { get; init; }
 
-    /// <summary>Hidden from players: shown only in Dampf's hidden mode (with the password for hidden games).</summary>
+    /// <summary>Hidden from players: shown only in Dampf's hidden mode (K, F and C).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Hidden { get; init; }
 }
@@ -64,9 +64,6 @@ public sealed record DampfSettings
 
     /// <summary>What the server gave for the password (see <see cref="Core.Dampf.TicketFor"/>); null: not signed in.</summary>
     public string? Ticket { get; init; }
-
-    /// <summary>What the server gave for the password for hidden games (null: never entered, or no longer right).</summary>
-    public string? HiddenTicket { get; init; }
 
     /// <summary>The hidden games are shown (K, F and C together switch it), until switched back.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

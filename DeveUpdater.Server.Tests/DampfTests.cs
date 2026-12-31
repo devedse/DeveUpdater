@@ -19,9 +19,9 @@ public sealed class DampfTests
 {
     private static ServerClient Client(TestServerHost host) => new(host.Factory.Server.BaseAddress, Dampf.Name, "1.0.0", host.Factory.Server.CreateHandler());
 
-    private static TestServerHost Host(string? adminPassword = null, string? dampfPassword = "choo-choo")
+    private static TestServerHost Host(string? adminPassword = null, string? dampfPassword = "choo-choo", string? uploaderPassword = null)
     {
-        var host = new TestServerHost(password: adminPassword, dampfPassword: dampfPassword);
+        var host = new TestServerHost(password: adminPassword, dampfPassword: dampfPassword, uploaderPassword: uploaderPassword);
         host.Factory.Services.GetRequiredService<DampfGate>().WrongPasswordDelay = TimeSpan.Zero;
         return host;
     }
@@ -423,73 +423,138 @@ public sealed class DampfTests
     }
 
     /// <summary>The clock, moved on.</summary>
+    private static AuthenticationHeaderValue Basic(string password) => new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("user:" + password)));
+
     [TestMethod]
-    public async Task HiddenGames_AreOnlyForThePasswordForHiddenGames_AndTheAdmin()
+    public async Task HiddenGames_AreForEveryDampf_ButListedOnlyWhenItAsks()
     {
-        using var host = new TestServerHost(password: "s3cret", dampfPassword: "choo-choo", hiddenGamesPassword: "midnight");
-        host.Factory.Services.GetRequiredService<DampfGate>().WrongPasswordDelay = TimeSpan.Zero;
+        using var host = Host();
         host.Put("open", "Open.exe", TestFolder.Random(4000, 1));
         host.Publish("open");
         host.Data.Write("apps/secret/settings.json", """{ "displayName": "Secret", "hidden": true }""");
         host.Put("secret", "Secret.exe", TestFolder.Random(5000, 2));
         string fingerprint = host.Publish("secret");
-
-        // Two passwords, two tickets: the Dampf password is not the one for hidden games, nor the other way round.
         using var client = Client(host);
-        string players = await client.SignInAsync("choo-choo", CancellationToken.None);
-        await Assert.ThrowsExactlyAsync<WrongPasswordException>(() => client.SignInAsync("choo-choo", CancellationToken.None, hiddenGames: true));
-        await Assert.ThrowsExactlyAsync<WrongPasswordException>(() => client.SignInAsync("midnight", CancellationToken.None));
-        string all = await client.SignInAsync("midnight", CancellationToken.None, hiddenGames: true);
-        Assert.AreEqual(Dampf.HiddenTicketFor("midnight"), all);
-        Assert.AreNotEqual(Dampf.TicketFor("midnight"), all, "made differently from Dampf's ticket");
+        string ticket = await client.SignInAsync("choo-choo", CancellationToken.None);
 
-        CollectionAssert.AreEqual(new[] { "open" }, (await client.GetGamesAsync(players, "win-x64", CancellationToken.None)).Select(g => g.Name).ToArray(), "players do not see it");
-        var everything = await client.GetGamesAsync(all, "win-x64", CancellationToken.None);
-        CollectionAssert.AreEqual(new[] { "open", "secret" }, everything.Select(g => g.Name).ToArray(), "with the password for hidden games: every game");
-        Assert.IsTrue(everything.Single(g => g.Name == "secret").Hidden);
-        Assert.IsFalse(everything.Single(g => g.Name == "open").Hidden);
-        Assert.IsNotNull(await client.WaitForNewsAsync(all, null, CancellationToken.None), "the news is for that ticket too");
+        // Not in the list an older Dampf gets; in the one Dampf asks for now (all=true), marked: it shows them in hidden mode.
+        CollectionAssert.AreEqual(new[] { "open" }, (await client.GetGamesAsync(ticket, "win-x64", CancellationToken.None)).Select(g => g.Name).ToArray());
+        var all = await client.GetGamesAsync(ticket, "win-x64", CancellationToken.None, all: true);
+        CollectionAssert.AreEqual(new[] { "open", "secret" }, all.Select(g => g.Name).ToArray());
+        Assert.IsTrue(all.Single(g => g.Name == "secret").Hidden);
+        Assert.IsFalse(all.Single(g => g.Name == "open").Hidden);
 
-        // Nothing about it with the Dampf password, whatever the case it is written in: as if it does not exist.
-        string[] about =
-        [
-            "api/apps/secret", "api/apps/secret@win-x64", $"api/apps/secret/builds/{fingerprint}/index", $"api/apps/secret/builds/{fingerprint}/files/Secret.exe",
-            "icon/secret", "API/Apps/SECRET", "Icon/Secret", "api/apps/Secret@win-x64", "api/apps/secret/sound",
-        ];
-        foreach (string path in about)
+        // Hiding is about what Dampf shows: with the Dampf password the game itself is there, so hidden mode can install it.
+        foreach (string path in new[] { "api/apps/secret", $"api/apps/secret/builds/{fingerprint}/index", $"api/apps/secret/builds/{fingerprint}/files/Secret.exe", "icon/secret" })
         {
-            using var asPlayer = await host.Client.SendAsync(Get(path, players));
-            Assert.AreEqual(HttpStatusCode.NotFound, asPlayer.StatusCode, path + " with the Dampf password");
+            using var response = await host.Client.SendAsync(Get(path, ticket));
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, path);
         }
 
-        using (var list = await host.Client.SendAsync(Get("api/apps", players)))
-        {
-            CollectionAssert.AreEqual(new[] { "open" }, (await list.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.ListAppInfo))!.Select(a => a.Name).ToArray());
-        }
-
-        foreach (string path in about.Take(5))
-        {
-            using var asHidden = await host.Client.SendAsync(Get(path, all));
-            Assert.AreEqual(HttpStatusCode.OK, asHidden.StatusCode, path + " with the password for hidden games");
-        }
-
-        using var admin = host.Anonymous;
-        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
-        Assert.AreEqual(HttpStatusCode.OK, (await admin.GetAsync("api/apps/secret")).StatusCode, "the admin sees it");
-        Assert.IsTrue((await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.HiddenGamesPasswordSet);
+        using var nobody = host.Anonymous;
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await nobody.GetAsync("api/apps/secret")).StatusCode, "but never without it");
     }
 
     [TestMethod]
-    public async Task HidingAGame_InTheDashboard_TakesItAwayFromPlayers_RightAway()
+    public async Task ThreePasswords_TheAdminsForTheWebUi_TheUploadersForUploads_ThePlayersForDampf()
     {
-        using var host = new TestServerHost(password: "s3cret", dampfPassword: "choo-choo");
+        using var host = Host(adminPassword: "boss", dampfPassword: "choo-choo", uploaderPassword: "porter");
+        host.Put("open", "Open.exe", TestFolder.Random(4000, 1));
+        host.Publish("open");
+        using var admin = host.Anonymous;
+        admin.DefaultRequestHeaders.Authorization = Basic("boss");
+        using var uploader = host.Anonymous;
+        uploader.DefaultRequestHeaders.Authorization = Basic("porter");
+        using var player = host.Anonymous;
+        player.DefaultRequestHeaders.Authorization = Basic("choo-choo");
+
+        // The web UI: only the admin.
+        Assert.AreEqual(HttpStatusCode.OK, (await admin.GetAsync("api/dashboard")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, (await admin.GetAsync("")).StatusCode);
+        foreach (var other in new[] { uploader, player })
+        {
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await other.GetAsync("api/dashboard")).StatusCode, "the uploader's or a player's password does not open the web UI");
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await other.GetAsync("")).StatusCode);
+            Assert.AreEqual(HttpStatusCode.Unauthorized, (await other.PutAsync("api/dashboard/open/hidden", new StringContent("true"))).StatusCode);
+        }
+
+        // Uploads: the uploader, and the admin; not a player.
+        Assert.AreEqual(HttpStatusCode.OK, (await uploader.GetAsync("api/admin/info")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, (await admin.GetAsync("api/admin/info")).StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, (await player.GetAsync("api/admin/info")).StatusCode);
+
+        // Whoever uploads can hide a game, but only the admin shows it again.
+        static StringContent Hidden(bool hidden) => new($"{{ \"hidden\": {(hidden ? "true" : "false")} }}", Encoding.UTF8, "application/json");
+        Assert.AreEqual(HttpStatusCode.OK, (await uploader.PutAsync("api/admin/apps/open/settings", Hidden(true))).StatusCode);
+        Assert.IsTrue(host.Catalog.FindGame("open")!.Hidden);
+        using (var refused = await uploader.PutAsync("api/admin/apps/open/settings", Hidden(false)))
+        {
+            Assert.AreEqual(HttpStatusCode.Forbidden, refused.StatusCode);
+            StringAssert.Contains(await refused.Content.ReadAsStringAsync(), "Only the server's admin");
+        }
+
+        Assert.IsTrue(host.Catalog.FindGame("open")!.Hidden, "still hidden");
+        Assert.AreEqual(HttpStatusCode.OK, (await admin.PutAsync("api/admin/apps/open/settings", Hidden(false))).StatusCode);
+        Assert.IsFalse(host.Catalog.FindGame("open")!.Hidden, "the admin shows it again");
+        Assert.AreEqual(HttpStatusCode.OK, (await uploader.PutAsync("api/admin/apps/open/settings", Hidden(false))).StatusCode, "(showing a game that is not hidden is no change, so no problem)");
+
+        var dashboard = (await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
+        Assert.IsTrue(dashboard.UploadsEnabled && dashboard.UploaderPasswordSet && dashboard.DampfPasswordSet);
+        Assert.IsFalse(dashboard.Problems?.Any(p => p.Contains("same", StringComparison.Ordinal)) == true, "three different passwords: nothing to warn about");
+    }
+
+    [TestMethod]
+    public async Task TheSamePasswordTwice_TheDashboardWarns()
+    {
+        using var host = Host(adminPassword: "same", uploaderPassword: "same");
+        using var admin = host.Anonymous;
+        admin.DefaultRequestHeaders.Authorization = Basic("same");
+        var dashboard = (await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
+        Assert.IsTrue(dashboard.Problems!.Any(p => p.Contains("ADMIN_PASSWORD and UPLOADER_PASSWORD are the same", StringComparison.Ordinal)), string.Join(" | ", dashboard.Problems!));
+    }
+
+    [TestMethod]
+    public async Task WithoutAnUploaderPassword_UploadsTakeTheAdminPassword_AndWithoutEither_TheyAreOff()
+    {
+        using (var host = Host(adminPassword: "boss"))
+        {
+            using var admin = host.Anonymous;
+            admin.DefaultRequestHeaders.Authorization = Basic("boss");
+            Assert.AreEqual(HttpStatusCode.OK, (await admin.GetAsync("api/admin/info")).StatusCode);
+            var dashboard = (await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
+            Assert.IsTrue(dashboard.UploadsEnabled);
+            Assert.IsFalse(dashboard.UploaderPasswordSet, "the dashboard asks for one");
+        }
+
+        using (var host = Host(uploaderPassword: "porter"))
+        {
+            using var uploader = host.Anonymous;
+            uploader.DefaultRequestHeaders.Authorization = Basic("porter");
+            Assert.AreEqual(HttpStatusCode.OK, (await uploader.GetAsync("api/admin/info")).StatusCode, "uploads without an admin password");
+            using var anyone = host.Anonymous;
+            Assert.AreEqual(HttpStatusCode.Forbidden, (await anyone.PutAsync("api/dashboard/open/hidden", new StringContent("true"))).StatusCode, "no admin password: nothing changes through the web UI");
+        }
+
+        using (var host = Host())
+        {
+            using var anyone = host.Anonymous;
+            using var off = await anyone.GetAsync("api/admin/info");
+            Assert.AreEqual(HttpStatusCode.Forbidden, off.StatusCode);
+            StringAssert.Contains(await off.Content.ReadAsStringAsync(), "UPLOADER_PASSWORD");
+        }
+    }
+
+    [TestMethod]
+    public async Task HidingAGame_InTheDashboard_TakesItOutOfPlayersLists_RightAway()
+    {
+        using var host = Host(adminPassword: "s3cret");
         host.Put("open", "Open.exe", TestFolder.Random(4000, 1));
         host.Publish("open");
         var news = host.Factory.Services.GetRequiredService<DampfNews>();
         news.Look(host.Catalog);
         long before = news.Version;
         using var admin = host.Anonymous;
-        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:s3cret")));
+        admin.DefaultRequestHeaders.Authorization = Basic("s3cret");
         using var client = Client(host);
         string players = await client.SignInAsync("choo-choo", CancellationToken.None);
 
@@ -503,21 +568,13 @@ public sealed class DampfTests
         StringAssert.Contains(File.ReadAllText(Path.Combine(host.Data.Path, "apps", "open", "settings.json")), "\"hidden\": true");
         news.Look(host.Catalog);
         Assert.AreNotEqual(before, news.Version, "news: every Dampf asks for the list again at once");
-        Assert.AreEqual(0, (await client.GetGamesAsync(players, "win-x64", CancellationToken.None)).Count, "gone for players");
-        var dashboard = (await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!;
-        Assert.IsTrue(dashboard.Apps.Single().Hidden);
-        Assert.IsFalse(dashboard.HiddenGamesPasswordSet);
-        var none = await Assert.ThrowsExactlyAsync<UpdateException>(() => client.SignInAsync("anything", CancellationToken.None, hiddenGames: true));
-        StringAssert.Contains(none.Message, "HIDDEN_GAMES_PASSWORD", "without that password nobody sees hidden games in Dampf (the admin does)");
+        Assert.AreEqual(0, (await client.GetGamesAsync(players, "win-x64", CancellationToken.None)).Count, "out of players' lists");
+        Assert.IsTrue((await client.GetGamesAsync(players, "win-x64", CancellationToken.None, all: true)).Single().Hidden, "(Dampf's hidden mode still has it)");
+        Assert.IsTrue((await admin.GetFromJsonAsync("api/dashboard", ServerJsonFor.Dashboard))!.Apps.Single().Hidden);
 
         using (var garbage = await admin.PutAsync("api/dashboard/open/hidden", new StringContent("maybe")))
         {
             Assert.AreEqual(HttpStatusCode.BadRequest, garbage.StatusCode);
-        }
-
-        using (var anonymous = host.Anonymous)
-        {
-            Assert.AreEqual(HttpStatusCode.Unauthorized, (await anonymous.PutAsync("api/dashboard/open/hidden", new StringContent("false"))).StatusCode, "only the admin hides and shows games");
         }
 
         using (var show = await admin.PutAsync("api/dashboard/open/hidden", new StringContent("false")))

@@ -41,7 +41,7 @@ public sealed record UploadOptions
     /// <summary>The system this is the build of (see <see cref="Platforms"/>): win-x64, win-arm64, linux-x64 or linux-arm64.</summary>
     public required string Platform { get; init; }
 
-    /// <summary>The server's ADMIN_PASSWORD.</summary>
+    /// <summary>The server's UPLOADER_PASSWORD (or its ADMIN_PASSWORD).</summary>
     public required string Password { get; init; }
 
     /// <summary>The build folder; the new build is exactly what is in it.</summary>
@@ -67,7 +67,10 @@ public sealed record UploadOptions
     /// <summary>The name players see; null: as it is.</summary>
     public string? DisplayName { get; init; }
 
-    /// <summary>Hide the game from players (true) or show it again (false), before the upload starts; null: as it is.</summary>
+    /// <summary>
+    /// Hide the game from players (true) or show it again (false, which takes the admin password), before the upload
+    /// starts; null: as it is.
+    /// </summary>
     public bool? Hidden { get; init; }
 
     /// <summary>The game's icon: an .ico, or a .png (see <see cref="IcoFile.From"/>); null: as it is.</summary>
@@ -484,8 +487,9 @@ public sealed class BuildUploader : IDisposable
         string detail = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
         throw new UpdateException(response.StatusCode switch
         {
-            HttpStatusCode.Unauthorized => "The server did not accept the password (its ADMIN_PASSWORD).",
-            HttpStatusCode.Forbidden => "Uploads are switched off on this server: set ADMIN_PASSWORD there to allow them.",
+            HttpStatusCode.Unauthorized => "The server did not accept the password (its UPLOADER_PASSWORD).",
+            HttpStatusCode.Forbidden when detail.Length is > 0 and < 400 => detail, // switched off, or only for the admin (showing a hidden game again)
+            HttpStatusCode.Forbidden => "Uploads are switched off on this server: set UPLOADER_PASSWORD there to allow them.",
             HttpStatusCode.RequestEntityTooLarge => "The reverse proxy in front of the server refuses requests this large. Allow request bodies of at least 16 MB (nginx: client_max_body_size).",
             HttpStatusCode.NotFound when detail.Length == 0 => "The server does not know this upload (it may have restarted). Start the upload again; what arrived is reused.",
             _ => $"The server answered {(int)response.StatusCode} ({response.ReasonPhrase})." + (detail.Length is > 0 and < 400 ? " " + detail : string.Empty),

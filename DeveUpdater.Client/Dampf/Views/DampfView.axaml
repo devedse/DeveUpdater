@@ -196,40 +196,6 @@
     <!-- The station, before the first sign-in. -->
     <v:StationView IsVisible="{Binding IsSignIn}" />
 
-    <!--
-      Hidden games (K, F and C together, the first time): the password for them, on a card in hidden mode's own look,
-      a peek at what is coming.
-    -->
-    <Panel x:Name="HiddenAsk" IsVisible="{Binding AskingHiddenPassword}">
-      <Border Background="#b8080510" PointerPressed="OnShadePressed" />
-      <Border x:Name="HiddenCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="18" ClipToBounds="True"
-              Background="{DynamicResource DampfPanel}" BorderBrush="#8f6ee0" BorderThickness="1" BoxShadow="0 30 70 0 #d0000000">
-        <Panel>
-          <c:Stars Count="220" />
-          <StackPanel Spacing="14" Margin="32,28,32,26">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-              <Panel Width="34" Height="34" VerticalAlignment="Center">
-                <Path Data="M2 17 C8 6.5 26 6.5 32 17 C26 27.5 8 27.5 2 17 Z" Stroke="#c6a8ff" StrokeThickness="2.2" />
-                <Ellipse Width="11" Height="11" Fill="#c6a8ff" HorizontalAlignment="Center" VerticalAlignment="Center" />
-              </Panel>
-              <TextBlock Classes="title" Text="Hidden games" FontSize="30" VerticalAlignment="Center" />
-            </StackPanel>
-            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource DampfFog}" LineHeight="21"
-                       Text="This server keeps some games hidden from players. Enter the password for hidden games and Dampf shows them too, until you press K, F and C again." />
-            <TextBox x:Name="HiddenBox" Classes="ticket" PasswordChar="●" Text="{Binding HiddenPassword}" PlaceholderText="Password for hidden games"
-                     ToolTip.Tip="The password for hidden games (not the Dampf password). Whoever runs the server can tell you." />
-            <TextBlock Classes="problem" Text="{Binding HiddenProblem}" IsVisible="{Binding HiddenProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,4,0,0">
-              <Button Classes="iron" Content="Cancel" Command="{Binding CancelHiddenCommand}"
-                      ToolTip.Tip="Closes this: Dampf stays as it is." />
-              <Button Classes="brass" Content="Show hidden games" Command="{Binding UnlockHiddenCommand}"
-                      ToolTip.Tip="Checks the password with the server, then shows the hidden games too." />
-            </StackPanel>
-          </StackPanel>
-        </Panel>
-      </Border>
-    </Panel>
-
     <!-- The switch between the two looks: the old one, taken away by a wave from the little locomotive. -->
     <c:LookSwitch x:Name="Switch" />
 
