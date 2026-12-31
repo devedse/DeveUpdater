@@ -19,6 +19,12 @@ public sealed record AppSettings
     public string? Arguments { get; init; }
 
     /// <summary>
+    /// Hidden from players: Dampf shows the game only with the password for hidden games (HIDDEN_GAMES_PASSWORD); for
+    /// everyone else it does not exist. For the whole game (not per system).
+    /// </summary>
+    public bool? Hidden { get; init; }
+
+    /// <summary>
     /// Other settings for the builds of one system (see <see cref="Core.Platforms"/>):
     /// <c>"platforms": { "linux-x64": { "launch": "Game.x86_64" } }</c>. What is not set there comes from above.
     /// </summary>

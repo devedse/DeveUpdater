@@ -8,15 +8,7 @@
     <!-- The game's own colours, as a cloud of steam behind it. -->
     <Image x:Name="HazeImage" Source="{Binding Haze}" Stretch="UniformToFill" Opacity="0.62" VerticalAlignment="Top" Height="520" Margin="-80,-170,-80,0"
            RenderOptions.BitmapInterpolationMode="HighQuality" IsHitTestVisible="False" />
-    <Border IsHitTestVisible="False">
-      <Border.Background>
-        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
-          <GradientStop Offset="0" Color="#0014181f" />
-          <GradientStop Offset="0.22" Color="#5514181f" />
-          <GradientStop Offset="0.5" Color="#ff14181f" />
-        </LinearGradientBrush>
-      </Border.Background>
-    </Border>
+    <Border IsHitTestVisible="False" Background="{DynamicResource DampfHazeFade}" />
 
     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="48,42,48,36">
@@ -24,15 +16,19 @@
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="30">
           <Panel>
             <!-- The shock wave when the game arrives. -->
-            <Border x:Name="Ring" Width="164" Height="164" CornerRadius="44" BorderThickness="6" BorderBrush="#f6d58b" Opacity="0" IsHitTestVisible="False" />
+            <Border x:Name="Ring" Width="164" Height="164" CornerRadius="44" BorderThickness="6" BorderBrush="{DynamicResource DampfBrassLight}" Opacity="0" IsHitTestVisible="False" />
             <Border x:Name="IconFrame" Width="164" Height="164" CornerRadius="38" BorderThickness="5" ClipToBounds="True" Cursor="Hand"
-                    BorderBrush="{DynamicResource DampfBrassFace}" Background="#222a35" BoxShadow="0 18 44 0 #a0000000">
+                    BorderBrush="{DynamicResource DampfBrassFace}" Background="{DynamicResource DampfRaised}" BoxShadow="0 18 44 0 #a0000000">
               <Image Source="{Binding Icon}" Stretch="UniformToFill" ToolTip.Tip="{Binding IconTip}" />
             </Border>
           </Panel>
           <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Spacing="10">
             <TextBlock x:Name="Title" Classes="title" Text="{Binding DisplayName}" FontSize="64" TextTrimming="CharacterEllipsis" Margin="0,0,0,-6" />
             <WrapPanel x:Name="FactsLine" ItemSpacing="22" LineSpacing="4">
+              <Border Classes="hiddenMark" IsVisible="{Binding Hidden}" Padding="8,2"
+                      ToolTip.Tip="Hidden from players: Dampf shows it only in hidden mode (K, F and C), with the password for hidden games.">
+                <TextBlock Text="Hidden from players" Foreground="#d9c8ff" FontSize="12.5" />
+              </Border>
               <TextBlock Classes="fog" Text="{Binding SystemText}" IsVisible="{Binding SystemText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />
               <TextBlock Classes="fog" Text="{Binding SizeText}" IsVisible="{Binding SizeText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />
               <TextBlock Classes="fog" Text="{Binding Facts}" IsVisible="{Binding Facts, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="15" />

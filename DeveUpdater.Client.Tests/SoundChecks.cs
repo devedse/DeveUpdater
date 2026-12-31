@@ -68,6 +68,7 @@ internal static class SoundChecks
         Sfx.Wrong => (1.0, 2.0),
         Sfx.Whoosh => (0.2, 0.6),
         Sfx.SadToot => (2.5, 3.2),
+        Sfx.HiddenOn or Sfx.HiddenOff => (1.2, 2.6),
         _ => (0, 0),
     };
 

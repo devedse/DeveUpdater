@@ -47,6 +47,15 @@ public sealed class SmokeLayer : Control
         ClipToBounds = true;
     }
 
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == DampfLook.SecretProperty)
+        {
+            SendSettings(); // hidden mode: lavender steam and violet sparks
+        }
+    }
+
     /// <summary>Whether puffs are made and drawn at all (the "Smoke and steam" setting).</summary>
     public bool IsOn
     {
@@ -180,14 +189,14 @@ public sealed class SmokeLayer : Control
         }
     }
 
-    private void SendSettings() => _visual?.SendHandlerMessage(new Steamworks.Settings(_isOn, _ambient && _steaming, _wind, _animate));
+    private void SendSettings() => _visual?.SendHandlerMessage(new Steamworks.Settings(_isOn, _ambient && _steaming, _wind, _animate, DampfLook.IsSecret(this)));
 
     /// <summary>The smoke itself, on the render thread: every puff, moved and drawn once per screen refresh.</summary>
     private sealed class Steamworks : CompositionCustomVisualHandler
     {
         public sealed record Puffs(Point At, PuffKind Kind, double Strength, Vector? Direction);
 
-        public sealed record Settings(bool IsOn, bool Ambient, double Wind, bool Animate);
+        public sealed record Settings(bool IsOn, bool Ambient, double Wind, bool Animate, bool Secret);
 
         public sealed record MoveOn(double Seconds);
 
@@ -209,10 +218,19 @@ public sealed class SmokeLayer : Control
             Make(Color.FromRgb(0xff, 0xf1, 0x9c), Color.FromRgb(0xff, 0x8a, 0x2a)),
         ];
 
+        /// <summary>The same in hidden mode: steam with a touch of lavender, and violet sparks.</summary>
+        private static readonly IImmutableBrush[][][] SecretBrushes =
+        [
+            Make(Color.FromRgb(0xf6, 0xf2, 0xff), Color.FromRgb(0xdf, 0xd5, 0xf2)),
+            Make(Color.FromRgb(0xa3, 0x9a, 0xb8), Color.FromRgb(0x63, 0x5a, 0x7a)),
+            Make(Color.FromRgb(0xee, 0xe8, 0xfa), Color.FromRgb(0xc2, 0xb6, 0xdc)),
+            Make(Color.FromRgb(0xf6, 0xe8, 0xff), Color.FromRgb(0xb0, 0x7c, 0xff)),
+        ];
+
         private readonly List<Puff> _puffs = [];
         private readonly Random _random = new();
         private readonly FrameClock _clock = new();
-        private bool _isOn = true, _ambient = true, _animate = true, _running;
+        private bool _isOn = true, _ambient = true, _animate = true, _running, _secret;
         private double _wind = 14, _untilCloud = 1.5;
 
         public override void OnMessage(object message)
@@ -223,7 +241,8 @@ public sealed class SmokeLayer : Control
                     Add(p.At, p.Kind, p.Strength, p.Direction);
                     break;
                 case Settings s:
-                    (_isOn, _ambient, _wind, _animate) = (s.IsOn, s.Ambient, s.Wind, s.Animate);
+                    (_isOn, _ambient, _wind, _animate, _secret) = (s.IsOn, s.Ambient, s.Wind, s.Animate, s.Secret);
+                    Invalidate();
                     if (!_isOn)
                     {
                         _puffs.Clear();
@@ -368,6 +387,7 @@ public sealed class SmokeLayer : Control
                 return;
             }
 
+            var brushes = _secret ? SecretBrushes : Brushes;
             foreach (var p in _puffs)
             {
                 double t = p.Age / p.Life;
@@ -384,7 +404,7 @@ public sealed class SmokeLayer : Control
                 }
 
                 double r = p.Kind == PuffKind.Spark ? p.Radius * 2.2 : p.Radius;
-                context.DrawEllipse(Brushes[(int)p.Kind][p.Shade][step], null, new Point(p.X, p.Y), r, r);
+                context.DrawEllipse(brushes[(int)p.Kind][p.Shade][step], null, new Point(p.X, p.Y), r, r);
             }
         }
 

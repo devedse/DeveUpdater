@@ -67,6 +67,9 @@ public sealed record UploadOptions
     /// <summary>The name players see; null: as it is.</summary>
     public string? DisplayName { get; init; }
 
+    /// <summary>Hide the game from players (true) or show it again (false), before the upload starts; null: as it is.</summary>
+    public bool? Hidden { get; init; }
+
     /// <summary>The game's icon: an .ico, or a .png (see <see cref="IcoFile.From"/>); null: as it is.</summary>
     public byte[]? Icon { get; init; }
 
@@ -231,9 +234,9 @@ public sealed class BuildUploader : IDisposable
     private async Task SaveSettingsAsync(CancellationToken token)
     {
         string game = Uri.EscapeDataString(_options.App);
-        if (_options.DisplayName != null || _options.Launch != null)
+        if (_options.DisplayName != null || _options.Launch != null || _options.Hidden != null)
         {
-            var change = new AppSettingsChange { DisplayName = _options.DisplayName, Platform = _options.Launch == null ? null : _options.Platform, Launch = _options.Launch };
+            var change = new AppSettingsChange { DisplayName = _options.DisplayName, Platform = _options.Launch == null ? null : _options.Platform, Launch = _options.Launch, Hidden = _options.Hidden };
             using var content = JsonContent.Create(change, DeveUpdaterJson.Default.AppSettingsChange);
             using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Put, $"api/admin/apps/{game}/settings") { Content = content }, token).ConfigureAwait(false);
             await EnsureSettingsSavedAsync(response).ConfigureAwait(false);

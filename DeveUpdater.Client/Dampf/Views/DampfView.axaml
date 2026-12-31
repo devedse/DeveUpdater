@@ -17,8 +17,10 @@
   <Grid>
     <!-- The games and the settings. -->
     <Grid x:Name="Deck" RowDefinitions="58,14,*,14,74" IsVisible="{Binding !IsSignIn}">
-      <!-- The header: Dampf, the pages, and news about Dampf itself. -->
-      <Border Background="#0f1318">
+      <!-- The header: Dampf, the pages, and news about Dampf itself (under a starry sky in hidden mode). -->
+      <Border Background="{DynamicResource DampfHeader}">
+        <Panel>
+        <c:Stars IsVisible="{Binding ShowsHidden}" />
         <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="16,0,18,0">
           <StackPanel x:Name="LogoArea" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Width="232" Background="Transparent" Cursor="Hand"
                       ToolTip.Tip="Toot!">
@@ -36,6 +38,16 @@
                     ToolTip.Tip="Updates, the tray, starting with the system, sound and smoke, and where games go." />
           </StackPanel>
           <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+            <Border x:Name="HiddenBadge" Classes="hiddenBadge" IsVisible="{Binding ShowsHidden}" VerticalAlignment="Center"
+                    ToolTip.Tip="Hidden mode: the games that are hidden from players are shown too (marked Hidden). Press K, F and C together to go back to the normal games.">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+              <Panel Width="20" Height="20" VerticalAlignment="Center">
+                <Path Data="M1.5 10 C5 4 15 4 18.5 10 C15 16 5 16 1.5 10 Z" Stroke="#d9c8ff" StrokeThickness="1.6" />
+                <Ellipse Width="6.5" Height="6.5" Fill="#d9c8ff" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Panel>
+                <TextBlock Text="Hidden games shown" Foreground="#efe6ff" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
+              </StackPanel>
+            </Border>
             <Border IsVisible="{Binding HasDampfUpdate}" Background="#2a2315" BorderBrush="{DynamicResource DampfBrass}" BorderThickness="1" CornerRadius="8" Padding="12,0,4,0" Height="38">
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <TextBlock Text="{Binding DampfUpdateText}" VerticalAlignment="Center" FontWeight="SemiBold" />
@@ -58,6 +70,7 @@
             </Button>
           </StackPanel>
         </Grid>
+        </Panel>
       </Border>
       <c:SteamPipe x:Name="TopPipe" Grid.Row="1" Orientation="Horizontal" Vents="0.16 0.43 0.71 0.93" VentSide="Down" ValveAt="0.27" />
 
@@ -75,11 +88,17 @@
             <ListBox.ItemTemplate>
               <DataTemplate DataType="d:GameViewModel">
                 <Grid Classes="line" ColumnDefinitions="44,*" ColumnSpacing="12">
-                  <Border Width="44" Height="44" CornerRadius="11" ClipToBounds="True" Background="#222a35">
+                  <Border Width="44" Height="44" CornerRadius="11" ClipToBounds="True" Background="{DynamicResource DampfRaised}">
                     <Image Source="{Binding Icon}" Stretch="UniformToFill" />
                   </Border>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
+                    <DockPanel>
+                      <Border DockPanel.Dock="Right" Classes="hiddenMark" Margin="6,0,0,0" IsVisible="{Binding Hidden}"
+                              ToolTip.Tip="Hidden from players: only shown in hidden mode (K, F and C).">
+                        <TextBlock Text="Hidden" Foreground="#d9c8ff" />
+                      </Border>
+                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
                     <StackPanel Orientation="Horizontal" Spacing="6">
                       <Ellipse Width="7" Height="7" VerticalAlignment="Center"
                                Classes.ready="{Binding Mood, Converter={x:Static d:MoodIs.Ready}}"
@@ -154,7 +173,9 @@
       <c:SteamPipe x:Name="BottomPipe" Grid.Row="3" Orientation="Horizontal" Vents="0.08 0.58" VentSide="Up" ValveAt="0.86" />
 
       <!-- The status bar: an update is a trip of the little train; a track gang builds from the player's own files. -->
-      <Border Grid.Row="4" Background="#0f1318">
+      <Border Grid.Row="4" Background="{DynamicResource DampfHeader}">
+        <Panel>
+        <c:Stars IsVisible="{Binding ShowsHidden}" Count="40" />
         <Grid ColumnDefinitions="*,Auto" Margin="16,0,20,0">
           <c:ProgressTrain x:Name="StripTrain" Height="66" VerticalAlignment="Bottom" Margin="0,0,24,3"
                            Ground="{Binding Busy.GroundAt, FallbackValue=-1}" Track="{Binding Busy.TrackAt, FallbackValue=-1}" Trip="{Binding Busy.TrainAt, FallbackValue=0}"
@@ -168,11 +189,49 @@
             <TextBlock Classes="fog" Text="{Binding IdleText}" IsVisible="{Binding !HasBusy}" />
           </StackPanel>
         </Grid>
+        </Panel>
       </Border>
     </Grid>
 
     <!-- The station, before the first sign-in. -->
     <v:StationView IsVisible="{Binding IsSignIn}" />
+
+    <!--
+      Hidden games (K, F and C together, the first time): the password for them, on a card in hidden mode's own look,
+      a peek at what is coming.
+    -->
+    <Panel x:Name="HiddenAsk" IsVisible="{Binding AskingHiddenPassword}">
+      <Border Background="#b8080510" PointerPressed="OnShadePressed" />
+      <Border x:Name="HiddenCard" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="18" ClipToBounds="True"
+              Background="{DynamicResource DampfPanel}" BorderBrush="#8f6ee0" BorderThickness="1" BoxShadow="0 30 70 0 #d0000000">
+        <Panel>
+          <c:Stars Count="220" />
+          <StackPanel Spacing="14" Margin="32,28,32,26">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <Panel Width="34" Height="34" VerticalAlignment="Center">
+                <Path Data="M2 17 C8 6.5 26 6.5 32 17 C26 27.5 8 27.5 2 17 Z" Stroke="#c6a8ff" StrokeThickness="2.2" />
+                <Ellipse Width="11" Height="11" Fill="#c6a8ff" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Panel>
+              <TextBlock Classes="title" Text="Hidden games" FontSize="30" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource DampfFog}" LineHeight="21"
+                       Text="This server keeps some games hidden from players. Enter the password for hidden games and Dampf shows them too, until you press K, F and C again." />
+            <TextBox x:Name="HiddenBox" Classes="ticket" PasswordChar="●" Text="{Binding HiddenPassword}" PlaceholderText="Password for hidden games"
+                     ToolTip.Tip="The password for hidden games (not the Dampf password). Whoever runs the server can tell you." />
+            <TextBlock Classes="problem" Text="{Binding HiddenProblem}" IsVisible="{Binding HiddenProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,4,0,0">
+              <Button Classes="iron" Content="Cancel" Command="{Binding CancelHiddenCommand}"
+                      ToolTip.Tip="Closes this: Dampf stays as it is." />
+              <Button Classes="brass" Content="Show hidden games" Command="{Binding UnlockHiddenCommand}"
+                      ToolTip.Tip="Checks the password with the server, then shows the hidden games too." />
+            </StackPanel>
+          </StackPanel>
+        </Panel>
+      </Border>
+    </Panel>
+
+    <!-- The switch between the two looks: the old one, taken away by a wave from the little locomotive. -->
+    <c:LookSwitch x:Name="Switch" />
 
     <!-- Steam and smoke, over everything. -->
     <c:SmokeLayer x:Name="Smoke" />

@@ -24,7 +24,7 @@ public static class Program
         deveupdater play    --dir FOLDER
         deveupdater upload  --server URL --app NAME [--dir BUILD] [--platform SYSTEM [--force]] [--no-compression]
                             [--launch PATH] [--icon FILE] [--name "NAME PLAYERS SEE"] [--sound FILE.wav]
-                            [--ignore-file FILE]
+                            [--ignore-file FILE] [--hidden yes|no]
         deveupdater verify  --dir FOLDER
 
         --dry-run (update, upload)   only say what would happen, per file; change nothing
@@ -51,6 +51,9 @@ public static class Program
         --ignore-file FILE           upload: the game's ignore list: files the game writes while it runs (saves,
                                      settings, logs), never part of the build nor touched on players' PCs. Without
                                      it, a .dupignore at the top of BUILD is used (and is not part of the build)
+        --hidden yes|no              upload: hide the game from players (yes), or show it again (no). A hidden game
+                                     is only in Dampf with the server's HIDDEN_GAMES_PASSWORD. Set before the
+                                     upload starts, so a new game is never seen. Without it: as it is
 
         check    says whether FOLDER has the server's current build (exit code 3 when not)
         update   installs or updates FOLDER, downloading only the parts it does not have yet
@@ -76,7 +79,7 @@ public static class Program
         ["update"] = (["--server", "--app", "--dir", "--key", "--platform", "--dampf-password"], ["--check-all-files", "--dry-run", "--all"]),
         ["play"] = (["--dir"], []),
         ["verify"] = (["--dir"], []),
-        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name", "--sound", "--ignore-file"], ["--no-compression", "--dry-run", "--all", "--force"]),
+        ["upload"] = (["--server", "--app", "--dir", "--password", "--platform", "--launch", "--icon", "--name", "--sound", "--ignore-file", "--hidden"], ["--no-compression", "--dry-run", "--all", "--force"]),
     };
 
     /// <summary>What goes after an option that takes a value, in messages.</summary>
@@ -92,6 +95,7 @@ public static class Program
         "--icon" => "FILE",
         "--sound" => "FILE.wav",
         "--ignore-file" => "FILE",
+        "--hidden" => "yes|no",
         "--name" => "\"NAME PLAYERS SEE\"",
         _ => "VALUE",
     };
@@ -267,7 +271,7 @@ public static class Program
 
         if (command == "upload")
         {
-            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name"), Arg("--sound"), Arg("--ignore-file")), token);
+            return await UploadAsync(serverUri, app, dir, Arg("--password"), !Flag("--no-compression"), dryRun, all, platform, Flag("--force"), (Arg("--launch"), Arg("--icon"), Arg("--name"), Arg("--sound"), Arg("--ignore-file"), Arg("--hidden")), token);
         }
 
         platform ??= Platforms.Current;
@@ -427,7 +431,7 @@ public static class Program
     }
 
     private static async Task<int> UploadAsync(Uri server, string app, string folder, string? password, bool compress, bool dryRun, bool all, string? platform, bool force,
-        (string? Launch, string? Icon, string? Name, string? Sound, string? IgnoreFile) game, CancellationToken token)
+        (string? Launch, string? Icon, string? Name, string? Sound, string? IgnoreFile, string? Hidden) game, CancellationToken token)
     {
         if (!Directory.Exists(folder))
         {
@@ -493,6 +497,19 @@ public static class Program
             }
         }
 
+        bool? hidden = game.Hidden?.Trim().ToLowerInvariant() switch
+        {
+            null => null,
+            "yes" or "true" => true,
+            "no" or "false" => false,
+            _ => (bool?)null,
+        };
+        if (game.Hidden != null && hidden == null)
+        {
+            Console.Error.WriteLine($"--hidden is yes (hide the game from players) or no (show it again); not {game.Hidden}.");
+            return 2;
+        }
+
         if (game.Name is { } name && (name.Trim().Length is 0 or > 100))
         {
             Console.Error.WriteLine("--name is the name players see: 1 to 100 characters.");
@@ -549,11 +566,17 @@ public static class Program
             Sound = sound,
             RemoveSound = removeSound,
             IgnoreText = ignoreText,
+            Hidden = hidden,
         });
         if (uploader.IgnoreText is { } ignoring)
         {
             int rules = Core.Index.IgnoreList.Parse(ignoring).Count;
             Console.WriteLine($"The game's ignore list: {rules} rule{(rules == 1 ? string.Empty : "s")} from {(game.IgnoreFile ?? ".dupignore in the build folder")}{(dryRun ? string.Empty : " (saved for the game)")}.");
+        }
+
+        if (hidden is { } hide && !dryRun)
+        {
+            Console.WriteLine(hide ? $"{app} is hidden from players: only Dampf with the password for hidden games shows it." : $"{app} is shown to every player.");
         }
         string what = $"the {Platforms.Label(platform)} build of {app}";
         Console.WriteLine($"{(dryRun ? "Comparing" : "Uploading")} {Path.GetFullPath(folder)} as {what}{(detected == platform && because.Length > 0 ? $" ({because})" : string.Empty)}.");

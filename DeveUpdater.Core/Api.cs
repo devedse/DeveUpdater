@@ -61,6 +61,13 @@ public sealed record AppInfo
     /// game is installed or updated), or null when it has none. Dampf fetches the sound when this changes.
     /// </summary>
     public string? Sound { get; init; }
+
+    /// <summary>
+    /// Hidden from players: only Dampf with the password for hidden games (and the admin) sees the game. Only in the
+    /// list for those.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Hidden { get; init; }
 }
 
 /// <summary>
@@ -148,6 +155,7 @@ public sealed record Branding
 /// <remarks>
 /// <code>
 /// POST api/dampf/sign-in                ← DampfSignIn → DampfTicket; 401 wrong password; 503 no DAMPF_PASSWORD set
+/// POST api/dampf/hidden-games/sign-in   ← DampfSignIn with HIDDEN_GAMES_PASSWORD → DampfTicket that shows hidden games too
 /// GET  api/dampf/games?platform={system}  with "Authorization: Bearer {ticket}" → AppInfo per game (401: sign in again)
 /// GET  api/apps/dampf/downloader/{rid}/info, download/dampf/{rid}: Dampf itself, as for a game's downloader
 /// </code>
@@ -165,6 +173,14 @@ public static class Dampf
     /// </summary>
     public static string TicketFor(string password)
         => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password), "Dampf ticket"u8));
+
+    /// <summary>
+    /// The ticket for the password for hidden games (HIDDEN_GAMES_PASSWORD): it shows every game, the hidden ones too.
+    /// Made differently from <see cref="TicketFor"/>, so the same password for both would still not show hidden games
+    /// to whoever signs in with the Dampf password.
+    /// </summary>
+    public static string HiddenTicketFor(string password)
+        => Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(System.Text.Encoding.UTF8.GetBytes(password), "Dampf ticket for hidden games"u8));
 }
 
 /// <summary>Dampf's sign-in: the server's Dampf password.</summary>
@@ -193,6 +209,9 @@ public sealed record AppSettingsChange
 
     /// <summary>The program that starts the game, as a path in the build ("MyGame.exe", "Binaries/Win64/MyGame.exe").</summary>
     public string? Launch { get; init; }
+
+    /// <summary>Hide the game from players (true) or show it again (false); null leaves it as it is.</summary>
+    public bool? Hidden { get; init; }
 }
 
 /// <summary>Dampf's news (GET api/dampf/news): the number of the latest; it goes up whenever something Dampf shows changed.</summary>

@@ -217,10 +217,16 @@ public sealed class ServerClient : IDisposable
     /// <summary>Signs Dampf in with the server's Dampf password; returns the ticket to keep (see <see cref="Dampf"/>).</summary>
     /// <exception cref="WrongPasswordException">The password is not the server's.</exception>
     /// <exception cref="UpdateException">The server could not be reached, or has no Dampf password set.</exception>
-    public async Task<string> SignInAsync(string password, CancellationToken token)
+    /// <param name="hiddenGames">The password for hidden games: its ticket shows the hidden games too.</param>
+    public async Task<string> SignInAsync(string password, CancellationToken token, bool hiddenGames = false)
     {
         using var content = JsonContent.Create(new DampfSignIn { Password = password }, DeveUpdaterJson.Default.DampfSignIn);
-        using var response = await SendAsync(HttpMethod.Post, "api/dampf/sign-in", content, token).ConfigureAwait(false);
+        using var response = await SendAsync(HttpMethod.Post, hiddenGames ? "api/dampf/hidden-games/sign-in" : "api/dampf/sign-in", content, token).ConfigureAwait(false);
+        if (hiddenGames && response.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new UpdateException("This server has no hidden games: it is older than Dampf.");
+        }
+
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
             throw new WrongPasswordException("That is not the password.");

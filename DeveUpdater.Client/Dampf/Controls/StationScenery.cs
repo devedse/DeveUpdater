@@ -14,7 +14,7 @@ public sealed class StationScenery : Control
     /// <summary>How high above the bottom the rails are (the locomotive stands on them).</summary>
     public static readonly StyledProperty<double> TrackHeightProperty = AvaloniaProperty.Register<StationScenery, double>(nameof(TrackHeight), 70);
 
-    private static readonly IBrush Sky = new LinearGradientBrush
+    private static readonly IBrush SkyNormal = new LinearGradientBrush
     {
         StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
         EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
@@ -28,11 +28,11 @@ public sealed class StationScenery : Control
         GradientStops = { new GradientStop(Color.Parse("#40f4ecd0"), 0), new GradientStop(Color.Parse("#00f4ecd0"), 1) },
     }.ToImmutable();
 
-    private static readonly IBrush FarHills = new ImmutableSolidColorBrush(Color.Parse("#1a2438"));
-    private static readonly IBrush NearHills = new ImmutableSolidColorBrush(Color.Parse("#121a29"));
+    private static readonly IBrush FarHillsNormal = new ImmutableSolidColorBrush(Color.Parse("#1a2438"));
+    private static readonly IBrush NearHillsNormal = new ImmutableSolidColorBrush(Color.Parse("#121a29"));
     private static readonly IBrush Building = new ImmutableSolidColorBrush(Color.Parse("#0e131c"));
-    private static readonly IBrush Roof = new ImmutableSolidColorBrush(Color.Parse("#3a1f1a"));
-    private static readonly IBrush Lit = new ImmutableSolidColorBrush(Color.Parse("#ffcf6e"));
+    private static readonly IBrush RoofNormal = new ImmutableSolidColorBrush(Color.Parse("#3a1f1a"));
+    private static readonly IBrush LitNormal = new ImmutableSolidColorBrush(Color.Parse("#ffcf6e"));
     private static readonly IBrush Platform = new ImmutableSolidColorBrush(Color.Parse("#2a2f38"));
     private static readonly IBrush PlatformEdge = new ImmutableSolidColorBrush(Color.Parse("#c9b98f"));
     private static readonly IBrush Ground = new ImmutableSolidColorBrush(Color.Parse("#0b0f16"));
@@ -44,6 +44,23 @@ public sealed class StationScenery : Control
     {
         GradientStops = { new GradientStop(Color.Parse("#70ffcf6e"), 0), new GradientStop(Color.Parse("#00ffcf6e"), 1) },
     }.ToImmutable();
+
+    // Hidden mode's look (see DampfLook): silver for brass and copper, violet for red.
+    private static readonly IBrush SkySecret = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative), GradientStops = { new GradientStop(Color.Parse("#0b0615"), 0), new GradientStop(Color.Parse("#25113f"), 0.55), new GradientStop(Color.Parse("#46285e"), 1) } }.ToImmutable();
+    private IBrush Sky => DampfLook.IsSecret(this) ? SkySecret : SkyNormal;
+    private static readonly IBrush FarHillsSecret = new ImmutableSolidColorBrush(Color.Parse("#25173d"));
+    private IBrush FarHills => DampfLook.IsSecret(this) ? FarHillsSecret : FarHillsNormal;
+    private static readonly IBrush NearHillsSecret = new ImmutableSolidColorBrush(Color.Parse("#190f2b"));
+    private IBrush NearHills => DampfLook.IsSecret(this) ? NearHillsSecret : NearHillsNormal;
+    private static readonly IBrush RoofSecret = new ImmutableSolidColorBrush(Color.Parse("#34205a"));
+    private IBrush Roof => DampfLook.IsSecret(this) ? RoofSecret : RoofNormal;
+    private static readonly IBrush LitSecret = new ImmutableSolidColorBrush(Color.Parse("#e9d4ff"));
+    private IBrush Lit => DampfLook.IsSecret(this) ? LitSecret : LitNormal;
+
+    static StationScenery()
+    {
+        AffectsRender<StationScenery>(DampfLook.SecretProperty);
+    }
 
     private readonly (double X, double Y, double R)[] _stars;
 

@@ -43,13 +43,32 @@ public sealed class SteamPipe : Control, ICustomHitTest
     /// <summary>0 (calm: a puff every 6–14 s per vent) to 1 (busy: every second or two).</summary>
     public static readonly StyledProperty<double> PressureProperty = AvaloniaProperty.Register<SteamPipe, double>(nameof(Pressure));
 
-    private static readonly IBrush CopperAcross = Copper(horizontal: true);
-    private static readonly IBrush CopperAlong = Copper(horizontal: false);
-    private static readonly IBrush Flange = new ImmutableSolidColorBrush(Color.Parse("#7a4426"));
-    private static readonly IBrush Bolt = new ImmutableSolidColorBrush(Color.Parse("#e6b48a"));
+    private static readonly IBrush CopperAcrossNormal = Copper(horizontal: true);
+    private static readonly IBrush CopperAlongNormal = Copper(horizontal: false);
+    private static readonly IBrush FlangeNormal = new ImmutableSolidColorBrush(Color.Parse("#7a4426"));
+    private static readonly IBrush BoltNormal = new ImmutableSolidColorBrush(Color.Parse("#e6b48a"));
     private static readonly IBrush Nozzle = new ImmutableSolidColorBrush(Color.Parse("#5b6470"));
-    private static readonly IPen ValveRim = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#c0392b")), 3);
-    private static readonly IPen ValveSpoke = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#c0392b")), 2);
+    private static readonly IPen ValveRimNormal = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#c0392b")), 3);
+    private static readonly IPen ValveSpokeNormal = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#c0392b")), 2);
+
+    // Hidden mode's look (see DampfLook): silver for brass and copper, violet for red.
+    private static readonly IBrush CopperAcrossSecret = Silver(horizontal: true);
+    private IBrush CopperAcross => DampfLook.IsSecret(this) ? CopperAcrossSecret : CopperAcrossNormal;
+    private static readonly IBrush CopperAlongSecret = Silver(horizontal: false);
+    private IBrush CopperAlong => DampfLook.IsSecret(this) ? CopperAlongSecret : CopperAlongNormal;
+    private static readonly IBrush FlangeSecret = new ImmutableSolidColorBrush(Color.Parse("#4e466c"));
+    private IBrush Flange => DampfLook.IsSecret(this) ? FlangeSecret : FlangeNormal;
+    private static readonly IBrush BoltSecret = new ImmutableSolidColorBrush(Color.Parse("#ebe6f8"));
+    private IBrush Bolt => DampfLook.IsSecret(this) ? BoltSecret : BoltNormal;
+    private static readonly IPen ValveRimSecret = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#a476ff")), 3);
+    private IPen ValveRim => DampfLook.IsSecret(this) ? ValveRimSecret : ValveRimNormal;
+    private static readonly IPen ValveSpokeSecret = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#a476ff")), 2);
+    private IPen ValveSpoke => DampfLook.IsSecret(this) ? ValveSpokeSecret : ValveSpokeNormal;
+
+    static SteamPipe()
+    {
+        AffectsRender<SteamPipe>(DampfLook.SecretProperty);
+    }
 
     private readonly Random _random = new();
     private readonly List<double> _timers = [];
@@ -268,14 +287,19 @@ public sealed class SteamPipe : Control, ICustomHitTest
     }
 
     /// <summary>Copper, lit from above (or from the left): light in the middle of the pipe, dark at its edges.</summary>
-    private static IBrush Copper(bool horizontal)
+    private static IBrush Copper(bool horizontal) => Pipe(horizontal, ("#6e3b22", 0.0), ("#e3a27a", 0.3), ("#b8734a", 0.55), ("#5a2f1a", 1.0));
+
+    /// <summary>Polished silver, the same way (hidden mode).</summary>
+    private static IBrush Silver(bool horizontal) => Pipe(horizontal, ("#4a4466", 0.0), ("#f2effa", 0.3), ("#a9a2c4", 0.55), ("#3c3656", 1.0));
+
+    private static IBrush Pipe(bool horizontal, params (string Color, double Offset)[] stops)
     {
         var brush = new LinearGradientBrush
         {
             StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
             EndPoint = horizontal ? new RelativePoint(0, 1, RelativeUnit.Relative) : new RelativePoint(1, 0, RelativeUnit.Relative),
         };
-        foreach (var (color, offset) in new[] { ("#6e3b22", 0.0), ("#e3a27a", 0.3), ("#b8734a", 0.55), ("#5a2f1a", 1.0) })
+        foreach (var (color, offset) in stops)
         {
             brush.GradientStops.Add(new GradientStop(Color.Parse(color), offset));
         }

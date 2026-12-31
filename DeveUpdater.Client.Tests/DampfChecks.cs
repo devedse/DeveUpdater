@@ -59,10 +59,18 @@ internal static class DampfChecks
             Publish(name);
         }
 
+        // And one game hidden from players: only Dampf with the password for hidden games sees it.
+        server.Write("apps/nightline/settings.json", """{ "displayName": "Night Line", "hidden": true }""");
+        server.Write("incoming/nightline/win-x64/NightLine.exe", TestFolder.Random(150_000, 77));
+        Publish("nightline");
+
         catalog.Tick(now.AddMinutes(30));
         var fake = new FakeServer(catalog) { HonorPlatform = true };
-        bool offline = false, passwordChanged = false;
+        bool offline = false, passwordChanged = false, hiddenPasswordChanged = false;
         string ticket = Core.Dampf.TicketFor(Password);
+        const string HiddenPassword = "midnight";
+        string hiddenTicket = Core.Dampf.HiddenTicketFor(HiddenPassword);
+        var hiddenAsked = new System.Collections.Concurrent.ConcurrentQueue<string>(); // a hidden game asked about without the ticket for them
         using var gate = new ManualResetEventSlim(true);
         int slow = 0; // milliseconds per file request (so the gauges have a speed to show)
         var refused = new System.Collections.Concurrent.ConcurrentQueue<string>(); // requests about a game without the ticket
@@ -81,14 +89,31 @@ internal static class DampfChecks
             // Like the real server: nothing about a game without Dampf's ticket (its info, files, sessions, icon).
             bool aboutAGame = (path.StartsWith("/api/apps/", StringComparison.Ordinal) && !path.Contains("/downloader", StringComparison.Ordinal))
                 || (path.StartsWith("/icon/", StringComparison.Ordinal) && path != "/icon/dampf");
-            if (aboutAGame && (passwordChanged || request.Headers.Authorization is not { Scheme: "Bearer" } auth || auth.Parameter != ticket))
+            string? given = request.Headers.Authorization is { Scheme: "Bearer" } bearer ? bearer.Parameter : null;
+            bool all = given == hiddenTicket && !hiddenPasswordChanged, signedIn = !passwordChanged && (given == ticket || all);
+            if (aboutAGame && !signedIn)
             {
-                if (!passwordChanged)
+                if (!passwordChanged && !hiddenPasswordChanged)
                 {
                     refused.Enqueue(path);
                 }
 
                 return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
+            // A hidden game, without the ticket for hidden games: as if it is not there.
+            if (aboutAGame && !all && path.Contains("nightline", StringComparison.Ordinal))
+            {
+                hiddenAsked.Enqueue(path);
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (path == "/api/dampf/hidden-games/sign-in")
+            {
+                var hiddenSignIn = request.Content!.ReadFromJsonAsync(DeveUpdaterJson.Default.DampfSignIn).GetAwaiter().GetResult();
+                return hiddenSignIn?.Password == HiddenPassword && !hiddenPasswordChanged
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new DampfTicket { Ticket = hiddenTicket }, DeveUpdaterJson.Default.DampfTicket) }
+                    : new HttpResponseMessage(HttpStatusCode.Unauthorized);
             }
 
             if (path == "/api/dampf/sign-in")
@@ -101,13 +126,14 @@ internal static class DampfChecks
 
             if (path == "/api/dampf/games")
             {
-                if (passwordChanged || request.Headers.Authorization?.Parameter != ticket)
+                if (!signedIn)
                 {
                     return new HttpResponseMessage(HttpStatusCode.Unauthorized);
                 }
 
                 string? platform = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["platform"];
-                var list = catalog.Games.OrderBy(g => g.DisplayName).Select(g => InfoFor(g, platform) with { Icon = iconStamp, Sound = g.Name == "lowbeam" ? "jingle" : null }).ToList();
+                var list = catalog.Games.Where(g => all || !g.Hidden).OrderBy(g => g.DisplayName)
+                    .Select(g => InfoFor(g, platform) with { Icon = iconStamp, Sound = g.Name == "lowbeam" ? "jingle" : null, Hidden = g.Hidden }).ToList();
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(list, DeveUpdaterJson.Default.ListAppInfo) };
             }
 
@@ -120,7 +146,7 @@ internal static class DampfChecks
 
             if (path == "/api/dampf/news")
             {
-                if (passwordChanged || request.Headers.Authorization?.Parameter != ticket)
+                if (!signedIn)
                 {
                     return new HttpResponseMessage(HttpStatusCode.Unauthorized);
                 }
@@ -699,6 +725,8 @@ internal static class DampfChecks
         show.ShowPageCommand.Execute(DampfPage.Library);
         Pump();
         Check(list.IsEffectivelyVisible, "and back in the library they are there again");
+        HiddenChecks(showWindow, show, output, settings, () => NewModel(@"D:\Dampf\Games"), changed => hiddenPasswordChanged = changed, HiddenPassword);
+        Check(hiddenAsked.IsEmpty, "a hidden game was never asked about without the ticket for hidden games: " + string.Join(", ", hiddenAsked.Take(3)));
         showWindow.Close();
 
         var linuxWindow = new DampfWindow(linux, minimized: false);
@@ -710,6 +738,124 @@ internal static class DampfChecks
         linuxWindow.Close();
         Check(refused.IsEmpty, "to the end, every request about a game carried Dampf's ticket: " + string.Join(", ", refused.Take(3)));
         Console.WriteLine("All Dampf checks passed.");
+    }
+
+    /// <summary>
+    /// Hidden mode: K, F and C held down together on Dampf's window ask for the password for hidden games (a wrong one is
+    /// refused), then the look changes with a wave from the little locomotive and the hidden game is in the list, marked.
+    /// It stays on after a restart; the keys again go back (without asking again); a changed password for hidden games
+    /// goes back by itself. The keys are pressed the way a keyboard would, on the window.
+    /// </summary>
+    private static void HiddenChecks(DampfWindow window, DampfViewModel model, string output, string settings, Func<DampfViewModel> newModel, Action<bool> hiddenPasswordChanged, string password)
+    {
+        void Down(Avalonia.Input.Key key, Avalonia.Input.PhysicalKey physical, string symbol) => window.KeyPress(key, Avalonia.Input.RawInputModifiers.None, physical, symbol);
+        void Up(Avalonia.Input.Key key, Avalonia.Input.PhysicalKey physical, string symbol) => window.KeyRelease(key, Avalonia.Input.RawInputModifiers.None, physical, symbol);
+        void K(bool down) => (down ? (Action<Avalonia.Input.Key, Avalonia.Input.PhysicalKey, string>)Down : Up)(Avalonia.Input.Key.K, Avalonia.Input.PhysicalKey.K, "k");
+        void F(bool down) => (down ? (Action<Avalonia.Input.Key, Avalonia.Input.PhysicalKey, string>)Down : Up)(Avalonia.Input.Key.F, Avalonia.Input.PhysicalKey.F, "f");
+        void C(bool down) => (down ? (Action<Avalonia.Input.Key, Avalonia.Input.PhysicalKey, string>)Down : Up)(Avalonia.Input.Key.C, Avalonia.Input.PhysicalKey.C, "c");
+        void Keys()
+        {
+            K(true);
+            F(true);
+            C(true);
+            C(false);
+            F(false);
+            K(false);
+            Pump();
+        }
+
+        var lookSwitch = window.View.FindControl<LookSwitch>("Switch")!;
+
+        // The wave, frame by frame (with DAMPF_FRAMES or DAMPF_WAVE_FRAMES: every frame, for a film), and a picture half-way.
+        void Wave(string name, double picture)
+        {
+            string? frames = Environment.GetEnvironmentVariable("DAMPF_WAVE_FRAMES") ?? Environment.GetEnvironmentVariable("DAMPF_FRAMES");
+            if (frames != null)
+            {
+                Directory.CreateDirectory(frames);
+            }
+
+            int frame = 0;
+            for (double t = 0; lookSwitch.IsPlaying && t < 4; t += 1 / 30.0)
+            {
+                Juice.Step(1 / 30.0);
+                window.View.SmokeLayer.Step(1 / 30.0);
+                if (frames != null)
+                {
+                    SaveFrame(window, Path.Combine(frames, $"hidden-{name}-{frame++:D4}.png"));
+                }
+
+                if (Math.Abs(t - picture) < 0.016)
+                {
+                    Save(window, output, $"dampf-hidden-{name}-wave", drift: false);
+                }
+            }
+        }
+
+        Check(model.Games.All(g => g.Name != "nightline") && !model.ShowsHidden, "a hidden game is not in the list");
+        K(true);
+        K(false);
+        F(true);
+        F(false);
+        C(true);
+        C(false);
+        Pump();
+        Check(!model.AskingHiddenPassword, "K, F and C one after the other (not held together) do nothing");
+
+        Keys();
+        Check(model.AskingHiddenPassword, "K, F and C held together: Dampf asks for the password for hidden games");
+        Juice.Step(1);
+        Save(window, output, "dampf-hidden-password", drift: false);
+        model.HiddenPassword = "noon";
+        Await(model.UnlockHiddenCommand.ExecuteAsync(null));
+        Check(model.AskingHiddenPassword && model.HiddenProblem == "That is not the password for hidden games." && !model.ShowsHidden, "a wrong password for hidden games is refused");
+        Juice.Step(1);
+
+        model.HiddenPassword = password;
+        Await(model.UnlockHiddenCommand.ExecuteAsync(null));
+        Check(!model.AskingHiddenPassword && model.ShowsHidden && lookSwitch.IsPlaying, "the right one: hidden mode, and the old look goes away with a wave");
+        Check(model.Games.Any(g => g is { Name: "nightline", Hidden: true }) && model.Selected?.Name == "nightline", "the hidden game is in the list (marked hidden), and shown");
+        Check(DampfLook.IsSecret(window.View) && DampfLook.IsSecret(window.View.FindControl<ProgressTrain>("StripTrain")!.Train), "everything in the window takes on hidden mode's look, the drawn locomotive too");
+        Settle(m => m.Selected is { Icon: not null, Main.State: not ScreenState.Checking }, model);
+        Wave("on", picture: 0.75);
+        Check(!lookSwitch.IsPlaying, "after the wave, only the new look is left");
+        var bar = window.GetVisualDescendants().OfType<ListBoxItem>().First(i => i.IsSelected).GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Rectangle>().Single(r => r.Name == "SelectionIndicator");
+        Check(bar.Fill is Avalonia.Media.ISolidColorBrush { Color: var barColor } && barColor == Avalonia.Media.Color.Parse("#c6a8ff"), "the bar beside the selected game is amethyst too: " + bar.Fill);
+        Save(window, output, "dampf-hidden");
+        Check(DampfSettings.Load(settings) is { ShowHidden: true, HiddenTicket: not null }, "hidden mode is kept in dampf-settings.json (the ticket for hidden games, not the password)");
+
+        // A restart: still in hidden mode.
+        var again = newModel();
+        var againWindow = new DampfWindow(again, minimized: false);
+        againWindow.Show();
+        Quiet(againWindow);
+        Check(DampfLook.IsSecret(againWindow.View) && again.IsSignIn, "started again: the station is in hidden mode's look too");
+        Save(againWindow, output, "dampf-hidden-station");
+        again.ShowLibrary();
+        Await(again.LoadGamesAsync());
+        Check(again.ShowsHidden && again.Games.Any(g => g.Name == "nightline"), "and still hidden mode, with the hidden game");
+        again.Stop();
+        againWindow.Hide(); // (not closed: closing Dampf's window shuts its sound down, for the rest of these checks too)
+
+        // The keys again: back to the normal games and look; and again: hidden at once (the password is known).
+        Keys();
+        Check(!model.ShowsHidden && model.Games.All(g => g.Name != "nightline") && !DampfLook.IsSecret(window.View) && !model.AskingHiddenPassword, "the keys again: the normal games and look");
+        Wave("off", picture: 0.75);
+        Keys();
+        Check(model.ShowsHidden && !model.AskingHiddenPassword && model.Games.Any(g => g.Name == "nightline"), "and again: hidden mode right away (the password is not asked again)");
+        Juice.Step(3);
+
+        // The password for hidden games changed on the server: back to the normal games by itself, and it is asked again.
+        hiddenPasswordChanged(true);
+        Await(model.LoadGamesAsync());
+        Settle(m => !m.ShowsHidden && m.Games.Count == 3, model);
+        Check(DampfSettings.Load(settings) is { ShowHidden: false, HiddenTicket: null } && model.Games.All(g => g.Name != "nightline"), "a changed password for hidden games: back to the normal games, and that ticket is forgotten");
+        Juice.Step(3);
+        Keys();
+        Check(model.AskingHiddenPassword && model.HiddenProblem?.Contains("has changed", StringComparison.Ordinal) == true, "the keys then ask for the new one: " + model.HiddenProblem);
+        model.CancelHiddenCommand.Execute(null);
+        hiddenPasswordChanged(false);
+        Check(!model.AskingHiddenPassword && !model.ShowsHidden, "cancelled: the normal games stay");
     }
 
     /// <summary>

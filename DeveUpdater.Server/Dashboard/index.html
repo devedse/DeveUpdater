@@ -36,6 +36,9 @@
   .badge.Receiving, .badge.Uploading { background: #fff3d6; color: var(--warn); }
   .badge.Failed { background: #fbe1de; color: var(--bad); }
   .badge.Idle.none { background: var(--bar); color: var(--muted); }
+  .badge.hidden { background: #ece4fb; color: #6b3fc4; }
+  .app.hidden-game { border-color: #b9a2ea; border-style: dashed; }
+  @media (prefers-color-scheme: dark) { .badge.hidden { background: #2e2445; color: #c4a8ff; } .app.hidden-game { border-color: #5b4a86; } }
   @media (prefers-color-scheme: dark) { .badge.Receiving { background: #3b2f12; } .badge.Failed { background: #3d1f1b; } }
   .activity { margin-top: 6px; color: var(--muted); }
   .problem { margin-top: 6px; color: var(--warn); }
@@ -187,16 +190,21 @@ function storageOf(a) {
   return disk + saved;
 }
 
+// Who sees a hidden game: Dampf with the password for hidden games (K, F and C together in Dampf), and this dashboard.
+const hiddenTip = (model) => model.hiddenGamesPasswordSet
+  ? 'Only Dampf with the password for hidden games sees it: press K, F and C together in Dampf and enter that password.'
+  : 'Nobody sees it in Dampf yet: set HIDDEN_GAMES_PASSWORD, then press K, F and C together in Dampf and enter it.';
+
 function appCard(a, model) {
   const none = !a.fingerprint;
   const badge = a.activity === 'Idle' && none ? 'No build yet' : stateText[a.activity] ?? a.activity;
   const progress = a.publishProgress != null ? `<div class="bar" title="${a.activity === 'Uploading' ? 'The upload' : 'Copying and hashing the new build'}: ${Math.round(a.publishProgress * 100)}%"><div style="width:${(a.publishProgress * 100).toFixed(1)}%"></div></div>` : '';
   const sessions = a.live.map(e => sessionRow(e, true)).join('') + a.recent.map(e => sessionRow(e, false)).join('');
-  return `<section class="app">
+  return `<section class="app ${a.hidden ? 'hidden-game' : ''}">
     <div class="row">
       <img src="icon/${encodeURIComponent(a.name)}" alt="" title="The icon players see (from ${esc(a.iconSource)}). Put an icon.ico in apps/${esc(a.name)}/ to change it.">
       <div>
-        <div class="title"><h2 title="Folder incoming/${esc(a.name)}">${esc(a.displayName)}</h2><span class="badge ${esc(a.activity)} ${none ? 'none' : ''}" title="What the server is doing with this app.">${esc(badge)}</span></div>
+        <div class="title"><h2 title="Folder incoming/${esc(a.name)}">${esc(a.displayName)}</h2><span class="badge ${esc(a.activity)} ${none ? 'none' : ''}" title="What the server is doing with this app.">${esc(badge)}</span>${a.hidden ? `<span class="badge hidden" title="${esc(hiddenTip(model))}">Hidden from players</span>` : ''}</div>
         ${a.activityText ? `<div class="activity">${esc(a.activityText)}</div>` : ''}
         ${progress}
         ${a.problem ? `<div class="problem" title="Something to fix: in incoming/${esc(a.name)}/, or in apps/${esc(a.name)}/settings.json.">⚠ ${esc(a.problem)}</div>` : ''}
@@ -210,6 +218,7 @@ function appCard(a, model) {
     </div>
     <div class="actions">
       <a class="btn" href="api/dashboard/${encodeURIComponent(a.name)}/sessions.csv" title="Every logged update session of this app as a spreadsheet (CSV).">Export log (CSV)</a>
+      <button class="btn" data-hide="${esc(a.name)}" data-hidden="${a.hidden}" title="${a.hidden ? `Shows ${esc(a.displayName)} to every player again: it appears in their Dampf right away.` : `Hides ${esc(a.displayName)} from players: it disappears from their Dampf right away, and nothing about it can be seen or downloaded with the Dampf password. ${esc(hiddenTip(model))}`}">${a.hidden ? 'Show to players' : 'Hide from players'}</button>
       <button class="btn" data-ignore="${esc(a.name)}" title="Which files are not part of the build (logs, settings and saves the game writes). ${a.ignoreRules ? a.ignoreRules + ' rules now.' : 'None yet.'}">Ignore list…${a.ignoreRules ? `<small>${a.ignoreRules} rules</small>` : ''}</button>
     </div>
     <details ${a.live.length ? 'open' : ''}>
@@ -267,6 +276,9 @@ function dampfCard(model) {
         ${model.dampfPasswordSet
           ? '<div class="hint" title="Set with DAMPF_PASSWORD in docker-compose.yml.">✓ The Dampf password is set: players can sign in.</div>'
           : '<div class="problem" title="Set DAMPF_PASSWORD in docker-compose.yml (not the admin password: whoever has it can only see and download games).">⚠ No Dampf password yet: set DAMPF_PASSWORD so players can sign in.</div>'}
+        ${model.hiddenGamesPasswordSet
+          ? '<div class="hint" title="Set with HIDDEN_GAMES_PASSWORD in docker-compose.yml.">✓ The password for hidden games is set. To see hidden games in Dampf, press K, F and C together and enter it; the same keys go back to the normal games.</div>'
+          : '<div class="hint" title="Set HIDDEN_GAMES_PASSWORD in docker-compose.yml: the third password, only for hidden games.">No password for hidden games (HIDDEN_GAMES_PASSWORD): games you hide are seen only here, not in any Dampf.</div>'}
       </div>
     </div>
     <div class="actions"><a class="btn" href="dampf" title="Dampf's public page with the downloads: give this link to players.">Dampf page</a></div>`;
@@ -310,6 +322,17 @@ document.addEventListener('click', async (e) => {
   }
   button.textContent = 'Copied';
   setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+});
+// Hiding a game from players, or showing it again.
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-hide]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const r = await fetch(`api/dashboard/${encodeURIComponent(button.dataset.hide)}/hidden`, { method: 'PUT', body: String(button.dataset.hidden !== 'true'), headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    if (!r.ok) alert(await r.text());
+  } catch (err) { alert(`Could not change it (${err.message}).`); }
+  refresh();
 });
 // The ignore list editor (a dialog, so the refresh every 2 seconds leaves it alone).
 const dialog = $('#ignore'), text = $('#ignore-text'), note = $('#ignore-note');

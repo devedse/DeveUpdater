@@ -26,8 +26,8 @@ public sealed class PressureGauge : Control
 
     private const double Sweep = 270, Start = 135; // degrees, clockwise from the right: 0 at bottom left, full at bottom right
 
-    private static readonly IBrush Bezel = Gradient(("#f6d58b", 0), ("#c08c34", 0.5), ("#7a5418", 1));
-    private static readonly IBrush Face = new RadialGradientBrush { GradientStops = { new GradientStop(Color.Parse("#fbf6e9"), 0), new GradientStop(Color.Parse("#e4d7b8"), 1) } }.ToImmutable();
+    private static readonly IBrush BezelNormal = Gradient(("#f6d58b", 0), ("#c08c34", 0.5), ("#7a5418", 1));
+    private static readonly IBrush FaceNormal = new RadialGradientBrush { GradientStops = { new GradientStop(Color.Parse("#fbf6e9"), 0), new GradientStop(Color.Parse("#e4d7b8"), 1) } }.ToImmutable();
     private static readonly IBrush Ink = new ImmutableSolidColorBrush(Color.Parse("#2a2118"));
     private static readonly IPen Tick = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#2a2118")), 1.4);
     private static readonly IPen BigTick = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#2a2118")), 2.2);
@@ -41,6 +41,17 @@ public sealed class PressureGauge : Control
     private (string Text, double Size, FormattedText Formatted)? _caption, _reading;
     private IBrush? _accent;
     private static readonly IBrush ReadingInk = new ImmutableSolidColorBrush(Color.Parse("#3a2c1c"));
+
+    // Hidden mode's look (see DampfLook): silver for brass and copper, violet for red.
+    private static readonly IBrush BezelSecret = Gradient(("#fbfaff", 0), ("#b9b2d1", 0.5), ("#5f5785", 1));
+    private IBrush Bezel => DampfLook.IsSecret(this) ? BezelSecret : BezelNormal;
+    private static readonly IBrush FaceSecret = new RadialGradientBrush { GradientStops = { new GradientStop(Color.Parse("#fcfaff"), 0), new GradientStop(Color.Parse("#ddd3ef"), 1) } }.ToImmutable();
+    private IBrush Face => DampfLook.IsSecret(this) ? FaceSecret : FaceNormal;
+
+    static PressureGauge()
+    {
+        AffectsRender<PressureGauge>(DampfLook.SecretProperty);
+    }
 
     public PressureGauge()
     {

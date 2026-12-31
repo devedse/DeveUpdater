@@ -37,6 +37,8 @@ internal static class SoundSynth
             Sfx.Wrong => Wrong(rng),
             Sfx.Whoosh => Whoosh(rng),
             Sfx.SadToot => SadToot(rng),
+            Sfx.HiddenOn => Hidden(rng, on: true),
+            Sfx.HiddenOff => Hidden(rng, on: false),
             _ => [],
         };
         return Finish(sound, fadeIn: sfx == Sfx.Click ? 0.0004 : 0.004, drive: sfx is Sfx.Departure or Sfx.Chuff ? 2.5 : 0);
@@ -161,6 +163,56 @@ internal static class SoundSynth
         Strike(buf, 0, 1.0, rng);
         Strike(buf, 0.3, 0.85, rng);
         return buf;
+    }
+
+    /// <summary>
+    /// Hidden mode: a rush of steam under a run of small glassy bells, up (on) or down (off), ending in a whistle: a
+    /// low, mysterious minor chord going on, an ordinary toot going back.
+    /// </summary>
+    private static float[] Hidden(Noise rng, bool on)
+    {
+        var buf = Buffer(2.4);
+        Steam(buf, 0, 0.12, 0.25, 0.7, 0.35, rng, colour: on ? 0.8 : 1.1);
+
+        // D minor with an added ninth: D5 F5 A5 E6 A6 D7 (up), or the other way.
+        double[] run = [587.33, 698.46, 880.00, 1318.51, 1760.00, 2349.32];
+        for (int k = 0; k < run.Length; k++)
+        {
+            int note = on ? k : run.Length - 1 - k;
+            Glass(buf, 0.05 + (k * 0.085), run[note], 0.55 - (0.04 * k), rng);
+        }
+
+        if (on)
+        {
+            Whistle(buf, 0.62, 0.9, [293.66, 349.23, 440.00], [1, 0.8, 0.6], rng, release: 0.5, scoop: 0.06, breath: 1.2,
+                vibrato: t => 0.006, vibratoRate: 4.5);
+        }
+        else
+        {
+            Whistle(buf, 0.62, 0.32, Chime, ChimeLevels, rng);
+            Steam(buf, 1.1, 0.02, 0.02, 0.06, 0.05, rng);
+        }
+
+        return buf;
+    }
+
+    /// <summary>A small glass bell (a celesta's note): a pure tone with a few quick overtones, shimmering a little.</summary>
+    private static void Glass(float[] buf, double start, double f0, double level, Noise rng)
+    {
+        (double Ratio, double A, double Tau)[] partials = [(1, 1, 0.55), (2.0, 0.35, 0.22), (3.0, 0.12, 0.12), (4.2, 0.08, 0.06)];
+        double detune = rng.Between(0.6, 1.4);
+        int i0 = At(start);
+        for (int j = 0; i0 + j < buf.Length && j < At(1.6); j++)
+        {
+            double t = (double)j / Rate, attack = Math.Min(1, t / 0.002), sum = 0;
+            foreach (var (ratio, a, tau) in partials)
+            {
+                double f = f0 * ratio;
+                sum += a * Math.Exp(-t / tau) * 0.5 * (Math.Sin(2 * Math.PI * f * t) + Math.Sin(2 * Math.PI * (f + detune) * t));
+            }
+
+            buf[i0 + j] += (float)(level * attack * sum);
+        }
     }
 
     /// <summary>

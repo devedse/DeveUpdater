@@ -39,6 +39,12 @@ public sealed class ServerOptions
     /// </summary>
     public string? DampfPassword { get; init; }
 
+    /// <summary>
+    /// HIDDEN_GAMES_PASSWORD: the third password, for the games that are hidden from players. Dampf shows those only with
+    /// this one (it asks for it in its hidden mode); null: only the admin sees hidden games.
+    /// </summary>
+    public string? HiddenGamesPassword { get; init; }
+
     /// <summary>DAMPF_DIR: Dampf, built for every system with the server's image (see <see cref="DownloaderBuilder"/>).</summary>
     public string DampfDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "dampf");
 
@@ -78,6 +84,7 @@ public sealed class ServerOptions
             BlockSize = ParseSize(config["BLOCK_SIZE"] ?? "64KiB"),
             AdminPassword = password,
             DampfPassword = Secret(config, "DAMPF_PASSWORD"),
+            HiddenGamesPassword = Secret(config, "HIDDEN_GAMES_PASSWORD"),
             DampfDirectory = config["DAMPF_DIR"] is { Length: > 0 } dampf ? dampf : Path.Combine(AppContext.BaseDirectory, "dampf"),
             DownloaderRids = (config["DOWNLOADER_RIDS"] ?? "win-x64,linux-x64").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             UploaderDirectory = config["UPLOADER_DIR"] is { Length: > 0 } uploader ? uploader : Path.Combine(AppContext.BaseDirectory, "uploader"),

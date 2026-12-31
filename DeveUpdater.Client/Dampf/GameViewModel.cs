@@ -62,6 +62,10 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     [ObservableProperty]
     private Bitmap? _icon;
 
+    /// <summary>Hidden from players: only shown in hidden mode (K, F and C).</summary>
+    [ObservableProperty]
+    private bool _hidden;
+
     [ObservableProperty]
     private Bitmap? _haze;
 

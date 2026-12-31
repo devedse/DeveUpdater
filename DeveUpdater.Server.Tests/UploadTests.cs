@@ -75,6 +75,58 @@ public sealed class UploadTests
     }
 
     [TestMethod]
+    public async Task AnUpload_CanHideANewGame_BeforeAnyPlayerSeesIt()
+    {
+        using var host = new TestServerHost(password: Password);
+        using var build = new TestFolder();
+        build.Write("Hush.exe", TestFolder.Random(5000, 4));
+        var seen = new List<string>();
+        BuildUploader Upload(bool hidden) => new(new UploadOptions
+        {
+            Server = host.Factory.Server.BaseAddress,
+            App = "hush",
+            Platform = "win-x64",
+            Password = Password,
+            Folder = build.Path,
+            Handler = new Watching(host.Factory.Server.CreateHandler(), async () =>
+            {
+                // While it uploads, players never see it (it is hidden before the first byte of the build).
+                using var games = await host.Client.GetAsync("api/dampf/games");
+                seen.AddRange((await games.Content.ReadFromJsonAsync(DeveUpdaterJson.Default.ListAppInfo))!.Select(g => g.Name));
+            }),
+            Program = null,
+            Hidden = hidden,
+        })
+        { PollInterval = TimeSpan.FromMilliseconds(20) };
+
+        using (var uploader = Upload(hidden: true))
+        {
+            await uploader.UploadAsync();
+        }
+
+        Assert.IsTrue(host.Catalog.FindGame("hush")!.Hidden);
+        Assert.IsNotNull(host.Catalog.FindGame("hush")!.Main.Store.Current);
+        Assert.AreEqual(0, seen.Count, "players never saw it: " + string.Join(", ", seen));
+        using (var uploader = Upload(hidden: false))
+        {
+            await uploader.UploadAsync();
+        }
+
+        Assert.IsFalse(host.Catalog.FindGame("hush")!.Hidden, "--hidden no shows it again");
+    }
+
+    /// <summary>Runs <paramref name="look"/> after every request that goes through (to look at the server meanwhile).</summary>
+    private sealed class Watching(HttpMessageHandler inner, Func<Task> look) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            await look();
+            return response;
+        }
+    }
+
+    [TestMethod]
     public async Task TheBuildsOwnDupignore_IsTheGamesIgnoreList_AndLeavesSavesSettingsAndLogsOut()
     {
         using var host = new TestServerHost(password: Password);

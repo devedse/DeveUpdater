@@ -55,6 +55,9 @@ public sealed class AppState
 
     public string DisplayName { get; internal set; } = string.Empty;
 
+    /// <summary>Hidden from players (settings.json "hidden": true; see <see cref="AppSettings.Hidden"/>).</summary>
+    public bool Hidden { get; internal set; }
+
     public AppActivity Activity { get; internal set; }
 
     /// <summary>The activity in words, for the dashboard and the downloaders.</summary>
@@ -111,6 +114,9 @@ public sealed class GameView
     public AppState Main => Slots.FirstOrDefault(s => s.Store.Current != null) ?? Slots[0];
 
     public string DisplayName => Main.DisplayName;
+
+    /// <summary>Hidden from players: only Dampf with the password for hidden games, and the admin, see it.</summary>
+    public bool Hidden => Slots.Any(s => s.Hidden); // (they all read the same settings.json; any says so: hidden)
 
     /// <summary>Something wrong with the app's incoming folder (files outside the system folders), or null.</summary>
     public string? Problem { get; }
@@ -233,6 +239,19 @@ public sealed partial class AppCatalog
                     .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
             }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> (a game, or "{game}@{system}") is a hidden game, whatever the case it is written
+    /// in (so no way of writing it gets around that).
+    /// </summary>
+    public bool IsHidden(string name)
+    {
+        string game = Platforms.SplitSlotKey(name).Game;
+        lock (_lock)
+        {
+            return _apps.Values.Any(a => a.Hidden && a.Game.Equals(game, StringComparison.OrdinalIgnoreCase));
         }
     }
 
@@ -546,6 +565,7 @@ public sealed partial class AppCatalog
         app.SettingsWriteTime = time;
         var settings = AppSettings.Load(app.Store.SettingsPath, out var problem);
         app.DisplayName = string.IsNullOrWhiteSpace(settings.DisplayName) ? app.Game : settings.DisplayName.Trim();
+        app.Hidden = settings.Hidden == true;
         int leftOut = -1;
         if (app.Activity is not (AppActivity.Publishing or AppActivity.Uploading))
         {

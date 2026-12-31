@@ -31,6 +31,7 @@ services:
       PUBLIC_BASE_URL: "http://192.168.1.10:8080/"     # the address players use (built into Dampf)
       ADMIN_PASSWORD: "change-me"                      # protects the dashboard (use another one than Dampf's)
       DAMPF_PASSWORD: "choo-choo"                      # players enter this once in Dampf; without it no game shows
+      HIDDEN_GAMES_PASSWORD: "night-train"             # optional: for the games you hide from players
       SETTLE_SECONDS: "60"                             # publish once nothing changed for this long
 ```
 
@@ -73,6 +74,17 @@ not its builds, files, icon or details, not even whether it exists; the uploader
 Dampf itself is public: its page, its icon and its downloads. The Dampf password is not the admin password: whoever
 has it can see and download the games, nothing more. Changing it signs every Dampf out (it asks for the new one).
 Without `DAMPF_PASSWORD` nobody can sign in, so no game can be seen. No game can be called `dampf`.
+
+### Hidden games
+
+A game can be hidden from players: **Hide from players** on its card in the dashboard, or `deveupdater upload --hidden
+yes` (set before the upload starts, so a new game is never seen; `--hidden no` shows it again), or `"hidden": true` in
+its `settings.json`. A hidden game is gone from every Dampf at once, and with the Dampf password the server says nothing
+about it (as if it does not exist). It is only for the third password, `HIDDEN_GAMES_PASSWORD`: Dampf has a hidden mode
+that asks for it once (the dashboard says how to open it), then shows the hidden games too, marked, in a look of its
+own, until it is switched back; it stays on when Dampf starts again. The admin always sees every game. Without
+`HIDDEN_GAMES_PASSWORD`, hidden games are only seen in the dashboard. Changing it switches every Dampf back to the
+normal games (they ask for the new one next time).
 
 Before Dampf, every game had a downloader of its own (from `http://server:8080/get/mygame`). Those are retired: that
 page now leads to Dampf's, and an installed one that looks for its update gets Dampf and turns into it (same file
@@ -237,13 +249,15 @@ Environment variables (all optional):
 | `PUBLIC_BASE_URL` | the request's address | Address players use; it goes into Dampf when it is downloaded. |
 | `ADMIN_PASSWORD` / `ADMIN_PASSWORD_FILE` | none | Password for the dashboard. |
 | `DAMPF_PASSWORD` / `DAMPF_PASSWORD_FILE` | none | Password players enter once in Dampf to see the games; without it no game can be seen. |
+| `HIDDEN_GAMES_PASSWORD` / `HIDDEN_GAMES_PASSWORD_FILE` | none | The third password: Dampf shows the hidden games only with this one (see Hidden games). |
 | `SETTLE_SECONDS` | `60` | How long `incoming/<game>/<system>` must be unchanged before it is published. |
 | `BLOCK_SIZE` | `64KiB` | Smaller finds smaller changes, but makes a bigger file list. |
 
 Per game, in `data/apps/<game>/` (also optional):
 
 - `icon.ico`: another icon than the one of the game's `.exe`.
-- `settings.json`: `{ "displayName": "My Game", "launch": "Game/Binaries/Win64/Game.exe", "arguments": "-log" }`
+- `settings.json`: `{ "displayName": "My Game", "launch": "Game/Binaries/Win64/Game.exe", "arguments": "-log" }`;
+  `"hidden": true` hides the game from players (see Hidden games).
 
 Back up `data/server/signing-key.pem`: Dampf only accepts builds signed with it.
 

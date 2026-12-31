@@ -35,6 +35,12 @@ public enum Sfx
 
     /// <summary>"Poot, poot, poooooot": the whistle's sad goodbye when the sound is turned off.</summary>
     SadToot,
+
+    /// <summary>Hidden mode goes on: a rush of steam and a glittering run of bells going up, to a low whistle.</summary>
+    HiddenOn,
+
+    /// <summary>Hidden mode goes off: the bells run down again, and an ordinary toot.</summary>
+    HiddenOff,
 }
 
 /// <summary>

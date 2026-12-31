@@ -35,21 +35,21 @@ public sealed class Locomotive : Control
     private const double Width0 = 480, Height0 = 230, CabStart = 108, DriveRadius = 30, Crank = 12;
 
     private static readonly IBrush Iron = Vertical(("#4a505b", 0), ("#262a31", 0.35), ("#121418", 1));
-    private static readonly IBrush Brass = Vertical(("#f6d58b", 0), ("#d9a84e", 0.5), ("#8f6420", 1));
-    private static readonly IBrush Red = Vertical(("#e0503f", 0), ("#9c2b20", 1));
+    private static readonly IBrush BrassNormal = Vertical(("#f6d58b", 0), ("#d9a84e", 0.5), ("#8f6420", 1));
+    private static readonly IBrush RedNormal = Vertical(("#e0503f", 0), ("#9c2b20", 1));
     private static readonly IBrush Coal = new ImmutableSolidColorBrush(Color.Parse("#15171b"));
     private static readonly IBrush Smokebox = new ImmutableSolidColorBrush(Color.Parse("#17191d"));
     private static readonly IBrush Steel = new ImmutableSolidColorBrush(Color.Parse("#9aa3ad"));
     private static readonly IBrush Tyre = new ImmutableSolidColorBrush(Color.Parse("#c9ccd1"));
-    private static readonly IBrush Hub = new ImmutableSolidColorBrush(Color.Parse("#5e1a13"));
+    private static readonly IBrush HubNormal = new ImmutableSolidColorBrush(Color.Parse("#5e1a13"));
     private static readonly IBrush Sleeper = new ImmutableSolidColorBrush(Color.Parse("#5b4636"));
-    private static readonly IBrush Lamp = new ImmutableSolidColorBrush(Color.Parse("#fff3c4"));
-    private static readonly IBrush Window = new ImmutableSolidColorBrush(Color.Parse("#ffcf6e"));
-    private static readonly IPen Spoke = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#7a2118")), 3);
-    private static readonly IPen SmallSpoke = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#7a2118")), 2);
+    private static readonly IBrush LampNormal = new ImmutableSolidColorBrush(Color.Parse("#fff3c4"));
+    private static readonly IBrush WindowNormal = new ImmutableSolidColorBrush(Color.Parse("#ffcf6e"));
+    private static readonly IPen SpokeNormal = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#7a2118")), 3);
+    private static readonly IPen SmallSpokeNormal = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#7a2118")), 2);
     private static readonly IPen MainRod = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#b9bdc4")), 7, lineCap: PenLineCap.Round);
     private static readonly IPen CouplingRod = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#d7dade")), 7, lineCap: PenLineCap.Round);
-    private static readonly IPen WindowFrame = new ImmutablePen(Brass.ToImmutable(), 4);
+    private static readonly IPen WindowFrameNormal = new ImmutablePen(BrassNormal.ToImmutable(), 4);
 
     private static readonly Geometry TenderCoal = Geometry.Parse("M18 112 q8 -16 20 -10 q8 -12 20 -4 q10 -12 22 -2 q10 -10 20 0 q6 4 8 16 z");
     private static readonly Geometry CabRoof = Geometry.Parse("M112 66 q48 -18 98 0 v8 h-98 z");
@@ -59,6 +59,29 @@ public sealed class Locomotive : Control
 
     private static readonly (double X, double Y, double R)[] Wheels =
         [(240, 182, 30), (306, 182, 30), (372, 182, 30), (160, 195, 17), (432, 195, 17), (40, 195, 17), (88, 195, 17)];
+
+    // Hidden mode's look (see DampfLook): silver for brass and copper, violet for red.
+    private static readonly IBrush BrassSecret = Vertical(("#fbfaff", 0), ("#c9c2de", 0.5), ("#6f6792", 1));
+    private IBrush Brass => DampfLook.IsSecret(this) ? BrassSecret : BrassNormal;
+    private static readonly IBrush RedSecret = Vertical(("#9d6cff", 0), ("#5323b0", 1));
+    private IBrush Red => DampfLook.IsSecret(this) ? RedSecret : RedNormal;
+    private static readonly IBrush HubSecret = new ImmutableSolidColorBrush(Color.Parse("#2f1466"));
+    private IBrush Hub => DampfLook.IsSecret(this) ? HubSecret : HubNormal;
+    private static readonly IBrush LampSecret = new ImmutableSolidColorBrush(Color.Parse("#f3ecff"));
+    private IBrush Lamp => DampfLook.IsSecret(this) ? LampSecret : LampNormal;
+    private static readonly IBrush WindowSecret = new ImmutableSolidColorBrush(Color.Parse("#e2cfff"));
+    private IBrush Window => DampfLook.IsSecret(this) ? WindowSecret : WindowNormal;
+    private static readonly IPen SpokeSecret = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#3b1a86")), 3);
+    private IPen Spoke => DampfLook.IsSecret(this) ? SpokeSecret : SpokeNormal;
+    private static readonly IPen SmallSpokeSecret = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#3b1a86")), 2);
+    private IPen SmallSpoke => DampfLook.IsSecret(this) ? SmallSpokeSecret : SmallSpokeNormal;
+    private static readonly IPen WindowFrameSecret = new ImmutablePen(BrassSecret.ToImmutable(), 4);
+    private IPen WindowFrame => DampfLook.IsSecret(this) ? WindowFrameSecret : WindowFrameNormal;
+
+    static Locomotive()
+    {
+        AffectsRender<Locomotive>(DampfLook.SecretProperty);
+    }
 
     private double _angle, _sinceChuff, _sinceIdle, _sinceDrain;
     private int _quarter;

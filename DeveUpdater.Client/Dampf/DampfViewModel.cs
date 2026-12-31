@@ -60,6 +60,7 @@ public sealed partial class DampfViewModel : ObservableObject
     private DampfSettings _settings;
     private bool _loading, _again;
     private DispatcherTimer? _refresh;
+    private IReadOnlyList<AppInfo>? _infos;
     private CancellationTokenSource? _listening;
 
     /// <summary>How long to wait before asking for news again after it did not work (the server was away).</summary>
@@ -283,10 +284,15 @@ public sealed partial class DampfViewModel : ObservableObject
             game.PressCommand.Execute(null); // stops it
         }
 
-        Change(s => s with { Ticket = null });
+        bool hidden = ShowsHidden;
+        Change(s => s with { Ticket = null, HiddenTicket = null, ShowHidden = false });
         Games.Clear();
         Selected = null;
         Page = DampfPage.SignIn;
+        if (hidden)
+        {
+            OnPropertyChanged(nameof(ShowsHidden));
+        }
     }
 
     [RelayCommand]
@@ -345,7 +351,7 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             try
             {
-                if (IsSignIn || _settings.Ticket is not { } ticket)
+                if (IsSignIn || RequestTicket is not { } ticket)
                 {
                     since = null;
                     await Task.Delay(TimeSpan.FromSeconds(2), token);
@@ -413,7 +419,7 @@ public sealed partial class DampfViewModel : ObservableObject
     /// <param name="onlyChanged">Check only the games whose details on the server changed (news), not every game.</param>
     public async Task LoadGamesAsync(bool quiet = false, bool onlyChanged = false)
     {
-        if (_settings.Ticket is not { } ticket)
+        if (RequestTicket is not { } ticket)
         {
             return;
         }
@@ -425,6 +431,7 @@ public sealed partial class DampfViewModel : ObservableObject
         }
 
         _loading = true;
+        bool withoutHidden = false;
         try
         {
             IReadOnlyList<AppInfo>? list = null;
@@ -433,6 +440,14 @@ public sealed partial class DampfViewModel : ObservableObject
                 using var server = NewServer();
                 list = await server.GetGamesAsync(ticket, ThisPc, CancellationToken.None);
                 ListProblem = null;
+            }
+            catch (WrongPasswordException) when (ticket == _settings.HiddenTicket)
+            {
+                // The password for hidden games changed (or is gone): back to the games everyone sees, and the list
+                // again with Dampf's own ticket. K, F and C ask for the new password.
+                ForgetHiddenGames();
+                withoutHidden = true;
+                return;
             }
             catch (WrongPasswordException e)
             {
@@ -447,14 +462,15 @@ public sealed partial class DampfViewModel : ObservableObject
                 ListProblem = "The server could not be reached, so these are the games from last time. " + MainViewModel.Message(e);
             }
 
-            var known = list?.Select(a => new KnownGame { Name = a.Name, DisplayName = a.DisplayName }).ToList() ?? _settings.Games?.ToList() ?? [];
+            var known = list?.Select(a => new KnownGame { Name = a.Name, DisplayName = a.DisplayName, Hidden = a.Hidden }).ToList() ?? _settings.Games?.ToList() ?? [];
             if (list != null)
             {
                 Change(s => s with { Games = known });
+                _infos = list;
             }
 
             var before = Games.ToDictionary(g => g.Name, g => g.Info);
-            Merge(known, list);
+            Merge(Shown(known), list);
             Selected ??= Games.FirstOrDefault(g => g.Name == _settings.Selected) ?? Games.FirstOrDefault();
 
             // Ask about every game (or, with news, every game whose details changed), a few at a time (not while it updates).
@@ -488,7 +504,12 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             _loading = false;
             OnPropertyChanged(nameof(NoGames));
-            if (_again)
+            if (withoutHidden)
+            {
+                _again = false;
+                _ = LoadGamesAsync(quiet);
+            }
+            else if (_again)
             {
                 _again = false;
                 _ = LoadGamesAsync(quiet: true, onlyChanged: true);
@@ -496,27 +517,33 @@ public sealed partial class DampfViewModel : ObservableObject
         }
     }
 
-    /// <summary>Adds the games that are new, updates the ones Dampf has, and removes the ones that are gone (unless busy).</summary>
-    private void Merge(IReadOnlyList<KnownGame> known, IReadOnlyList<AppInfo>? infos)
+    /// <summary>
+    /// Adds the games that are new, updates the ones Dampf has, and removes the ones that are gone (unless busy).
+    /// Returns the games it added.
+    /// </summary>
+    private List<GameViewModel> Merge(IReadOnlyList<KnownGame> known, IReadOnlyList<AppInfo>? infos)
     {
         foreach (var gone in Games.Where(g => known.All(k => k.Name != g.Name) && !g.IsBusy).ToList())
         {
             Games.Remove(gone);
         }
 
+        var added = new List<GameViewModel>();
         for (int i = 0; i < known.Count; i++)
         {
             var info = infos?.FirstOrDefault(a => a.Name == known[i].Name);
             var game = Games.FirstOrDefault(g => g.Name == known[i].Name);
             if (game == null)
             {
-                game = new GameViewModel(this, GameContext(known[i]), info, _newMain);
+                game = new GameViewModel(this, GameContext(known[i]), info, _newMain) { Hidden = known[i].Hidden };
                 Games.Insert(Math.Min(i, Games.Count), game);
+                added.Add(game);
                 _ = LoadArtAsync(game);
                 _ = LoadSoundAsync(game);
             }
             else if (info != null)
             {
+                game.Hidden = known[i].Hidden;
                 bool newIcon = info.Icon != null && info.Icon != game.Info?.Icon;
                 bool newSound = info.Sound != game.Info?.Sound;
                 game.Info = info;
@@ -531,6 +558,8 @@ public sealed partial class DampfViewModel : ObservableObject
                 }
             }
         }
+
+        return added;
     }
 
     /// <summary>
@@ -550,7 +579,7 @@ public sealed partial class DampfViewModel : ObservableObject
         ProgramDirectory = null,
         Arguments = [],
         SettingsPath = Path.Combine(_dataDirectory, "games", game.Name, "settings.json"),
-        Ticket = () => _settings.Ticket, // the server shows a game only to Dampf
+        Ticket = () => RequestTicket, // the server shows a game only to Dampf
     };
 
     /// <summary>The game's own sound (from the server, or the copy from last time when it cannot be reached).</summary>
@@ -568,12 +597,12 @@ public sealed partial class DampfViewModel : ObservableObject
             return;
         }
 
-        game.Sound = await GameArt.LoadSoundAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "sounds"), _handler, _settings.Ticket, CancellationToken.None);
+        game.Sound = await GameArt.LoadSoundAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "sounds"), _handler, RequestTicket, CancellationToken.None);
     }
 
     private async Task LoadArtAsync(GameViewModel game)
     {
-        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, _settings.Ticket, CancellationToken.None);
+        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, RequestTicket, CancellationToken.None);
         if (icon != null)
         {
             game.Icon = icon;
@@ -592,6 +621,181 @@ public sealed partial class DampfViewModel : ObservableObject
         {
             _ = SeeSoonAsync(value);
         }
+    }
+
+    // ---- Hidden games: K, F and C together ----
+
+    /// <summary>
+    /// Hidden mode: the games the server hides from players are shown too (and Dampf looks different). Switched with K,
+    /// F and C pressed together; the first time it asks for the password for hidden games. Stays on (also after a
+    /// restart) until switched back.
+    /// </summary>
+    public bool ShowsHidden => _settings.ShowHidden && _settings.HiddenTicket != null;
+
+    /// <summary>
+    /// The ticket sent with every request: the one for hidden games when Dampf has it (it shows every game; which of
+    /// them Dampf shows is <see cref="ShowsHidden"/>), else Dampf's own.
+    /// </summary>
+    private string? RequestTicket => _settings.Ticket == null ? null : _settings.HiddenTicket ?? _settings.Ticket;
+
+    /// <summary>The games to show of <paramref name="known"/>: without the hidden ones, unless in hidden mode.</summary>
+    private List<KnownGame> Shown(IEnumerable<KnownGame> known) => known.Where(k => ShowsHidden || !k.Hidden).ToList();
+
+    /// <summary>
+    /// Hidden mode is about to go on (true) or off: the view keeps a picture of how it looks now, to turn it into the
+    /// other look. Raised before anything changes.
+    /// </summary>
+    public event Action<bool>? HiddenSwitching;
+
+    /// <summary>The password for hidden games was wrong: the card shakes.</summary>
+    public event Action? HiddenRefused;
+
+    /// <summary>Asking for the password for hidden games (K, F and C, the first time).</summary>
+    [ObservableProperty]
+    private bool _askingHiddenPassword;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UnlockHiddenCommand))]
+    private string _hiddenPassword = string.Empty;
+
+    [ObservableProperty]
+    private string? _hiddenProblem;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UnlockHiddenCommand))]
+    private bool _unlocking;
+
+    private bool _hiddenPasswordChanged;
+
+    /// <summary>
+    /// K, F and C were pressed together: hidden mode on or off. On for the first time: the password for hidden games
+    /// first. Not at the station (before signing in).
+    /// </summary>
+    public void SecretKeys()
+    {
+        if (IsSignIn || Unlocking)
+        {
+            return;
+        }
+
+        if (AskingHiddenPassword)
+        {
+            CancelHidden(); // the keys again: never mind
+        }
+        else if (ShowsHidden)
+        {
+            SwitchHidden(false);
+        }
+        else if (_settings.HiddenTicket != null)
+        {
+            SwitchHidden(true);
+        }
+        else
+        {
+            HiddenPassword = string.Empty;
+            HiddenProblem = _hiddenPasswordChanged ? "The password for hidden games has changed: enter the new one." : null;
+            AskingHiddenPassword = true;
+            SoundBoard.Play(Sfx.Hiss, 0.8);
+        }
+    }
+
+    private bool CanUnlock => !Unlocking && HiddenPassword.Length > 0;
+
+    /// <summary>Signs in with the password for hidden games, gets the list with them, and switches hidden mode on.</summary>
+    [RelayCommand(CanExecute = nameof(CanUnlock))]
+    private async Task UnlockHiddenAsync()
+    {
+        Unlocking = true;
+        HiddenProblem = null;
+        try
+        {
+            using var server = NewServer();
+            string ticket = await server.SignInAsync(HiddenPassword, CancellationToken.None, hiddenGames: true);
+            HiddenPassword = string.Empty;
+            _hiddenPasswordChanged = false;
+            Change(s => s with { HiddenTicket = ticket });
+            await LoadGamesAsync(quiet: true); // the hidden games are in the list now (shown in a moment)
+            AskingHiddenPassword = false;
+            SwitchHidden(true);
+        }
+        catch (WrongPasswordException)
+        {
+            HiddenProblem = "That is not the password for hidden games.";
+            SoundBoard.Play(Sfx.Wrong);
+            HiddenRefused?.Invoke();
+        }
+        catch (Exception e)
+        {
+            HiddenProblem = MainViewModel.Message(e);
+            SoundBoard.Play(Sfx.Wrong, 0.6);
+            HiddenRefused?.Invoke();
+        }
+        finally
+        {
+            Unlocking = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelHidden()
+    {
+        AskingHiddenPassword = false;
+        HiddenPassword = string.Empty;
+        HiddenProblem = null;
+    }
+
+    /// <summary>Hidden mode on or off: the other look, and the hidden games in the list or out of it.</summary>
+    private void SwitchHidden(bool show)
+    {
+        if (show == ShowsHidden)
+        {
+            return;
+        }
+
+        HiddenSwitching?.Invoke(show);
+        if (!show)
+        {
+            // Out of sight means out of the list, also when it is updating (it carries on next time).
+            foreach (var game in Games.Where(g => g.Hidden).ToList())
+            {
+                if (game.IsBusy)
+                {
+                    game.PressCommand.Execute(null); // stops it
+                }
+
+                Games.Remove(game);
+            }
+        }
+
+        Change(s => s with { ShowHidden = show });
+        OnPropertyChanged(nameof(ShowsHidden));
+        SoundBoard.Play(show ? Sfx.HiddenOn : Sfx.HiddenOff);
+        var added = Merge(Shown(_settings.Games ?? []), _infos);
+        if (Selected == null || !Games.Contains(Selected))
+        {
+            Selected = Games.FirstOrDefault(g => g.Name == _settings.Selected) ?? Games.FirstOrDefault();
+        }
+
+        if (show && added.FirstOrDefault() is { } first && Selected is { Hidden: false })
+        {
+            Selected = first; // there they are
+        }
+
+        OnPropertyChanged(nameof(IdleText));
+        OnPropertyChanged(nameof(NoGames));
+        foreach (var game in added)
+        {
+            _ = game.CheckAsync(quiet: true);
+        }
+    }
+
+    /// <summary>The ticket for hidden games is no longer right: back to the normal games, and forget it.</summary>
+    private void ForgetHiddenGames()
+    {
+        SwitchHidden(false);
+        Change(s => s with { HiddenTicket = null, ShowHidden = false });
+        _hiddenPasswordChanged = true;
+        OnPropertyChanged(nameof(ShowsHidden));
     }
 
     // ---- Games that are running (not updated meanwhile) ----
@@ -1187,7 +1391,7 @@ public sealed partial class DampfViewModel : ObservableObject
 
     /// <summary>A sign-in (and list of games) for another server does not count here.</summary>
     private DampfSettings Scrub(DampfSettings settings)
-        => settings.Server == _context.Server.AbsoluteUri ? settings : settings with { Ticket = null, Games = null, Selected = null };
+        => settings.Server == _context.Server.AbsoluteUri ? settings : settings with { Ticket = null, HiddenTicket = null, ShowHidden = false, Games = null, Selected = null };
 
     /// <summary>The settings file (next to Dampf).</summary>
     public string SettingsFile => _settingsPath;

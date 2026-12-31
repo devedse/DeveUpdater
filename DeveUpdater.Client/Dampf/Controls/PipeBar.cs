@@ -17,9 +17,9 @@ public sealed class PipeBar : Control
 
     public static readonly StyledProperty<bool> IsIndeterminateProperty = AvaloniaProperty.Register<PipeBar, bool>(nameof(IsIndeterminate));
 
-    private static readonly IBrush Trough = new ImmutableSolidColorBrush(Color.Parse("#0d1117"));
-    private static readonly IPen Rim = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#3a4554")), 1);
-    private static readonly IBrush Coupling = new ImmutableLinearGradientBrush(
+    private static readonly IBrush TroughNormal = new ImmutableSolidColorBrush(Color.Parse("#0d1117"));
+    private static readonly IPen RimNormal = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#3a4554")), 1);
+    private static readonly IBrush CouplingNormal = new ImmutableLinearGradientBrush(
         [new ImmutableGradientStop(0, Color.Parse("#f6d58b")), new ImmutableGradientStop(0.5, Color.Parse("#c08c34")), new ImmutableGradientStop(1, Color.Parse("#7a5418"))],
         startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
 
@@ -31,6 +31,14 @@ public sealed class PipeBar : Control
     private static readonly IBrush Glint = new ImmutableLinearGradientBrush(
         [new ImmutableGradientStop(0, Color.FromArgb(0, 255, 255, 255)), new ImmutableGradientStop(0.5, Color.FromArgb(120, 255, 255, 255)), new ImmutableGradientStop(1, Color.FromArgb(0, 255, 255, 255))],
         startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(1, 0, RelativeUnit.Relative));
+
+    // Hidden mode's look (see DampfLook): silver for brass and copper, violet for red.
+    private static readonly IBrush TroughSecret = new ImmutableSolidColorBrush(Color.Parse("#110b1c"));
+    private IBrush Trough => DampfLook.IsSecret(this) ? TroughSecret : TroughNormal;
+    private static readonly IPen RimSecret = new ImmutablePen(new ImmutableSolidColorBrush(Color.Parse("#46356b")), 1);
+    private IPen Rim => DampfLook.IsSecret(this) ? RimSecret : RimNormal;
+    private static readonly IBrush CouplingSecret = new ImmutableLinearGradientBrush([new ImmutableGradientStop(0, Color.Parse("#fbfaff")), new ImmutableGradientStop(0.5, Color.Parse("#b3abcb")), new ImmutableGradientStop(1, Color.Parse("#625a88"))], startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
+    private IBrush Coupling => DampfLook.IsSecret(this) ? CouplingSecret : CouplingNormal;
 
     public PipeBar()
     {

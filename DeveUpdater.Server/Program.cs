@@ -113,15 +113,27 @@ app.Use(async (context, next) =>
 
 // The games are only for Dampf (signed in with the Dampf password) and the admin: without one of them nothing about a
 // game answers (its info, builds, files, icon, sessions), not even whether it exists. Open: Dampf itself (its page,
-// icon and downloads), and the update the games' old downloaders still ask for (which is Dampf; see below).
+// icon and downloads), and the update the games' old downloaders still ask for (which is Dampf; see below). A hidden
+// game is only for the password for hidden games (and the admin): to everyone else it does not exist (404).
 app.Use(async (context, next) =>
 {
-    if (DampfGate.IsGameRoute(context.Request.Path) && !context.RequestServices.GetRequiredService<DampfGate>().IsSignedIn(context)
-        && !(options.AdminPassword is { } password && Dashboard.IsAuthorized(context, password)))
+    if (DampfGate.GameOf(context.Request.Path) is { } game)
     {
-        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        await context.Response.WriteAsync("The games on this server are for Dampf: sign in with the Dampf password.");
-        return;
+        var access = options.AdminPassword is { } password && Dashboard.IsAuthorized(context, password)
+            ? DampfGate.Access.AllGames
+            : context.RequestServices.GetRequiredService<DampfGate>().AccessOf(context);
+        if (access == DampfGate.Access.None)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsync("The games on this server are for Dampf: sign in with the Dampf password.");
+            return;
+        }
+
+        if (access != DampfGate.Access.AllGames && catalog.IsHidden(game))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
     }
 
     await next();
@@ -133,17 +145,20 @@ api.MapGet("/key", () => Results.Text(Convert.ToBase64String(signer.PublicKey)))
 // (signed in). Like every route of a game (see the gate above).
 api.MapGet("/apps", (HttpContext context, DampfGate dampf) =>
 {
-    if (options.AdminPassword is { } password && !Dashboard.IsAuthorized(context, password) && !dampf.IsSignedIn(context))
+    bool admin = options.AdminPassword is not { } password || Dashboard.IsAuthorized(context, password);
+    var access = admin ? DampfGate.Access.AllGames : dampf.AccessOf(context);
+    if (access == DampfGate.Access.None)
     {
         context.Response.Headers.WWWAuthenticate = "Basic realm=\"DeveUpdater\", charset=\"UTF-8\"";
         return Results.Text("The list of games needs the admin password, or Dampf's sign-in.", statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    return Results.Json(catalog.Games.Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList(), DeveUpdaterJson.Default.ListAppInfo);
+    return Results.Json(catalog.Games.Where(g => access == DampfGate.Access.AllGames || !g.Hidden).Select(g => Dashboard.Info(g.Choose(null) ?? g.Main)).ToList(), DeveUpdaterJson.Default.ListAppInfo);
 });
 
 // Dampf (every game in one program): sign in once with the Dampf password, then the ticket gets the list of games.
-api.MapPost("/dampf/sign-in", async (HttpContext context, DampfGate dampf) =>
+// The password for hidden games (hidden-games/sign-in) gives a ticket that gets the hidden games too.
+async Task<IResult> SignInAsync(HttpContext context, DampfGate dampf, bool hiddenGames)
 {
     if (await ReadSmallBodyAsync(context, 4 << 10) is not { } body)
     {
@@ -165,15 +180,20 @@ api.MapPost("/dampf/sign-in", async (HttpContext context, DampfGate dampf) =>
         return Results.BadRequest("Not a sign-in.");
     }
 
-    var (outcome, ticket) = await dampf.SignInAsync(password, ClientAddresses.Of(context).Player ?? "unknown", context.RequestAborted);
+    var (outcome, ticket) = await dampf.SignInAsync(password, ClientAddresses.Of(context).Player ?? "unknown", context.RequestAborted, hiddenGames);
     return outcome switch
     {
         DampfGate.Outcome.Signed => Results.Json(new DampfTicket { Ticket = ticket! }, DeveUpdaterJson.Default.DampfTicket),
-        DampfGate.Outcome.NoPassword => Results.Text("This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status503ServiceUnavailable),
+        DampfGate.Outcome.NoPassword => Results.Text(
+            hiddenGames ? "This server has no password for hidden games; its owner sets HIDDEN_GAMES_PASSWORD." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.",
+            statusCode: StatusCodes.Status503ServiceUnavailable),
         DampfGate.Outcome.TooMany => Results.Text("Too many wrong passwords from your address. Wait a minute and try again.", statusCode: StatusCodes.Status429TooManyRequests),
         _ => Results.Text("That is not the password.", statusCode: StatusCodes.Status401Unauthorized),
     };
-});
+}
+
+api.MapPost("/dampf/sign-in", (HttpContext context, DampfGate dampf) => SignInAsync(context, dampf, hiddenGames: false));
+api.MapPost("/dampf/hidden-games/sign-in", (HttpContext context, DampfGate dampf) => SignInAsync(context, dampf, hiddenGames: true));
 api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dampf) =>
 {
     if (!dampf.IsSignedIn(context))
@@ -182,7 +202,9 @@ api.MapGet("/dampf/games", (string? platform, HttpContext context, DampfGate dam
         return Results.Text(dampf.Enabled ? "Sign in to Dampf first: the password has changed or was never given." : "This server has no Dampf password yet; its owner sets DAMPF_PASSWORD.", statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    var games = catalog.Games.Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g), Sound = Icons.SoundStamp(g) } : null).OfType<AppInfo>()
+    bool all = dampf.AccessOf(context) == DampfGate.Access.AllGames;
+    var games = catalog.Games.Where(g => all || !g.Hidden)
+        .Select(g => Dashboard.InfoFor(catalog, g.Name, platform) is { } info ? info with { Icon = Icons.Stamp(g), Sound = Icons.SoundStamp(g), Hidden = g.Hidden } : null).OfType<AppInfo>()
         .OrderBy(g => g.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
     return Results.Json(games, DeveUpdaterJson.Default.ListAppInfo);
 });
@@ -545,6 +567,11 @@ admin.MapPut("/apps/{name}/settings", async (string name, HttpContext context) =
         settings = settings with { DisplayName = displayName };
     }
 
+    if (change.Hidden is { } hidden)
+    {
+        settings = settings with { Hidden = hidden ? true : null };
+    }
+
     if (launch != null)
     {
         if (change.Platform is { } system)
@@ -768,6 +795,35 @@ app.MapPut("/api/dashboard/{name}/ignore", async (string name, HttpContext conte
         : "Saved. It applies to the next build; nothing in the current build matches it.";
     return Results.Text(message, "text/plain; charset=utf-8");
 });
+// Hide a game from players, or show it again (body "true" or "false"): saved in its settings.json, and at once in every
+// Dampf (news), where it disappears unless Dampf has the password for hidden games.
+app.MapPut("/api/dashboard/{name}/hidden", async (string name, HttpContext context) =>
+{
+    if (catalog.FindGame(name) is not { } a)
+    {
+        return Results.NotFound();
+    }
+
+    using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
+    if (!bool.TryParse((await reader.ReadToEndAsync(context.RequestAborted)).Trim(), out bool hidden))
+    {
+        return Results.BadRequest("Send true (hide the game from players) or false (show it again).");
+    }
+
+    string file = SettingsFileOf(a.Name);
+    var settings = AppSettings.Load(file, out var problem);
+    if (problem != null)
+    {
+        return Results.Conflict($"The game's settings.json cannot be read, so it is left as it is: fix or remove it first. ({problem})");
+    }
+
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    string temporary = file + ".new";
+    await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(settings with { Hidden = hidden ? true : null }, DeveUpdaterJson.Default.AppSettings), context.RequestAborted);
+    File.Move(temporary, file, overwrite: true);
+    await ApplySettingsAsync(a.Name);
+    return Results.Text(hidden ? $"{a.DisplayName} is hidden from players now." : $"Players see {a.DisplayName} again.", "text/plain; charset=utf-8");
+});
 app.MapGet("/api/dashboard/{name}/sessions.csv", (string name, SessionTracker sessions) => Results.Text(Dashboard.Csv(sessions.Recent(name, 500)), "text/csv"));
 
 app.Run();
@@ -792,7 +848,8 @@ namespace DeveUpdater.Server
         IReadOnlyList<DashboardUploader> Uploaders,
         DashboardStorage? Storage = null,
         bool DampfPasswordSet = false,
-        IReadOnlyList<string>? Problems = null);
+        IReadOnlyList<string>? Problems = null,
+        bool HiddenGamesPasswordSet = false);
 
     public sealed record DashboardApp(
         string Name,
@@ -812,7 +869,8 @@ namespace DeveUpdater.Server
         IReadOnlyList<SessionEntry> Live,
         IReadOnlyList<SessionEntry> Recent,
         IReadOnlyList<DashboardBuild> Builds,
-        DashboardStorage? Storage = null);
+        DashboardStorage? Storage = null,
+        bool Hidden = false);
 
     /// <summary>
     /// The disk space of builds: <see cref="BuildBytes"/> as separate copies, <see cref="StoredBytes"/> on disk (data
@@ -986,7 +1044,8 @@ namespace DeveUpdater.Server
                     s.Store.Current?.Index.Launch,
                     s.Problem,
                     disk?.SharedBytesOf(s.Store.Current) ?? 0)).ToList(),
-                disk is { } d ? DashboardStorage.Of(d.Use) : null);
+                disk is { } d ? DashboardStorage.Of(d.Use) : null,
+                game.Hidden);
         }
 
         public static DashboardModel Build(AppCatalog catalog, SessionTracker sessions, DownloaderBuilder downloaders, UploaderFiles uploaders, StorageMeter storage, ServerOptions options)
@@ -1002,7 +1061,8 @@ namespace DeveUpdater.Server
                 uploaders.All.Select(u => new DashboardUploader(u.Rid, RidLabel(u.Rid), $"uploader/{u.Rid}", u.FileName, u.Size)).ToList(),
                 DashboardStorage.Sum(apps.Select(a => a.Storage)),
                 options.DampfPassword != null,
-                catalog.Problems);
+                catalog.Problems,
+                options.HiddenGamesPassword != null);
         }
 
         public static string Csv(IEnumerable<SessionEntry> entries)

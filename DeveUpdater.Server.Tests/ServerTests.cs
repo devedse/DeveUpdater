@@ -25,7 +25,7 @@ internal sealed class TestServerHost : IDisposable
 
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
 
-    public TestServerHost(string? password = null, string? dampfDirectory = null, string? uploaderDirectory = null, string? dampfPassword = DefaultDampfPassword)
+    public TestServerHost(string? password = null, string? dampfDirectory = null, string? uploaderDirectory = null, string? dampfPassword = DefaultDampfPassword, string? hiddenGamesPassword = null)
     {
         DampfTicket = dampfPassword == null ? null : Dampf.TicketFor(dampfPassword);
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -44,6 +44,11 @@ internal sealed class TestServerHost : IDisposable
             if (dampfPassword != null)
             {
                 b.UseSetting("DAMPF_PASSWORD", dampfPassword);
+            }
+
+            if (hiddenGamesPassword != null)
+            {
+                b.UseSetting("HIDDEN_GAMES_PASSWORD", hiddenGamesPassword);
             }
         });
         Client = Factory.CreateClient();

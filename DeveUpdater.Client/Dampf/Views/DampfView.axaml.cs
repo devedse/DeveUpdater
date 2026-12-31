@@ -2,7 +2,9 @@ using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DeveUpdater.Client.Dampf.Controls;
 using DeveUpdater.Client.Dampf.Sound;
@@ -19,10 +21,28 @@ public sealed partial class DampfView : UserControl
     private DampfViewModel? _model;
     private GameViewModel? _busy;
     private int _startUps;
+    private TopLevel? _keys;
+    private readonly HashSet<Key> _down = [];
+    private bool _chordDone;
 
     public DampfView()
     {
         InitializeComponent();
+        DampfLook.Apply(this, secret: false);
+        DampfLook.Apply(HiddenCard, secret: true); // the password card: a peek at hidden mode's look
+        HiddenBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && _model?.UnlockHiddenCommand.CanExecute(null) == true)
+            {
+                _model.UnlockHiddenCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                _model?.CancelHiddenCommand.Execute(null);
+                e.Handled = true;
+            }
+        };
         AddHandler(Button.ClickEvent, (_, _) => SoundBoard.Play(Sfx.Click, 0.6), RoutingStrategies.Bubble, handledEventsToo: true);
 
         // A switch flips with a clack and a puff.
@@ -58,6 +78,8 @@ public sealed partial class DampfView : UserControl
             _model.Arrived -= OnArrived;
             _model.Launched -= OnLaunched;
             _model.PropertyChanged -= OnModelChanged;
+            _model.HiddenSwitching -= OnHiddenSwitching;
+            _model.HiddenRefused -= OnHiddenRefused;
         }
 
         _model = DataContext as DampfViewModel;
@@ -66,6 +88,10 @@ public sealed partial class DampfView : UserControl
             _model.Arrived += OnArrived;
             _model.Launched += OnLaunched;
             _model.PropertyChanged += OnModelChanged;
+            _model.HiddenSwitching += OnHiddenSwitching;
+            _model.HiddenRefused += OnHiddenRefused;
+            Switch.Release();
+            DampfLook.Apply(this, _model.ShowsHidden); // as it was left (hidden mode stays on until switched back)
             Smoke.IsOn = _model.Smoke;
             Smoke.Steaming = _model.IsSignIn; // started straight into the games (with the system): no steam at all
         }
@@ -142,6 +168,119 @@ public sealed partial class DampfView : UserControl
             case nameof(DampfViewModel.Busy):
                 Watch(_model!.Busy);
                 break;
+            case nameof(DampfViewModel.ShowsHidden):
+                ShowLook(_model!.ShowsHidden);
+                break;
+            case nameof(DampfViewModel.AskingHiddenPassword):
+                if (_model!.AskingHiddenPassword)
+                {
+                    Juice.Pop(HiddenCard, 0.82, 0.45);
+                    Juice.Rise(HiddenAsk, 0, 0.2);
+                    Dispatcher.UIThread.Post(() => HiddenBox.Focus(), DispatcherPriority.Background);
+                }
+
+                break;
+        }
+    }
+
+    // ---- Hidden mode: K, F and C together ----
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+
+        // The keys are watched on the window itself: they count wherever the focus is (or when nothing has it).
+        _keys = TopLevel.GetTopLevel(this);
+        if (_keys != null)
+        {
+            _keys.AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+            _keys.AddHandler(KeyUpEvent, OnKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
+            if (_keys is WindowBase window)
+            {
+                window.Deactivated += OnDeactivated;
+            }
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (_keys != null)
+        {
+            _keys.RemoveHandler(KeyDownEvent, OnKeyDown);
+            _keys.RemoveHandler(KeyUpEvent, OnKeyUp);
+            if (_keys is WindowBase window)
+            {
+                window.Deactivated -= OnDeactivated;
+            }
+
+            _keys = null;
+        }
+    }
+
+    /// <summary>K, F and C held down together (in any order) switch hidden mode once; all three let go, and again.</summary>
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.K or Key.F or Key.C))
+        {
+            return;
+        }
+
+        _down.Add(e.Key);
+        if (_down.Count == 3 && !_chordDone)
+        {
+            _chordDone = true;
+            _model?.SecretKeys();
+        }
+    }
+
+    private void OnKeyUp(object? sender, KeyEventArgs e)
+    {
+        _down.Remove(e.Key);
+        if (_down.Count == 0)
+        {
+            _chordDone = false;
+        }
+    }
+
+    /// <summary>Another window got the keyboard: what was held down there does not count.</summary>
+    private void OnDeactivated(object? sender, EventArgs e)
+    {
+        _down.Clear();
+        _chordDone = false;
+    }
+
+    /// <summary>A click next to the card: never mind.</summary>
+    private void OnShadePressed(object? sender, PointerPressedEventArgs e) => _model?.CancelHiddenCommand.Execute(null);
+
+    private void OnHiddenRefused() => Juice.Shake(HiddenCard, 10, 0.5);
+
+    /// <summary>Hidden mode is about to go on or off: a picture of the window as it looks now, to take away with a wave.</summary>
+    private void OnHiddenSwitching(bool toSecret) => Switch.Hold(Deck);
+
+    /// <summary>
+    /// The other look: at once, and when the old one was kept (<see cref="OnHiddenSwitching"/>), a wave of steam and light
+    /// from the little locomotive takes it away; it whistles, and every pipe blows.
+    /// </summary>
+    private void ShowLook(bool secret)
+    {
+        DampfLook.Apply(this, secret);
+        if (!Switch.IsPlaying)
+        {
+            return;
+        }
+
+        var chimney = Logo.TranslatePoint(new Point(Logo.Bounds.Width * 0.78, Logo.Bounds.Height * 0.3), Switch) ?? new Point(60, 28);
+        Switch.Play(chimney, secret);
+        Logo.Whistle(2.2);
+        Juice.Wobble(Logo, 12, 0.8);
+        TopPipe.Blow(2.2);
+        SidePipe.Blow(2.2);
+        BottomPipe.Blow(2.2);
+        SmokeLayer.Emit(Logo, new Point(Logo.Bounds.Width * 0.78, 0), PuffKind.Steam, 3, new Vector(70, -60), always: true);
+        if (secret)
+        {
+            Juice.Pop(HiddenBadge, 0.4, 0.7, delay: 0.5, tilt: -8);
         }
     }
 
