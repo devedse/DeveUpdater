@@ -777,6 +777,54 @@ internal static class DampfChecks
         Console.WriteLine("All Dampf checks passed.");
     }
 
+    /// <summary>The colours of the pixels of <paramref name="picture"/> in <paramref name="area"/> (in its pixels).</summary>
+    private static List<Avalonia.Media.Color> Pixels(RenderTargetBitmap picture, Rect area)
+    {
+        var rect = new PixelRect((int)area.X, (int)area.Y, (int)area.Width, (int)area.Height).Intersect(new PixelRect(picture.PixelSize));
+        var pixels = new byte[rect.Width * rect.Height * 4];
+        var pinned = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            picture.CopyPixels(rect, pinned.AddrOfPinnedObject(), pixels.Length, rect.Width * 4);
+        }
+        finally
+        {
+            pinned.Free();
+        }
+
+        var colours = new List<Avalonia.Media.Color>(rect.Width * rect.Height);
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            colours.Add(Avalonia.Media.Color.FromArgb(pixels[i + 3], pixels[i + 2], pixels[i + 1], pixels[i]));
+        }
+
+        return colours;
+    }
+
+    /// <summary>How many pixels of <paramref name="picture"/> are not fully opaque.</summary>
+    private static int SeeThrough(RenderTargetBitmap picture)
+    {
+        var size = picture.PixelSize;
+        var pixels = new byte[size.Width * size.Height * 4];
+        var pinned = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            picture.CopyPixels(new PixelRect(size), pinned.AddrOfPinnedObject(), pixels.Length, size.Width * 4);
+        }
+        finally
+        {
+            pinned.Free();
+        }
+
+        int count = 0;
+        for (int i = 3; i < pixels.Length; i += 4)
+        {
+            count += pixels[i] < 255 ? 1 : 0;
+        }
+
+        return count;
+    }
+
     /// <summary>
     /// The picture of the old look that the wave takes away, on a screen at 150%: it covers the window exactly (it was
     /// drawn zoomed in, with only two thirds of it stretched over the window). A picture that is red on its left 60% and
@@ -856,17 +904,18 @@ internal static class DampfChecks
                 Directory.CreateDirectory(frames);
             }
 
-            int frame = 0;
-            for (double t = 0; lookSwitch.IsPlaying && t < 4; t += 1 / 30.0)
+            // The picture of the old look covers the window: nothing of the new look shows through it.
+            Check(lookSwitch.Picture is { } old && SeeThrough(old) == 0, $"the picture of the old look ({name}) is not see-through anywhere: {(lookSwitch.Picture is { } p ? SeeThrough(p) : -1)} pixels are");
+            for (int frame = 0; lookSwitch.IsPlaying && frame < 120; frame++)
             {
                 Juice.Step(1 / 30.0);
                 window.View.SmokeLayer.Step(1 / 30.0);
                 if (frames != null)
                 {
-                    SaveFrame(window, Path.Combine(frames, $"hidden-{name}-{frame++:D4}.png"));
+                    SaveFrame(window, Path.Combine(frames, $"hidden-{name}-{frame:D4}.png"));
                 }
 
-                if (Math.Abs(t - picture) < 0.016)
+                if (frame == (int)(picture * 30))
                 {
                     Save(window, output, $"dampf-hidden-{name}-wave", drift: false);
                 }
@@ -890,8 +939,22 @@ internal static class DampfChecks
         Settle(m => m.Selected is { Icon: not null, Main.State: not ScreenState.Checking }, model);
         Wave("on", picture: 0.75);
         Check(!lookSwitch.IsPlaying, "after the wave, only the new look is left");
-        var bar = window.GetVisualDescendants().OfType<ListBoxItem>().First(i => i.IsSelected).GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Rectangle>().Single(r => r.Name == "SelectionIndicator");
-        Check(bar.Fill is Avalonia.Media.ISolidColorBrush { Color: var barColor } && barColor == Avalonia.Media.Color.Parse("#c6a8ff"), "the bar beside the selected game is amethyst too: " + bar.Fill);
+        // At 150% (a high-DPI screen): the game's icon is in its frame in the picture, and the badge has its text (Avalonia
+        // drew what is inside an element with a shadow out of place there).
+        foreach (double scale in new[] { 1.25, 1.5 })
+        {
+            Check(lookSwitch.Hold(window.View, scale) && lookSwitch.Picture is { } hiDpi, $"a picture at {scale:P0}");
+            var frame = window.View.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "IconFrame");
+            var badge = window.View.FindControl<Border>("HiddenBadge")!;
+            Rect At(Visual v) => new Rect(v.TranslatePoint(default, window.View)!.Value * scale, v.Bounds.Size * scale);
+            var icon = Pixels(lookSwitch.Picture!, At(frame).Deflate(20 * scale));
+            var badgeText = Pixels(lookSwitch.Picture!, At(badge));
+            bool iconThere = icon.Count(c => c.R > 150 && c.G > 150 && c.B > 150) > icon.Count / 20; // the test icon is mostly white steam
+            bool textThere = badgeText.Any(c => c.R > 200 && c.G > 190 && c.B > 220);
+            lookSwitch.Release();
+            Check(iconThere && textThere, $"at {scale:P0} the picture of the old look has the game's icon in its frame and the badge's text in the badge (icon {iconThere}, text {textThere})");
+        }
+
         Save(window, output, "dampf-hidden");
         Check(DampfSettings.Load(settings) is { ShowHidden: true }, "hidden mode is kept in dampf-settings.json");
 

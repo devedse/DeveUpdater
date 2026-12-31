@@ -1,8 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Data;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
+using Avalonia.VisualTree;
 
 namespace DeveUpdater.Client.Dampf.Controls;
 
@@ -37,11 +40,17 @@ public sealed class LookSwitch : Control
     /// <summary>How far the wave is, 0 to 1 (-1: nothing on).</summary>
     public double Progress => _t;
 
+    /// <summary>The picture of the old look (for the checks).</summary>
+    internal RenderTargetBitmap? Picture => _before;
+
     /// <summary>
     /// Takes a picture of <paramref name="what"/> as it looks now and lays it over the window, before the look changes.
     /// False when there is nothing to take a picture of (not on screen): then the look just changes.
     /// </summary>
-    public bool Hold(Visual what)
+    public bool Hold(Visual what) => Hold(what, null);
+
+    /// <param name="scale">The screen's scaling to take the picture at (the checks try 150%); null: the window's.</param>
+    internal bool Hold(Visual what, double? scale)
     {
         Release();
         var size = what.Bounds.Size;
@@ -50,16 +59,47 @@ public sealed class LookSwitch : Control
             return false;
         }
 
-        double scale = top.RenderScaling;
+        double s = scale ?? top.RenderScaling;
+
+        // In a picture at more than 100% (a high-DPI screen), Avalonia draws what is inside an element with a shadow, or
+        // inside a half see-through one, out of place (it counts the screen's scaling twice there): the game's icon left
+        // its frame, the hidden-mode badge (which pulses) its text. So the picture is taken without shadows, and with
+        // such containers solid; for that moment only (nothing on screen changes meanwhile). Half see-through text and
+        // pictures (with nothing inside them) stay as they are.
+        var overridden = new List<IDisposable?>();
+        foreach (var visual in what.GetSelfAndVisualDescendants())
+        {
+            if (visual is Border { BoxShadow.Count: > 0 } border)
+            {
+                overridden.Add(border.SetValue(Border.BoxShadowProperty, default, BindingPriority.Animation));
+            }
+            else if (visual is ContentPresenter { BoxShadow.Count: > 0 } presenter)
+            {
+                overridden.Add(presenter.SetValue(ContentPresenter.BoxShadowProperty, default, BindingPriority.Animation));
+            }
+
+            if (visual.Opacity is > 0 and < 1 && visual.GetVisualChildren().Any())
+            {
+                overridden.Add(visual.SetValue(Visual.OpacityProperty, 1d, BindingPriority.Animation));
+            }
+        }
+
         try
         {
-            var picture = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale)), new Vector(96 * scale, 96 * scale));
+            var picture = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(size.Width * s), (int)Math.Ceiling(size.Height * s)), new Vector(96 * s, 96 * s));
             picture.Render(what);
             _before = picture;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             return false; // no picture (a system without one): no wave, only the new look
+        }
+        finally
+        {
+            foreach (var value in overridden)
+            {
+                value?.Dispose(); // the shadows and see-through back
+            }
         }
 
         _t = 0;

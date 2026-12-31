@@ -243,8 +243,12 @@ public sealed partial class DampfView : UserControl
         _chordDone = false;
     }
 
-    /// <summary>Hidden mode is about to go on or off: a picture of the window as it looks now, to take away with a wave.</summary>
-    private void OnHiddenSwitching(bool toSecret) => Switch.Hold(Deck);
+    /// <summary>
+    /// Hidden mode is about to go on or off: a picture of the window as it looks now, to take away with a wave. Of the
+    /// whole view, its own background too: parts of the window are see-through down to it (the top of a game's page),
+    /// and a picture without it would let the new look show through the old (two titles through each other).
+    /// </summary>
+    private void OnHiddenSwitching(bool toSecret) => Switch.Hold(this);
 
     /// <summary>
     /// The other look: at once, and when the old one was kept (<see cref="OnHiddenSwitching"/>), a wave of steam and light
