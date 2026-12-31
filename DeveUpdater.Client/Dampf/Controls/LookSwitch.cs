@@ -150,7 +150,7 @@ public sealed class LookSwitch : Control
             var wave = new EllipseGeometry(new Rect(_from.X - front, _from.Y - front, 2 * front, 2 * front));
             using (context.PushGeometryClip(new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(bounds), wave)))
             {
-                context.DrawImage(before, bounds);
+                DrawPicture(context, before, bounds);
                 if (front > 2)
                 {
                     double shade = front + 160;
@@ -230,6 +230,14 @@ public sealed class LookSwitch : Control
             context.DrawEllipse(Ring(0, 0, Color.FromArgb((byte)(200 * (1 - f)), 255, 255, 255), 0), null, _from, r, r);
         }
     }
+
+    /// <summary>
+    /// Draws all of <paramref name="picture"/> into <paramref name="into"/>. The part of a picture to draw is counted in
+    /// its pixels when it is drawn, while its Size is in the window's units: for a picture taken at 150% (a high-DPI
+    /// screen) that would be only two thirds of it, stretched over the window (the old look zoomed in, and out of place).
+    /// </summary>
+    internal static void DrawPicture(DrawingContext context, Bitmap picture, Rect into)
+        => context.DrawImage(picture, new Rect(0, 0, picture.PixelSize.Width, picture.PixelSize.Height), into);
 
     /// <summary>
     /// A round glow: clear inside <paramref name="inner"/>, <paramref name="color"/> at <paramref name="peak"/> (both

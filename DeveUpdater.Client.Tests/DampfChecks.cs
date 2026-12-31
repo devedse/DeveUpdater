@@ -35,6 +35,7 @@ internal static class DampfChecks
         Juice.Manual = true; // the pictures show exact moments
         DampfView.SteamAfterStart = TimeSpan.FromSeconds(0.5);
         TripChecks();
+        PictureChecks();
         var heard = new List<DeveUpdater.Client.Dampf.Sound.Sfx>();
         DeveUpdater.Client.Dampf.Sound.SoundBoard.Played += heard.Add;
         var clips = new List<string>();
@@ -719,6 +720,51 @@ internal static class DampfChecks
         linuxWindow.Close();
         Check(refused.IsEmpty, "to the end, every request about a game carried Dampf's ticket: " + string.Join(", ", refused.Take(3)));
         Console.WriteLine("All Dampf checks passed.");
+    }
+
+    /// <summary>
+    /// The picture of the old look that the wave takes away, on a screen at 150%: it covers the window exactly (it was
+    /// drawn zoomed in, with only two thirds of it stretched over the window). A picture that is red on its left 60% and
+    /// blue on the rest must be blue at 70% of the way across.
+    /// </summary>
+    private static void PictureChecks()
+    {
+        var two = new Grid { ColumnDefinitions = new ColumnDefinitions("120,80"), Width = 200, Height = 100 };
+        two.Children.Add(new Border { Background = Avalonia.Media.Brushes.Red });
+        var blue = new Border { Background = Avalonia.Media.Brushes.Blue };
+        Grid.SetColumn(blue, 1);
+        two.Children.Add(blue);
+        var host = new Window { Content = two, Width = 200, Height = 100 };
+        host.Show();
+        Pump();
+        using var picture = new RenderTargetBitmap(new PixelSize(300, 150), new Vector(144, 144)); // 150%
+        picture.Render(two);
+        using var shown = new RenderTargetBitmap(new PixelSize(200, 100));
+        using (var context = shown.CreateDrawingContext())
+        {
+            LookSwitch.DrawPicture(context, picture, new Rect(0, 0, 200, 100));
+        }
+
+        Avalonia.Media.Color At(int x, int y)
+        {
+            var pixel = new byte[4];
+            var pinned = System.Runtime.InteropServices.GCHandle.Alloc(pixel, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                shown.CopyPixels(new PixelRect(x, y, 1, 1), pinned.AddrOfPinnedObject(), 4, 4);
+            }
+            finally
+            {
+                pinned.Free();
+            }
+
+            return Avalonia.Media.Color.FromArgb(pixel[3], pixel[2], pixel[1], pixel[0]); // BGRA
+        }
+
+        host.Close();
+        var left = At(40, 50);
+        var right = At(140, 50);
+        Check(left.R > 200 && left.B < 60 && right.B > 200 && right.R < 60, $"on a screen at 150% the picture of the old look lines up with the window, not zoomed in (at 20%: {left}, at 70%: {right})");
     }
 
     /// <summary>
