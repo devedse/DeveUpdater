@@ -439,6 +439,54 @@ internal static class DampfChecks
         Settle(m => lowbeam.Mood != GameMood.Fresh, model);
         Check(lowbeam is { Status: "Ready to play", Mood: GameMood.Ready } && !model.IdleText.Contains("was updated", StringComparison.Ordinal), "once the player has looked at it, it is just ready to play again");
 
+        // Uninstall (in the ••• menu): it asks first; "Keep it" keeps it; "Uninstall" deletes its folder (read-only files
+        // and the saves the game kept there too), and the game stays in the list, not installed. Not while it runs.
+        {
+            string spare = Path.Combine(home.Path, "spare-games");
+            var other = NewModel(spare);
+            other.ShowLibrary();
+            Await(other.LoadGamesAsync());
+            Settle(m => m.Games.All(g => g.Main.State != ScreenState.Checking), other);
+            var hold = other.Games.Single(g => g.Name == "holdthegap");
+            Check(!hold.CanUninstall && hold.UninstallTip.Contains("not installed", StringComparison.Ordinal), "a game that is not installed cannot be uninstalled: " + hold.UninstallTip);
+            Await(hold.UpdateAsync(checkAll: false));
+            Settle(_ => hold.Main.State == ScreenState.UpToDate, other);
+            string folder = hold.Main.InstallDirectory;
+            Directory.CreateDirectory(Path.Combine(folder, "Saved"));
+            File.WriteAllText(Path.Combine(folder, "Saved", "slot1.sav"), "the player's progress");
+            File.SetAttributes(Directory.EnumerateFiles(folder, "*.exe").First(), FileAttributes.ReadOnly);
+            Check(hold.CanUninstall, "installed: it can be uninstalled");
+            var asking = hold.UninstallCommand.ExecuteAsync(null);
+            Settle(m => m.Question != null, other);
+            Check(other.Question is { Title: "Uninstall Hold the Gap?", Yes: "Uninstall", No: "Keep it" } question && question.Text.Contains(folder, StringComparison.Ordinal) && question.Text.Contains("save games", StringComparison.Ordinal),
+                "it asks first, and says what goes: " + other.Question?.Text);
+            other.AnswerNoCommand.Execute(null);
+            Await(asking);
+            Check(other.Question == null && Directory.Exists(folder) && hold.Main.Installed, "Keep it: nothing is deleted");
+            asking = hold.UninstallCommand.ExecuteAsync(null);
+            Settle(m => m.Question != null, other);
+            other.AnswerYesCommand.Execute(null);
+            Await(asking);
+            Check(!Directory.Exists(folder) && hold.Main.State == ScreenState.NotInstalled && other.Games.Contains(hold) && hold.LastUpdateText == null,
+                $"Uninstall: its folder is gone (read-only files and saves too), and it stays in the list, not installed: {hold.Status}");
+            Check(other.LogDays[0].Lines[0] is { Title: "Hold the Gap was uninstalled", Problem: false } uninstalled && uninstalled.Detail.Contains("freed", StringComparison.Ordinal),
+                "the log says so: " + other.LogDays[0].Lines[0].Detail);
+            Check(Directory.Exists(spare) && File.Exists(settings), "only the game's own folder went");
+
+            Await(hold.UpdateAsync(checkAll: false));
+            Settle(_ => hold.Main.State == ScreenState.UpToDate, other);
+            playing[hold.Main.InstallDirectory] = true;
+            Await(other.LookForRunningAsync());
+            Check(!hold.CanUninstall && hold.UninstallTip.Contains("running", StringComparison.Ordinal), "while it runs it cannot be uninstalled: " + hold.UninstallTip);
+            playing.Clear();
+            Await(other.LookForRunningAsync());
+            Check(GameViewModel.IsOwnFolder(Path.Combine(spare, "holdthegap"), spare) && !GameViewModel.IsOwnFolder(spare, spare)
+                && !GameViewModel.IsOwnFolder(Path.Combine(spare, "holdthegap", "Data"), spare) && !GameViewModel.IsOwnFolder(home.Path, spare)
+                && !GameViewModel.IsOwnFolder(Path.Combine(spare, "..", "elsewhere"), spare),
+                "Dampf only ever deletes a folder right in the games folder (not that folder, nothing below a game, nothing outside it)");
+            other.Stop();
+        }
+
         // Started again: no station (the ticket is kept), the games straight away.
         window.Close();
         var again = NewModel();
@@ -705,6 +753,13 @@ internal static class DampfChecks
         Pump();
         Check(!list.IsEffectivelyVisible && show.LogDays.Count > 0, "the Log page, without the games");
         Save(showWindow, output, "dampf-log");
+        show.ShowPageCommand.Execute(DampfPage.Library);
+        show.Selected = f;
+        var askedThere = show.AskAsync("Uninstall Friday Deploy?", @"This deletes D:\Dampf\Games\fridaydeploy (795 MB) from this PC, with everything in it: also save games and settings Friday Deploy keeps in its own folder. It stays in your list, so Install puts it back.", "Uninstall", "Keep it");
+        Juice.Step(1);
+        Save(showWindow, output, "dampf-uninstall", drift: false);
+        show.AnswerNoCommand.Execute(null);
+        Check(askedThere.IsCompleted && !askedThere.Result && show.Question == null, "the question card: Keep it answers no");
         show.ShowPageCommand.Execute(DampfPage.Library);
         Pump();
         Check(list.IsEffectivelyVisible, "and back in the library they are there again");

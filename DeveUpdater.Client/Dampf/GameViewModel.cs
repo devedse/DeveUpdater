@@ -71,7 +71,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     /// <summary>Waiting for another game's update to finish first.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(IsBusy))]
+    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(IsBusy), nameof(CanUninstall), nameof(UninstallTip))]
     private bool _isWaiting;
 
     /// <summary>Whether the update that is running (or waiting) is one Dampf started by itself.</summary>
@@ -85,7 +85,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     /// <summary>The line under the game's name in the list.</summary>
     /// <summary>The game is running (a program from its folder): it is not updated meanwhile (its files are in use).</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(ButtonTip), nameof(CanPress), nameof(CanCheckAll))]
+    [NotifyPropertyChangedFor(nameof(Status), nameof(StripText), nameof(Mood), nameof(ButtonText), nameof(ButtonTip), nameof(CanPress), nameof(CanCheckAll), nameof(CanUninstall), nameof(UninstallTip))]
     private bool _isRunning;
 
     /// <summary>Whether "Check all files" can be used: not while it updates or runs.</summary>
@@ -204,7 +204,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     public LogEntry? LastSuccess => _owner.LastSuccess(this);
 
     /// <summary>"Updated today at 16:37, by itself", for the "On this PC" plate; null when the log does not know.</summary>
-    public string? LastUpdateText => LastSuccess is { } last ? Did(last) + (last.ByItself ? ", by itself" : string.Empty) : null;
+    public string? LastUpdateText => Main.Installed && LastSuccess is { } last ? Did(last) + (last.ByItself ? ", by itself" : string.Empty) : null;
 
     /// <summary>"Updated today at 16:37" (or installed, repaired).</summary>
     private static string Did(LogEntry entry)
@@ -336,6 +336,100 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
         }
     }
 
+    /// <summary>Whether it can be uninstalled: installed, and not updating (or waiting to) nor running.</summary>
+    public bool CanUninstall => Main.Installed && !IsBusy && !IsRunning;
+
+    public string UninstallTip => !Main.Installed ? $"{DisplayName} is not installed on this PC."
+        : IsBusy ? $"{DisplayName} is updating: stop it first, or wait until it is done."
+        : IsRunning ? $"{DisplayName} is running: close it first."
+        : $"Deletes {DisplayName} from this PC (its folder, with everything in it). It stays in your list: Install puts it back. Asks first.";
+
+    /// <summary>
+    /// Deletes the game's folder from this PC (after asking), with everything in it, saves the game keeps there too. The
+    /// game stays in the list (not installed), and the log says so.
+    /// </summary>
+    [RelayCommand]
+    private async Task UninstallAsync()
+    {
+        if (!CanUninstall)
+        {
+            return;
+        }
+
+        string folder = Main.InstallDirectory;
+        if (!IsOwnFolder(folder, _owner.Library))
+        {
+            Main.Error = $"{folder} is not a game's own folder in {_owner.Library}, so Dampf does not delete it.";
+            return;
+        }
+
+        long size = await Task.Run(() => SizeOf(folder));
+        if (!await _owner.AskAsync(
+                $"Uninstall {DisplayName}?",
+                $"This deletes {folder} ({Format.Bytes(size)}) from this PC, with everything in it: also save games and settings {DisplayName} keeps in its own folder. It stays in your list, so Install puts it back.",
+                "Uninstall",
+                "Keep it"))
+        {
+            return;
+        }
+
+        if (!CanUninstall || await _owner.IsRunningAsync(this))
+        {
+            Main.Error = $"{DisplayName} is running or updating now, so it is not uninstalled.";
+            return;
+        }
+
+        Main.Error = null;
+        try
+        {
+            await Task.Run(() => DeleteFolder(folder));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Main.Error = $"Not everything could be deleted ({e.Message}). Is a file in the folder still open?";
+        }
+
+        if (!Directory.Exists(folder))
+        {
+            _owner.Uninstalled(this, size);
+        }
+
+        await Main.CheckAsync();
+    }
+
+    /// <summary>Whether <paramref name="folder"/> is a folder directly in the games folder (never that folder itself, nor anything else).</summary>
+    internal static bool IsOwnFolder(string folder, string library)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        string games = Path.TrimEndingDirectorySeparator(Path.GetFullPath(library));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return Path.GetFileName(full).Length > 0 && string.Equals(Path.GetDirectoryName(full), games, comparison);
+    }
+
+    private static long SizeOf(string folder)
+        => Directory.Exists(folder)
+            ? new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true }).Sum(f => f.Length)
+            : 0;
+
+    /// <summary>Deletes the folder, read-only files too (links inside it are removed, not followed).</summary>
+    private static void DeleteFolder(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+        {
+            if (File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+        }
+
+        Directory.Delete(folder, recursive: true);
+    }
+
     /// <summary>Waits for its turn (one game updates at a time), then updates.</summary>
     /// <param name="automatic">Dampf updates it by itself (the player's setting): quietly, with a single toot at the end.</param>
     public async Task UpdateAsync(bool checkAll, bool automatic = false)
@@ -407,6 +501,8 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
                 OnPropertyChanged(nameof(IsWorking));
                 OnPropertyChanged(nameof(ShowGauges));
                 OnPropertyChanged(nameof(CanCheckAll));
+                OnPropertyChanged(nameof(CanUninstall));
+                OnPropertyChanged(nameof(UninstallTip));
                 _owner.StateChanged(this, before, Main.State);
                 break;
             case nameof(MainViewModel.Progress):
@@ -420,6 +516,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
                 break;
             case nameof(MainViewModel.Installed):
                 OnPropertyChanged(nameof(CanPress));
+                OnPropertyChanged(nameof(CanUninstall));
+                OnPropertyChanged(nameof(UninstallTip));
+                OnPropertyChanged(nameof(LastUpdateText));
                 break;
             case nameof(MainViewModel.BuildText):
                 OnPropertyChanged(nameof(ServerText));

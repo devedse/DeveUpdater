@@ -41,13 +41,16 @@
           <Button x:Name="Primary" Classes="brass big" Content="{Binding ButtonText}" Command="{Binding PressCommand}" IsEnabled="{Binding CanPress}"
                   ToolTip.Tip="{Binding ButtonTip}" />
           <Button Grid.Column="1" Classes="iron" Width="56" Height="56" CornerRadius="11" Content="•••" FontSize="13"
-                  ToolTip.Tip="More: check every file, open the folder.">
+                  ToolTip.Tip="More: check every file, open the folder, uninstall.">
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
                 <MenuItem Header="Check all files" Command="{Binding CheckAllFilesCommand}" IsEnabled="{Binding CanCheckAll}"
                           ToolTip.Tip="Reads every file of the game and repairs what is damaged, downloading only what is needed." />
                 <MenuItem Header="Open the folder" Command="{Binding OpenFolderCommand}"
                           ToolTip.Tip="Opens the game's folder." />
+                <Separator />
+                <MenuItem Header="Uninstall…" Command="{Binding UninstallCommand}" IsEnabled="{Binding CanUninstall}"
+                          ToolTip.Tip="{Binding UninstallTip}" />
               </MenuFlyout>
             </Button.Flyout>
           </Button>

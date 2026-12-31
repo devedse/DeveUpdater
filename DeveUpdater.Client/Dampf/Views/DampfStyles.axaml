@@ -60,6 +60,27 @@
     <Setter Property="CornerRadius" Value="11" />
   </Style>
 
+  <!-- Red: for what cannot be undone (uninstalling). -->
+  <Style Selector="Button.danger">
+    <Setter Property="Background" Value="#c8402f" />
+    <Setter Property="Foreground" Value="#fff4f2" />
+    <Setter Property="BorderBrush" Value="#8f2519" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="Padding" Value="18,0" />
+    <Setter Property="Height" Value="38" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="#dc4b38" />
+    <Setter Property="Foreground" Value="#ffffff" />
+    <Setter Property="BorderBrush" Value="#8f2519" />
+  </Style>
+  <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="#a83425" />
+  </Style>
+
   <!-- Iron: everything else. -->
   <Style Selector="Button.iron">
     <Setter Property="Background" Value="{DynamicResource DampfIron}" />
@@ -95,7 +116,7 @@
     button itself keeps its place and size under the mouse (a transparent panel), so a press near its edge cannot squish
     it out from under the mouse (which flickered, and lost the click).
   -->
-  <Style Selector="Button.brass, Button.iron, Button.quiet, Button.nav">
+  <Style Selector="Button.brass, Button.iron, Button.quiet, Button.nav, Button.danger">
     <Setter Property="Template">
       <ControlTemplate>
         <Panel Background="Transparent">
@@ -115,17 +136,17 @@
       </ControlTemplate>
     </Setter>
   </Style>
-  <Style Selector="Button.brass /template/ ContentPresenter#PART_ContentPresenter, Button.iron /template/ ContentPresenter#PART_ContentPresenter, Button.quiet /template/ ContentPresenter#PART_ContentPresenter, Button.nav /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.brass /template/ ContentPresenter#PART_ContentPresenter, Button.iron /template/ ContentPresenter#PART_ContentPresenter, Button.quiet /template/ ContentPresenter#PART_ContentPresenter, Button.nav /template/ ContentPresenter#PART_ContentPresenter, Button.danger /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Transitions">
       <Transitions>
         <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="BackEaseOut" />
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="Button.brass:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.brass:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="RenderTransform" Value="scale(1.04)" />
   </Style>
-  <Style Selector="Button.brass:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.quiet:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.nav:pressed /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.brass:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.iron:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.quiet:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.nav:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="RenderTransform" Value="scale(0.92)" />
   </Style>
 

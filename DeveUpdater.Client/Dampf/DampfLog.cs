@@ -14,6 +14,9 @@ public enum LogKind
     /// <summary>Stopped by the player (what was downloaded is kept).</summary>
     Stopped,
     Failed,
+
+    /// <summary>Its folder was deleted by the player (the game stays in the list).</summary>
+    Uninstalled,
 }
 
 /// <summary>One line of Dampf's log: what happened to which game, when, and how much it took.</summary>
@@ -44,6 +47,9 @@ public sealed record LogEntry
 
     /// <summary>What went wrong (failed or stopped).</summary>
     public string? Problem { get; init; }
+
+    /// <summary>Uninstalled: the disk space it gave back.</summary>
+    public long Freed { get; init; }
 
     public bool Succeeded => Kind is LogKind.Installed or LogKind.Updated or LogKind.Repaired;
 }
@@ -146,6 +152,7 @@ public sealed record LogLine(string Title, string Detail, string Time, Avalonia.
             LogKind.Updated => $"{e.DisplayName} was updated",
             LogKind.Repaired => $"{e.DisplayName}: every file was checked",
             LogKind.Stopped => $"{e.DisplayName}: the update was stopped",
+            LogKind.Uninstalled => $"{e.DisplayName} was uninstalled",
             _ => $"{e.DisplayName}: the update failed",
         };
         var parts = new List<string> { e.ByItself ? "By itself" : "By you" };
@@ -160,6 +167,10 @@ public sealed record LogLine(string Title, string Detail, string Time, Avalonia.
                 : e.FromOwnFiles == 0 ? $"{Core.Format.Bytes(e.Downloaded)} downloaded"
                 : $"{Core.Format.Bytes(e.Downloaded)} downloaded, {Core.Format.Bytes(e.FromOwnFiles)} from your files");
         }
+        else if (e.Kind == LogKind.Uninstalled)
+        {
+            parts.Add($"{Core.Format.Bytes(e.Freed)} freed");
+        }
         else if (e.Problem != null)
         {
             parts.Add(e.Problem);
@@ -170,6 +181,6 @@ public sealed record LogLine(string Title, string Detail, string Time, Avalonia.
             parts.Add("took " + Core.Format.Duration(TimeSpan.FromSeconds(e.Seconds)));
         }
 
-        return new LogLine(title, string.Join(" · ", parts), $"{e.At.ToLocalTime():HH:mm}", icon, !e.Succeeded);
+        return new LogLine(title, string.Join(" · ", parts), $"{e.At.ToLocalTime():HH:mm}", icon, e.Kind is LogKind.Stopped or LogKind.Failed);
     }
 }

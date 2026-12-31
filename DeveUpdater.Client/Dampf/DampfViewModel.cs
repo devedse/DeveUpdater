@@ -23,6 +23,24 @@ public enum DampfPage
     Settings,
 }
 
+/// <summary>A question to the player, on a card over the window: a title, what it means, and the two answers.</summary>
+public sealed class DampfQuestion(string title, string text, string yes, string no)
+{
+    private readonly TaskCompletionSource<bool> _answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public string Title { get; } = title;
+
+    public string Text { get; } = text;
+
+    public string Yes { get; } = yes;
+
+    public string No { get; } = no;
+
+    internal Task<bool> Answered => _answer.Task;
+
+    internal void Answer(bool yes) => _answer.TrySetResult(yes);
+}
+
 /// <summary>What the window does for Dampf (keeps the view model testable).</summary>
 public interface IDampfView
 {
@@ -802,6 +820,44 @@ public sealed partial class DampfViewModel : ObservableObject
             game.Noted();
             OnPropertyChanged(nameof(IdleText));
         }
+    }
+
+    /// <summary>A game was uninstalled (by the player): a line in the log.</summary>
+    internal void Uninstalled(GameViewModel game, long freed)
+    {
+        _log.Add(new LogEntry { At = DateTimeOffset.Now, Game = game.Name, DisplayName = game.DisplayName, Kind = LogKind.Uninstalled, Freed = freed });
+        _log.MarkSeen(game.Name, DateTimeOffset.Now);
+        game.Noted();
+        RefreshLog();
+        OnPropertyChanged(nameof(IdleText));
+    }
+
+    // ---- Questions to the player (a card over the window) ----
+
+    /// <summary>The question on screen, or null.</summary>
+    [ObservableProperty]
+    private DampfQuestion? _question;
+
+    /// <summary>Asks the player (a card with two buttons); true when they choose <paramref name="yes"/>.</summary>
+    internal Task<bool> AskAsync(string title, string text, string yes, string no)
+    {
+        Question?.Answer(false);
+        var question = new DampfQuestion(title, text, yes, no);
+        Question = question;
+        return question.Answered;
+    }
+
+    [RelayCommand]
+    private void AnswerYes() => Answer(true);
+
+    [RelayCommand]
+    private void AnswerNo() => Answer(false);
+
+    private void Answer(bool yes)
+    {
+        var question = Question;
+        Question = null;
+        question?.Answer(yes);
     }
 
     /// <summary>Writes down how a game's update went (installed, updated, repaired, stopped or failed).</summary>

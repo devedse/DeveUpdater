@@ -196,6 +196,24 @@
     <!-- The station, before the first sign-in. -->
     <v:StationView IsVisible="{Binding IsSignIn}" />
 
+    <!-- A question to the player (such as: uninstall this game?), on a card over the window. -->
+    <Panel x:Name="Asking" IsVisible="{Binding Question, Converter={x:Static ObjectConverters.IsNotNull}}">
+      <Border Background="#b8080510" PointerPressed="OnShadePressed" />
+      <Border x:Name="QuestionCard" Width="480" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="16" Padding="30,26,30,24"
+              Background="{DynamicResource DampfPanel}" BorderBrush="{DynamicResource DampfLine}" BorderThickness="1" BoxShadow="0 30 70 0 #d0000000">
+        <StackPanel Spacing="14">
+          <TextBlock Classes="title" Text="{Binding Question.Title, FallbackValue=''}" FontSize="26" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding Question.Text, FallbackValue=''}" TextWrapping="Wrap" Foreground="{DynamicResource DampfFog}" LineHeight="21" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,6,0,0">
+            <Button x:Name="QuestionNo" Classes="iron" Content="{Binding Question.No, FallbackValue=''}" Command="{Binding AnswerNoCommand}"
+                    ToolTip.Tip="Leaves everything as it is." />
+            <Button Classes="danger" Content="{Binding Question.Yes, FallbackValue=''}" Command="{Binding AnswerYesCommand}"
+                    ToolTip.Tip="Goes ahead: this cannot be undone." />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Panel>
+
     <!-- The switch between the two looks: the old one, taken away by a wave from the little locomotive. -->
     <c:LookSwitch x:Name="Switch" />
 

@@ -154,6 +154,15 @@ public sealed partial class DampfView : UserControl
             case nameof(DampfViewModel.ShowsHidden):
                 ShowLook(_model!.ShowsHidden);
                 break;
+            case nameof(DampfViewModel.Question):
+                if (_model!.Question != null)
+                {
+                    Juice.Pop(QuestionCard, 0.85, 0.4);
+                    Juice.Rise(Asking, 0, 0.18);
+                    QuestionNo.Focus(); // Enter keeps it (Escape too); the other answer takes a deliberate click
+                }
+
+                break;
         }
     }
 
@@ -192,9 +201,19 @@ public sealed partial class DampfView : UserControl
         }
     }
 
+    /// <summary>A click beside the question: the careful answer.</summary>
+    private void OnShadePressed(object? sender, PointerPressedEventArgs e) => _model?.AnswerNoCommand.Execute(null);
+
     /// <summary>K, F and C held down together (in any order) switch hidden mode once; all three let go, and again.</summary>
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _model?.Question != null)
+        {
+            _model.AnswerNoCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key is not (Key.K or Key.F or Key.C))
         {
             return;

@@ -683,6 +683,7 @@ public sealed partial class MainViewModel : ObservableObject
             Speed = BuildSpeed = 0;
             StepText = null;
             Detail = plan.NothingToDo ? "Nothing needed to change." : $"Downloaded {Format.Bytes(plan.DownloadBytes)}; {Format.Bytes(plan.LocalBytes)} came from files you already had.";
+            Installed = true; // (until now only a check said so: a game just installed was not "installed" until the next)
             State = ScreenState.UpToDate;
             Status = "Up to date. Ready to play.";
             _context.RememberInstallDirectory(InstallDirectory);
