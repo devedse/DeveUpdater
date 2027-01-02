@@ -135,18 +135,22 @@ public static class BuildPaths
         string full = Path.Combine([root, .. path.Split('/')]);
 
         // Validate should rule this out; checked again on the result, because a file outside the folder must never be written.
-        string under = Path.GetFullPath(root);
+        // Only the shape of the paths counts here. A "~" is taken out first: Windows looks a name with one up on the disk
+        // (it may be a short name, like PROGRA~1), which made every such file about twenty times slower.
+        string under = Path.GetFullPath(Shape(root));
         if (!Path.EndsInDirectorySeparator(under))
         {
             under += Path.DirectorySeparatorChar;
         }
 
-        if (!Path.GetFullPath(full).StartsWith(under, StringComparison.Ordinal))
+        if (!Path.GetFullPath(Shape(full)).StartsWith(under, StringComparison.Ordinal))
         {
             throw new InvalidDataException($"Unsafe path in the build: '{path}' (it points outside the folder).");
         }
 
         return full;
+
+        static string Shape(string some) => some.Replace('~', '_');
     }
 
     /// <summary>The build path of <paramref name="fullPath"/> below <paramref name="root"/>: "Game/Binaries/Win64/Game.exe".</summary>

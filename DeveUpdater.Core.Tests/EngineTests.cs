@@ -497,6 +497,65 @@ public sealed class EngineTests
     }
 
     [TestMethod]
+    public async Task Installing_SaysHowFarItIs()
+    {
+        using var w = new World();
+        for (int i = 0; i < 8; i++)
+        {
+            w.Put($"f{i}.bin", TestFolder.Random(5_000, 300 + i));
+        }
+
+        w.Publish();
+        var seen = new List<UpdateProgress>();
+        using var engine = w.Engine();
+        engine.BeforeMove = _ => Thread.Sleep(60); // reports come at most ten times a second
+        await engine.UpdateAsync(progress: new SyncProgress(seen));
+        w.AssertInstalled();
+        var installing = seen.Where(p => p.Stage == UpdateStage.Installing).ToList();
+        Assert.IsGreaterThan(3, installing.Select(p => p.Done).Distinct().Count(), "not only the start and the end");
+        Assert.IsTrue(installing.Zip(installing.Skip(1)).All(p => p.First.Done <= p.Second.Done), "it never goes back: " + string.Join(", ", installing.Select(p => p.Done)));
+        Assert.IsTrue(installing.All(p => p.Total == 8 && p.Done <= 8), "counted in files");
+    }
+
+    [TestMethod]
+    public async Task Installing_CanBeStoppedBeforeTheFirstFileIsMoved_AndNothingIsDownloadedAgain()
+    {
+        using var w = new World();
+        w.Put("a.bin", TestFolder.Random(20_000, 320));
+        w.Put("b.bin", TestFolder.Random(20_000, 321));
+        w.Publish();
+        using var engine = w.Engine();
+        await engine.UpdateAsync();
+        string before = engine.State.Fingerprint!;
+        w.Put("a.bin", TestFolder.Random(20_000, 322));
+        w.Publish();
+
+        using var stop = new CancellationTokenSource();
+        bool moved = false;
+        engine.BeforeMove = _ => moved = true;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => engine.UpdateAsync(progress: new StopWhenInstalling(stop), token: stop.Token));
+        Assert.IsFalse(moved, "stopped before a file was moved");
+        Assert.AreEqual(before, engine.State.Fingerprint, "the old build is still there, whole");
+        Assert.AreEqual(InstallStatus.UpdateAvailable, (await engine.CheckAsync()).Status);
+
+        long served = w.Server.BytesServed;
+        await engine.UpdateAsync();
+        w.AssertInstalled();
+        Assert.AreEqual(served, w.Server.BytesServed, "what was downloaded is used");
+    }
+
+    private sealed class StopWhenInstalling(CancellationTokenSource stop) : IProgress<UpdateProgress>
+    {
+        public void Report(UpdateProgress value)
+        {
+            if (value.Stage == UpdateStage.Installing)
+            {
+                stop.Cancel();
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task AFileListNotSignedByTheServer_IsRefused()
     {
         using var w = new World();

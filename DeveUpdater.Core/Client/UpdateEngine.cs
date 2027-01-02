@@ -499,7 +499,8 @@ public sealed class UpdateEngine : IDisposable
 
             session.Set("installing");
             progress?.Report(new UpdateProgress(UpdateStage.Installing, 0, plan.Files.Count, "Putting the new files in place"));
-            Install(plan);
+            var installing = Throttle(progress);
+            Install(plan, (done, total) => installing(new UpdateProgress(UpdateStage.Installing, done, total, "Putting the new files in place")), token);
             _built = null;
             ReleaseLock();
             progress?.Report(new UpdateProgress(UpdateStage.Installing, plan.Files.Count, plan.Files.Count, "Done"));
@@ -784,11 +785,17 @@ public sealed class UpdateEngine : IDisposable
 
     // ---------------------------------------------------------------- installing
 
-    private void Install(UpdatePlan plan)
+    /// <param name="progress">How far it is: the first half is looking whether files are in use, the second moving the new ones.</param>
+    /// <param name="token">Stops it while nothing was changed yet; once files are being moved, it is finished.</param>
+    private void Install(UpdatePlan plan, Action<long, long> progress, CancellationToken token)
     {
         // Nothing is changed while the game still has one of the files open (Windows refuses to replace those).
-        foreach (var path in plan.Files.Select(f => f.File.Path).Concat(plan.Deletes))
+        var touched = plan.Files.Select(f => f.File.Path).Concat(plan.Deletes).ToList();
+        for (int i = 0; i < touched.Count; i++)
         {
+            token.ThrowIfCancellationRequested();
+            progress(i / 2, touched.Count);
+            string path = touched[i];
             string full = BuildPaths.Combine(InstallDirectory, path);
             if (File.Exists(full))
             {
@@ -807,7 +814,7 @@ public sealed class UpdateEngine : IDisposable
         // files were moved already).
         if (ReadJournal() is { } started && started.Journal.Fingerprint == plan.Fingerprint)
         {
-            FinishSwap(started.Journal, started.Index);
+            FinishSwap(started.Journal, started.Index, Moved);
             return;
         }
 
@@ -821,7 +828,9 @@ public sealed class UpdateEngine : IDisposable
         };
         AtomicFile.Write(TargetIndexPath, plan.IndexBytes);
         AtomicFile.Write(JournalPath, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(journal, DeveUpdaterJson.Default.SwapJournal));
-        FinishSwap(journal, plan.Index);
+        FinishSwap(journal, plan.Index, Moved);
+
+        void Moved(int done, int total) => progress((total + done) / 2, total);
     }
 
     /// <summary>
@@ -889,8 +898,10 @@ public sealed class UpdateEngine : IDisposable
     /// new state. Can be repeated from the start after an interruption at any point.
     /// </summary>
     /// <exception cref="FileInUseException">A file could not be replaced or deleted; the list stays, to finish it later.</exception>
-    private void FinishSwap(SwapJournal journal, BuildIndex index)
+    /// <param name="progress">Told how many of the list's files are done.</param>
+    private void FinishSwap(SwapJournal journal, BuildIndex index, Action<int, int>? progress = null)
     {
+        int total = journal.Deletes.Count + journal.Moves.Count, done = 0;
         bool ignoresCase = UpdatePlanner.IgnoresCase(InstallDirectory);
         var newPaths = index.Files.Select(f => f.Path).ToHashSet(ignoresCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
@@ -905,6 +916,7 @@ public sealed class UpdateEngine : IDisposable
             }
 
             RemoveEmptyParents(Path.GetDirectoryName(full)!);
+            progress?.Invoke(++done, total);
         }
 
         // 2. The new files. One that is no longer staged was either moved before an interruption (then it still has the
@@ -923,6 +935,8 @@ public sealed class UpdateEngine : IDisposable
             {
                 unsure.Add(path);
             }
+
+            progress?.Invoke(++done, total);
         }
 
         if (!OperatingSystem.IsWindows())

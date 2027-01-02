@@ -131,6 +131,10 @@ public sealed class IndexTests
         Assert.IsTrue(BuildPaths.IsValid("Game/..pak/x.y", out _));
         Assert.AreEqual(Path.Combine("/root", "a", "b"), BuildPaths.Combine("/root", "a/b"));
         Assert.AreEqual("a/b", BuildPaths.Relative("/root", Path.Combine("/root", "a", "b")));
+
+        // A "~" (a short name on Windows, like PROGRA~1) is part of the name like any other character, also in the folder's.
+        Assert.AreEqual(Path.Combine("/ro~1", "a~1", "b~2.pak"), BuildPaths.Combine("/ro~1", "a~1/b~2.pak"));
+        Assert.ThrowsExactly<InvalidDataException>(() => BuildPaths.Combine("/ro~1", "a~1/../../x~1"));
     }
 
     [TestMethod]
