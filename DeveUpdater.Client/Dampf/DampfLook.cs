@@ -63,6 +63,7 @@ public static class DampfLook
         ("DampfBrass", Solid("#d9a84e"), Solid("#c6a8ff")),
         ("DampfBrassLight", Solid("#f6d58b"), Solid("#e6dcff")),
         ("DampfMint", Solid("#7ed7a5"), Solid("#86e8c4")),
+        ("DampfRed", Solid("#e0503f"), Solid("#e0503f")),
         ("DampfBrassFace", Down(("#f6d58b", 0), ("#d9a84e", 0.55), ("#a8772c", 1)), Down(("#fbfaff", 0), ("#d6d0ea", 0.55), ("#9b92bb", 1))),
         ("DampfBrassHover", Down(("#ffe3a3", 0), ("#e9ba5e", 0.55), ("#b8863a", 1)), Down(("#ffffff", 0), ("#e6e1f5", 0.55), ("#aca3cb", 1))),
         ("DampfBrassPressed", Down(("#a8772c", 0), ("#d9a84e", 1)), Down(("#9b92bb", 0), ("#d6d0ea", 1))),

@@ -772,6 +772,8 @@ internal static class DampfChecks
         Settle(m => m.Games.All(g => g.Icon != null), linux);
         linux.Selected = linux.Games.Single(g => g.Name == "fridaydeploy");
         Save(linuxWindow, output, "dampf-linux");
+        linuxWindow.Hide(); // (not closed: see HiddenChecks)
+        TextChecks(NewModel(@"C:\Users\MaximilianFeatherstone\Downloads\Dampf\Games"), output);
         linuxWindow.Close();
         Check(refused.IsEmpty, "to the end, every request about a game carried Dampf's ticket: " + string.Join(", ", refused.Take(3)));
         Check(fake.AskedByWindow.IsEmpty, "to the end, no request was started on the window's thread (it could hold the window): " + string.Join(", ", fake.AskedByWindow.Distinct().Take(5)));
@@ -983,6 +985,177 @@ internal static class DampfChecks
         Keys();
         Juice.Step(3);
         Check(!model.ShowsHidden, "back to normal for the rest of these checks");
+    }
+
+    /// <summary>
+    /// Long names and folders: every text in the window can be read to its end, in the window's first and smallest size,
+    /// in both looks, while nothing happens and while a game updates. What does not fit gets smaller or goes on on the
+    /// next line; nothing is cut off or ends in "…".
+    /// </summary>
+    private static void TextChecks(DampfViewModel model, string output)
+    {
+        const string Tichmuv = "Legend of Tichmuv: The Thirteenth Month";
+        const string Endless = "The Extraordinarily Long Adventures of Bartholomew Featherstonehaugh in the Kingdom of Unpronounceable Places";
+        const string OneWord = "Donaudampfschifffahrtsgesellschaftskapitän";
+        model.ShowLibrary();
+        var window = new DampfWindow(model, minimized: false);
+        window.Show();
+        Quiet(window);
+        Await(model.LoadGamesAsync());
+        Settle(m => m.Games.Count == 3 && m.Games.All(g => g.Icon != null && g.Main.State != ScreenState.Checking), model);
+        var problems = new List<string>();
+
+        void Name(GameViewModel game, string name)
+        {
+            game.Info = game.Info! with { DisplayName = name, TotalSize = 11_342_926_122, PublishedAt = new DateTimeOffset(2026, 12, 30, 16, 37, 0, TimeSpan.Zero) };
+            game.Main.BuildText = "Build of 30 Dec 2026 16:37 · 11.3 GB · 12,306 files";
+            game.Main.InstallDirectory = Path.Combine(model.Library, name.Replace(":", string.Empty).Replace(' ', '-').ToLowerInvariant());
+            game.Main.Installed = true;
+            game.Main.State = ScreenState.UpToDate;
+            game.Main.Status = "Up to date. Ready to play.";
+        }
+
+        void Look(string when, bool picture = false)
+        {
+            foreach (var (size, width, height) in new[] { ("first size", 1220, 790), ("smallest size", 940, 620) })
+            {
+                window.Width = width;
+                window.Height = height;
+                for (int i = 0; i < 3; i++)
+                {
+                    Pump();
+                    Juice.Step(2); // (a game's page that just came is done sliding in)
+                }
+
+                Pump();
+                problems.AddRange(CutOff(window).Select(c => $"{when}, {size}: {c}"));
+                if (picture)
+                {
+                    Save(window, output, "dampf-long-" + when.Replace(' ', '-') + (width == 940 ? "-small" : string.Empty), drift: false);
+                }
+            }
+        }
+
+        var (one, two, three) = (model.Games[0], model.Games[1], model.Games[2]);
+        Name(one, Tichmuv);
+        Name(two, Endless);
+        Name(three, OneWord);
+        model.Selected = one;
+        Look("name", picture: true);
+        var title = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "Title" && t.IsEffectivelyVisible);
+        Check(title.TextLayout.TextLines.SkipLast(1).All(l => Tichmuv[l.FirstTextSourceIndex + l.Length - 1] is ' '), $"a long name goes on on the next line between two words ({title.TextLayout.TextLines.Count} lines at {title.FontSize})");
+        model.Selected = two;
+        Look("endless name", picture: true);
+        model.Selected = three;
+        Look("one word");
+        Name(three, "Lowbeam");
+        Look("short name");
+        Check(title.FontSize == 64 && title.TextLayout.TextLines.Count == 1, $"a short name is as big as ever ({title.FontSize})");
+
+        // While it updates, with the others waiting.
+        foreach (var game in new[] { one, two })
+        {
+            model.Selected = game;
+            game.Main.State = ScreenState.Working;
+            game.Main.StepText = "Step 3 of 4: Downloading, and building from the files you have";
+            game.Main.Status = "Downloading the parts you do not have yet";
+            game.Main.IsIndeterminate = false;
+            game.Main.Detail = "Downloading: 655 MB of 1.42 GB · 38 MB/s · about 21 s left";
+            game.Main.BuildDetail = "From your files: 7.0 GB of 9.9 GB · 410 MB/s · about 7 s left";
+            game.Main.Speed = 38 * 1024 * 1024;
+            game.Main.BuildSpeed = 410 * 1024 * 1024;
+            game.Report(new UpdateProgress(UpdateStage.Downloading, 460, 1000, game.Main.Status) { BuildDone = 710, BuildTotal = 1000 });
+            (game == one ? two : one).IsWaiting = three.IsWaiting = true;
+            Look(game == one ? "updating" : "endless updating", picture: true);
+            game.Main.State = ScreenState.UpToDate;
+            one.IsWaiting = two.IsWaiting = three.IsWaiting = false;
+        }
+
+        // A game that does not start, a question, the other pages, and a new Dampf: in both looks.
+        model.Selected = one;
+        one.Main.Error = $"The game could not be started: {one.Main.InstallDirectory}\\Binaries\\Win64\\Tichmuv-Win64-Shipping.exe is not there.";
+        foreach (bool hidden in new[] { false, true })
+        {
+            if (hidden)
+            {
+                model.SecretKeys();
+                Juice.Step(3);
+                window.View.FindControl<LookSwitch>("Switch")!.Release();
+                Name(one, Tichmuv); // (the list was made again)
+                Name(two, Endless);
+                Name(model.Games.Single(g => g.Hidden), Tichmuv);
+            }
+
+            string look = hidden ? "hidden mode" : "normal";
+            Look(look + " problem", picture: hidden);
+            one.Main.Error ??= "It does not start.";
+            Pump();
+            Check(window.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().Any(e => e.Classes.Contains("trouble") && e.IsEffectivelyVisible && e.Fill != null), $"a game that does not start has a red light in the list ({look})");
+            model.DampfUpdateText = "Dampf 1.0.143 is here";
+            Look(look + " new dampf", picture: hidden);
+            model.DampfUpdateText = "Dampf 1.0.143 could not be downloaded. Try again later";
+            Look(look + " dampf not downloaded");
+            model.DampfUpdateText = null;
+            foreach (var page in new[] { DampfPage.Settings, DampfPage.Log, DampfPage.Library })
+            {
+                model.ShowPageCommand.Execute(page);
+                Look($"{look} {page}");
+            }
+        }
+
+        var asked = model.AskAsync($"Uninstall {Endless}?", $"This deletes {two.Main.InstallDirectory} (11.3 GB) from this PC, with everything in it.", "Uninstall", "Keep it");
+        Look("question", picture: true);
+        model.AnswerNoCommand.Execute(null);
+        Check(asked.IsCompleted, "the question is answered");
+        model.SecretKeys();
+        Juice.Step(3);
+        window.Hide();
+        Check(problems.Count == 0, $"every text can be read to its end, also long names in a small window{string.Concat(problems.Distinct().Select(p => "\n    " + p))}");
+    }
+
+    /// <summary>The texts in the window that cannot be read to their end: shortened with "…", or sticking out of what they are in.</summary>
+    private static IEnumerable<string> CutOff(Window window)
+    {
+        foreach (var text in window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text)))
+        {
+            const double Slack = 1.5;
+            string what = $"'{text.Text}'";
+            if (text.TextLayout.TextLines.Any(l => l.HasCollapsed))
+            {
+                yield return what + " ends in …";
+                continue;
+            }
+
+            var needs = new Size(text.TextLayout.Width, text.TextLayout.Height);
+            if (needs.Width > text.Bounds.Width + Slack || needs.Height > text.Bounds.Height + Slack)
+            {
+                yield return $"{what} needs {needs}, has {text.Bounds.Size}";
+                continue;
+            }
+
+            // Between two lines there is a space, a hyphen, or the end of a folder's name; only a word longer than a line is broken.
+            string all = text.Text!;
+            if (text.TextLayout.TextLines.SkipLast(1).Select(l => l.FirstTextSourceIndex + l.Length).Any(end => end > 0 && end < all.Length && char.IsLetterOrDigit(all[end - 1]) && char.IsLetterOrDigit(all[end]))
+                && !all.Contains("Donaudampfschiff", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return what + " is broken in the middle of a word";
+                continue;
+            }
+
+            bool scrolls = false;
+            foreach (var around in text.GetVisualAncestors())
+            {
+                var at = text.TranslatePoint(default, around)!.Value;
+                bool wide = at.X < -Slack || at.X + needs.Width > around.Bounds.Width + Slack;
+                bool high = !scrolls && around is not Avalonia.Controls.Presenters.ScrollContentPresenter && (at.Y < -Slack || at.Y + needs.Height > around.Bounds.Height + Slack);
+                scrolls |= around is Avalonia.Controls.Presenters.ScrollContentPresenter; // what is below can be scrolled to
+                if (wide || high)
+                {
+                    yield return $"{what} at {at}, {needs}, sticks out of {around.GetType().Name} {(around as Control)?.Name} ({around.Bounds.Size})";
+                    break;
+                }
+            }
+        }
     }
 
     /// <summary>

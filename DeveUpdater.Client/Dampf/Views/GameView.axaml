@@ -23,7 +23,7 @@
             </Border>
           </Panel>
           <StackPanel Grid.Column="1" VerticalAlignment="Bottom" Spacing="10">
-            <TextBlock x:Name="Title" Classes="title" Text="{Binding DisplayName}" FontSize="64" TextTrimming="CharacterEllipsis" Margin="0,0,0,-6" />
+            <c:FittingText x:Name="Title" Classes="title" Text="{Binding DisplayName}" Largest="64" SmallestOnOneLine="48" Smallest="26" Room="136" Margin="0,0,0,-6" />
             <WrapPanel x:Name="FactsLine" ItemSpacing="22" LineSpacing="4">
               <Border Classes="hiddenMark" IsVisible="{Binding Hidden}" Padding="8,2"
                       ToolTip.Tip="Hidden from players: Dampf shows it only in hidden mode (K, F and C pressed together switch it on and off).">
@@ -82,7 +82,7 @@
           </Grid>
         </c:Plate>
 
-        <TextBlock Classes="problem" Text="{Binding Main.Error}" Margin="0,16,0,0" FontSize="14"
+        <TextBlock Classes="problem" Text="{Binding Main.Error, Converter={x:Static d:FolderText.Folder}}" Margin="0,16,0,0" FontSize="14"
                    IsVisible="{Binding Main.Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
         <!-- The build on the server, and the game on this PC. -->
@@ -96,7 +96,7 @@
           <c:Plate Grid.Column="1" Padding="22,18">
             <StackPanel>
               <TextBlock Classes="heading" Text="On this PC" />
-              <TextBlock Text="{Binding Main.InstallDirectory}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.85" />
+              <TextBlock Text="{Binding Main.InstallDirectory, Converter={x:Static d:FolderText.Folder}}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.85" />
               <TextBlock Text="{Binding LastUpdateText}" IsVisible="{Binding LastUpdateText, Converter={x:Static ObjectConverters.IsNotNull}}"
                          Foreground="{DynamicResource DampfFog}" FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap" />
               <WrapPanel Margin="-10,8,0,0">

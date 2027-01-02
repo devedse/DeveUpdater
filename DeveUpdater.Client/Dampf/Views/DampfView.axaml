@@ -16,12 +16,19 @@
   </UserControl.DataTemplates>
   <Grid>
     <!-- The games and the settings. -->
-    <Grid x:Name="Deck" RowDefinitions="58,14,*,14,74" IsVisible="{Binding !IsSignIn}">
+    <Grid x:Name="Deck" IsVisible="{Binding !IsSignIn}" Classes.newDampf="{Binding HasDampfUpdate}">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" MinHeight="58" />
+        <RowDefinition Height="14" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="14" />
+        <RowDefinition Height="Auto" MinHeight="74" />
+      </Grid.RowDefinitions>
       <!-- The header: Dampf, the pages, and news about Dampf itself (under a starry sky in hidden mode). -->
       <Border Background="{DynamicResource DampfHeader}">
         <Panel>
         <c:Stars IsVisible="{Binding ShowsHidden}" />
-        <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="16,0,18,0">
+        <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="0" Margin="16,0,18,0">
           <StackPanel x:Name="LogoArea" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Width="232" Background="Transparent" Cursor="Hand"
                       ToolTip.Tip="Toot!">
             <c:Locomotive x:Name="Logo" ShowTender="False" Width="62" Height="38" PuffSize="0.35" />
@@ -37,30 +44,10 @@
             <Button Classes="nav" Classes.on="{Binding IsSettings}" Content="Settings" Command="{Binding ShowPageCommand}" CommandParameter="{x:Static d:DampfPage.Settings}"
                     ToolTip.Tip="Updates, the tray, starting with the system, sound and smoke, and where games go." />
           </StackPanel>
-          <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-            <Border x:Name="HiddenBadge" Classes="hiddenBadge" IsVisible="{Binding ShowsHidden}" VerticalAlignment="Center"
-                    ToolTip.Tip="Hidden mode: the games that are hidden from players are shown too (marked Hidden). Press K, F and C together to go back to the normal games.">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-              <Panel Width="20" Height="20" VerticalAlignment="Center">
-                <Path Data="M1.5 10 C5 4 15 4 18.5 10 C15 16 5 16 1.5 10 Z" Stroke="#d9c8ff" StrokeThickness="1.6" />
-                <Ellipse Width="6.5" Height="6.5" Fill="#d9c8ff" HorizontalAlignment="Center" VerticalAlignment="Center" />
-              </Panel>
-                <TextBlock Text="Hidden games shown" Foreground="#efe6ff" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
-              </StackPanel>
-            </Border>
-            <Border IsVisible="{Binding HasDampfUpdate}" Background="#2a2315" BorderBrush="{DynamicResource DampfBrass}" BorderThickness="1" CornerRadius="8" Padding="12,0,4,0" Height="38">
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <TextBlock Text="{Binding DampfUpdateText}" VerticalAlignment="Center" FontWeight="SemiBold" />
-                <ProgressBar Width="80" Value="{Binding DampfUpdateProgress}" IsVisible="{Binding UpdatingDampf}" VerticalAlignment="Center"
-                             ToolTip.Tip="Downloading the new Dampf." />
-                <Button Classes="brass" Height="30" Padding="14,0" Content="Update Dampf" Command="{Binding UpdateDampfCommand}" VerticalAlignment="Center"
-                        IsVisible="{Binding !UpdatingDampf}"
-                        ToolTip.Tip="Downloads the new Dampf and starts it. Your games are not touched." />
-              </StackPanel>
-            </Border>
-            <TextBlock Classes="fog" Text="{Binding ServerText}" VerticalAlignment="Center" FontSize="13" />
-            <Button x:Name="SoundButton" Classes="iron" Width="40" Height="36" Padding="0" CornerRadius="18" Command="{Binding ToggleSoundCommand}"
-                    HorizontalContentAlignment="Center" ToolTip.Tip="{Binding SoundTip}">
+          <!-- (from the right: what comes last gets what is left, on more than one line in a small window) -->
+          <DockPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,4,0,4">
+            <Button x:Name="SoundButton" DockPanel.Dock="Right" Classes="iron" Width="40" Height="36" Padding="0" CornerRadius="18" Command="{Binding ToggleSoundCommand}"
+                    HorizontalContentAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="{Binding SoundTip}">
               <Panel Width="22" Height="22">
                 <Path Data="M3 9 h4 l5 -4 v14 l-5 -4 h-4 z" Fill="{DynamicResource DampfSteam}" />
                 <Path Data="M15.5 8.5 a4.5 4.5 0 0 1 0 7 M18 6 a8 8 0 0 1 0 12" Stroke="{DynamicResource DampfBrass}" StrokeThickness="2" StrokeLineCap="Round"
@@ -68,7 +55,30 @@
                 <Path Data="M15 9 l6 6 M21 9 l-6 6" Stroke="#ff8a7a" StrokeThickness="2.2" StrokeLineCap="Round" IsVisible="{Binding !Sound}" />
               </Panel>
             </Button>
-          </StackPanel>
+            <Border x:Name="HiddenBadge" DockPanel.Dock="Left" Classes="hiddenBadge" IsVisible="{Binding ShowsHidden}" VerticalAlignment="Center" Margin="0,0,12,0"
+                    ToolTip.Tip="Hidden mode: the games that are hidden from players are shown too (marked Hidden). Press K, F and C together to go back to the normal games.">
+              <StackPanel Orientation="Horizontal">
+              <Panel Width="20" Height="20" VerticalAlignment="Center">
+                <Path Data="M1.5 10 C5 4 15 4 18.5 10 C15 16 5 16 1.5 10 Z" Stroke="#d9c8ff" StrokeThickness="1.6" />
+                <Ellipse Width="6.5" Height="6.5" Fill="#d9c8ff" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Panel>
+                <TextBlock Classes="lessUrgent" Text="Hidden games shown" Foreground="#efe6ff" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" Margin="8,0,0,0" />
+              </StackPanel>
+            </Border>
+            <Border DockPanel.Dock="Left" IsVisible="{Binding HasDampfUpdate}" Background="#2a2315" BorderBrush="{DynamicResource DampfBrass}" BorderThickness="1" CornerRadius="8"
+                    Padding="12,2,4,2" MinHeight="38" VerticalAlignment="Center" Margin="0,0,12,0">
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <TextBlock Text="{Binding DampfUpdateText}" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="220" />
+                <ProgressBar Grid.Column="1" Width="80" Value="{Binding DampfUpdateProgress}" IsVisible="{Binding UpdatingDampf}" VerticalAlignment="Center"
+                             ToolTip.Tip="Downloading the new Dampf." />
+                <Button Grid.Column="2" Classes="brass" Height="30" Padding="14,0" Content="Update Dampf" Command="{Binding UpdateDampfCommand}" VerticalAlignment="Center"
+                        IsVisible="{Binding !UpdatingDampf}"
+                        ToolTip.Tip="Downloads the new Dampf and starts it. Your games are not touched." />
+              </Grid>
+            </Border>
+            <TextBlock Classes="fog lessUrgent" Text="{Binding ServerText, Converter={x:Static d:FolderText.Address}}" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap"
+                       TextAlignment="Right" Margin="0,0,12,0" ToolTip.Tip="The server your games come from." />
+          </DockPanel>
         </Grid>
         </Panel>
       </Border>
@@ -78,7 +88,7 @@
         <!-- The games (not on the settings page). -->
         <DockPanel x:Name="GamesList" Width="264" Background="{DynamicResource DampfPanel}" IsVisible="{Binding IsLibrary}">
           <StackPanel DockPanel.Dock="Bottom" Margin="18,12,18,16" Spacing="4">
-            <TextBlock Text="{Binding Library}" FontWeight="SemiBold" FontSize="12.5" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Library}" />
+            <TextBlock Text="{Binding Library, Converter={x:Static d:FolderText.Folder}}" FontWeight="SemiBold" FontSize="12.5" TextWrapping="Wrap" ToolTip.Tip="The folder with your games." />
             <TextBlock Classes="fog" Text="{Binding FreeSpaceText}" FontSize="12.5" />
           </StackPanel>
           <TextBlock DockPanel.Dock="Top" Classes="fog" Text="Your games" FontWeight="SemiBold" FontSize="13" Margin="18,16,18,8" />
@@ -97,20 +107,20 @@
                               ToolTip.Tip="Hidden from players: only shown in hidden mode (K, F and C).">
                         <TextBlock Text="Hidden" Foreground="#d9c8ff" />
                       </Border>
-                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
                     </DockPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Grid Classes="state" ColumnDefinitions="Auto,*" ColumnSpacing="6">
                       <Ellipse Width="7" Height="7" VerticalAlignment="Center"
                                Classes.ready="{Binding Mood, Converter={x:Static d:MoodIs.Ready}}"
                                Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
                                Classes.busy="{Binding Mood, Converter={x:Static d:MoodIs.Busy}}"
                                Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}"
                                Classes.fresh="{Binding Mood, Converter={x:Static d:MoodIs.Fresh}}" />
-                      <TextBlock Text="{Binding Status}" FontSize="12.5" TextTrimming="CharacterEllipsis"
+                      <TextBlock Grid.Column="1" Text="{Binding Status}" FontSize="12.5" TextWrapping="Wrap"
                                  Classes.news="{Binding Mood, Converter={x:Static d:MoodIs.News}}"
                                  Classes.trouble="{Binding Mood, Converter={x:Static d:MoodIs.Trouble}}"
                                  Classes.fresh="{Binding Mood, Converter={x:Static d:MoodIs.Fresh}}" />
-                    </StackPanel>
+                    </Grid>
                     <c:PipeBar Height="7" Lively="False" Value="{Binding Main.Progress}" IsVisible="{Binding IsWorking}" Margin="0,4,0,0"
                                ToolTip.Tip="How far its update is." />
                   </StackPanel>
@@ -149,12 +159,12 @@
               <Style Selector="TextBlock">
                 <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
               </Style>
-              <Style Selector="StackPanel > StackPanel > TextBlock">
+              <Style Selector="Grid.state > TextBlock">
                 <Setter Property="Foreground" Value="{DynamicResource DampfFog}" />
               </Style>
-              <Style Selector="StackPanel > StackPanel > TextBlock.news"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
-              <Style Selector="StackPanel > StackPanel > TextBlock.trouble"><Setter Property="Foreground" Value="#ff8a7a" /></Style>
-              <Style Selector="StackPanel > StackPanel > TextBlock.fresh"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
+              <Style Selector="Grid.state > TextBlock.news"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
+              <Style Selector="Grid.state > TextBlock.trouble"><Setter Property="Foreground" Value="#ff8a7a" /></Style>
+              <Style Selector="Grid.state > TextBlock.fresh"><Setter Property="Foreground" Value="{DynamicResource DampfBrass}" /></Style>
             </ListBox.Styles>
           </ListBox>
         </DockPanel>
@@ -184,11 +194,11 @@
                            Clear="{Binding Busy.SignalClear, FallbackValue=False}" Running="{Binding HasBusy}"
                            Pace="{Binding Busy.SpeedNeedle, FallbackValue=0}" GangPace="{Binding Busy.BuildNeedle, FallbackValue=0}"
                            ToolTip.Tip="An update builds the line to the new version. The ground crew lays the bed while Dampf looks at the files you have; the track gang lays the rails while the new parts are downloaded and built from your own files. Once the line is finished the signal clears, and the train runs over it while the new files are put in place." />
-          <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="300" Spacing="2">
-            <TextBlock IsVisible="{Binding HasBusy}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding Busy.StripText}" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="300" MaxWidth="480" Spacing="2" Margin="0,4">
+            <TextBlock IsVisible="{Binding HasBusy}" FontWeight="SemiBold" TextWrapping="Wrap" Text="{Binding Busy.StripText}" />
             <TextBlock Classes="fog" Text="{Binding Busy.SpeedText}" IsVisible="{Binding HasBusy}" FontSize="12.5" />
-            <TextBlock Classes="fog" Text="{Binding LineText}" IsVisible="{Binding LineText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="12.5" />
-            <TextBlock Classes="fog" Text="{Binding IdleText}" IsVisible="{Binding !HasBusy}" />
+            <TextBlock Classes="fog" Text="{Binding LineText}" IsVisible="{Binding LineText, Converter={x:Static ObjectConverters.IsNotNull}}" FontSize="12.5" TextWrapping="Wrap" />
+            <TextBlock Classes="fog" Text="{Binding IdleText}" IsVisible="{Binding !HasBusy}" TextWrapping="Wrap" />
           </StackPanel>
         </Grid>
         </Panel>
@@ -205,7 +215,7 @@
               Background="{DynamicResource DampfPanel}" BorderBrush="{DynamicResource DampfLine}" BorderThickness="1" BoxShadow="0 30 70 0 #d0000000">
         <StackPanel Spacing="14">
           <TextBlock Classes="title" Text="{Binding Question.Title, FallbackValue=''}" FontSize="26" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding Question.Text, FallbackValue=''}" TextWrapping="Wrap" Foreground="{DynamicResource DampfFog}" LineHeight="21" />
+          <TextBlock Text="{Binding Question.Text, Converter={x:Static d:FolderText.Folder}, FallbackValue=''}" TextWrapping="Wrap" Foreground="{DynamicResource DampfFog}" LineHeight="21" />
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,6,0,0">
             <Button x:Name="QuestionNo" Classes="iron" Content="{Binding Question.No, FallbackValue=''}" Command="{Binding AnswerNoCommand}"
                     ToolTip.Tip="Leaves everything as it is." />

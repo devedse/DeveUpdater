@@ -49,6 +49,15 @@ public sealed partial class DampfView : UserControl
         };
     }
 
+    /// <summary>Below this width, news about Dampf itself does not fit beside the rest of the header.</summary>
+    private const double Small = 1180;
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        Deck.Classes.Set("small", e.NewSize.Width < Small);
+    }
+
     /// <summary>The smoke over everything.</summary>
     public SmokeLayer SmokeLayer => Smoke;
 

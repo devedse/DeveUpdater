@@ -14,6 +14,7 @@
     <Style Selector="TextBlock.what">
       <Setter Property="FontSize" Value="14.5" />
       <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="TextWrapping" Value="Wrap" />
       <Setter Property="Foreground" Value="{DynamicResource DampfSteam}" />
     </Style>
     <Style Selector="TextBlock.what.problem">

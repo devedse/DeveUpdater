@@ -99,7 +99,7 @@
       <c:Plate Classes="section">
         <StackPanel Spacing="10">
           <TextBlock Classes="heading" Text="Where the games are" Margin="0" />
-          <TextBlock Text="{Binding Library}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.9" />
+          <TextBlock Text="{Binding Library, Converter={x:Static d:FolderText.Folder}}" TextWrapping="Wrap" Foreground="{DynamicResource DampfSteam}" Opacity="0.9" />
           <TextBlock Classes="explain" Text="{Binding FreeSpaceText}" />
           <TextBlock Classes="explain" Text="Every game goes into this folder, each in its own folder. To use another one, change gamesFolder in Dampf's settings file and start Dampf again. Games in the old folder are not moved: move them along yourself, or Dampf installs them again." />
           <TextBlock Classes="explain" Text="{Binding SettingsFile, StringFormat='Settings file: {0}'}" />

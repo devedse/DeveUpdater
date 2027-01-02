@@ -215,6 +215,11 @@
     <Setter Property="RenderTransform" Value="translateX(5px)" />
   </Style>
 
+  <!-- News about Dampf itself in a small window: the server's name and the badge's words make room for it. -->
+  <Style Selector="Grid.small.newDampf TextBlock.lessUrgent">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+
   <!-- Plates (the boxes on a game's page) in the cab's colours. -->
   <Style Selector="c|Plate">
     <Setter Property="Background" Value="{DynamicResource DampfPlate}" />
