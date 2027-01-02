@@ -373,7 +373,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             return;
         }
 
-        if (!CanUninstall || await _owner.IsRunningAsync(this))
+        if (!CanUninstall || await _owner.IsRunningAsync(this) || Main.IsStarting)
         {
             Main.Error = $"{DisplayName} is running or updating now, so it is not uninstalled.";
             return;
@@ -434,9 +434,9 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
     /// <param name="automatic">Dampf updates it by itself (the player's setting): quietly, with a single toot at the end.</param>
     public async Task UpdateAsync(bool checkAll, bool automatic = false)
     {
-        if (IsBusy || IsRunning)
+        if (IsBusy || IsRunning || Main.IsStarting)
         {
-            return; // a game that runs is not updated: its files are in use
+            return; // a game that runs (or is being started) is not updated: its files are in use
         }
 
         Automatic = automatic;
@@ -448,7 +448,7 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
             await _owner.Line.WaitAsync(waiting.Token);
             got = true;
             IsWaiting = false;
-            if (await _owner.IsRunningAsync(this))
+            if (await _owner.IsRunningAsync(this) || Main.IsStarting)
             {
                 return; // started meanwhile (from a shortcut): it waits until it is closed
             }

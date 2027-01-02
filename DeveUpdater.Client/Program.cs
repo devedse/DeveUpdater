@@ -49,6 +49,7 @@ internal static class Program
         }
         finally
         {
+            Dampf.DiskQueue.Finish(TimeSpan.FromSeconds(10)); // the last settings and log lines are on the disk
             Dampf.OneDampf.Release();
         }
     }

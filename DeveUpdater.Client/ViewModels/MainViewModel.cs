@@ -451,7 +451,10 @@ public sealed partial class MainViewModel : ObservableObject
 
             // The game's build is asked for at the same time as the downloader's own questions (a newer downloader? one
             // for this PC's processor?), not after them.
-            var checking = engine.CheckAsync();
+            // Not on the window's thread: it first finishes an install that was interrupted half-way, and moving a big
+            // game's files into place takes a while (the window stood still).
+            var checker = engine;
+            var checking = Task.Run(() => checker.CheckAsync());
             _ = checking.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default); // awaited below, unless this closes first
 
             // Not after its new version could not take its place: that would only download and restart again.
@@ -481,8 +484,8 @@ public sealed partial class MainViewModel : ObservableObject
                 {
                     _platform = other.Platform;
                     engine.Dispose();
-                    engine = NewEngine(key);
-                    check = await engine.CheckAsync();
+                    var another = engine = NewEngine(key);
+                    check = await Task.Run(() => another.CheckAsync());
                 }
                 else
                 {
@@ -533,7 +536,7 @@ public sealed partial class MainViewModel : ObservableObject
             Fail(e);
 
             // Only when the server could not be reached: an answer such as "unknown app" or a server error is shown as it is.
-            if (IsOffline(e) && CanPlayOffline())
+            if (IsOffline(e) && await Task.Run(CanPlayOffline))
             {
                 Status = "Could not reach the server. You can still play the version you have.";
                 Offline = true;
@@ -616,7 +619,7 @@ public sealed partial class MainViewModel : ObservableObject
                 _cancel?.Cancel();
                 break;
             case ScreenState.UpToDate or ScreenState.WaitingForBuild:
-                Play();
+                await PlayAsync();
                 break;
             case ScreenState.NotInstalled or ScreenState.UpdateAvailable or ScreenState.NeedsRepair:
                 await UpdateAsync(checkAll: false);
@@ -676,7 +679,7 @@ public sealed partial class MainViewModel : ObservableObject
             using var engine = TakeEngine(await _context.PublicKeyAsync(cancel.Token));
             Directory.CreateDirectory(InstallDirectory);
             var progress = new Progress<UpdateProgress>(OnProgress);
-            var plan = await engine.UpdateAsync(checkAll, progress, cancel.Token);
+            var plan = await Task.Run(() => engine.UpdateAsync(checkAll, progress, cancel.Token), cancel.Token);
             LastRun = new UpdateRun(plan.DownloadBytes, plan.LocalBytes, checkAll, Stopped: false, Problem: null);
             Progress = 100;
             IsIndeterminate = false;
@@ -778,13 +781,28 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private void Play()
+    /// <summary>Whether the game is being started: a second press does not start it twice, and Dampf leaves its files alone.</summary>
+    internal bool IsStarting { get; private set; }
+
+    private async Task PlayAsync()
     {
+        if (IsStarting)
+        {
+            return;
+        }
+
+        IsStarting = true;
         try
         {
+            // Not on the window's thread: Windows starts a program only after its virus scanner has looked at it, which
+            // takes seconds for a big game that was just downloaded.
             using var engine = NewEngine(_context.PublicKey ?? []);
-            engine.FinishInterruptedInstall(); // an install that was interrupted half-way is finished before the game starts
-            if (engine.Launch() is not { } game)
+            var started = await Task.Run(() =>
+            {
+                engine.FinishInterruptedInstall(); // an install that was interrupted half-way is finished before the game starts
+                return engine.Launch();
+            });
+            if (started is not { } game)
             {
                 Error = "Nobody has said yet which program starts this game. Whoever uploads it can: deveupdater upload … --launch <the game's program> (the uploader's page explains it).";
                 return;
@@ -803,6 +821,10 @@ public sealed partial class MainViewModel : ObservableObject
         catch (Exception e)
         {
             Error = $"The game could not be started: {Message(e)}";
+        }
+        finally
+        {
+            IsStarting = false;
         }
     }
 

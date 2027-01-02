@@ -108,6 +108,7 @@ public sealed partial class DampfViewModel : ObservableObject
         }
 
         _handler = handler;
+        DiskQueue.Finish(TimeSpan.FromSeconds(10)); // (the checks start one after another: what the last one saved is read here)
         _log = new DampfLog(Path.Combine(_dataDirectory, "log.json"));
         _newMain = newMain ?? (c => new MainViewModel(c) { Handler = handler });
         _settings = Scrub(DampfSettings.TryLoad(_settingsPath, out var problem) ?? new DampfSettings());
@@ -262,7 +263,8 @@ public sealed partial class DampfViewModel : ObservableObject
         try
         {
             using var server = NewServer();
-            string ticket = await server.SignInAsync(Password, CancellationToken.None);
+            string password = Password;
+            string ticket = await Task.Run(() => server.SignInAsync(password, CancellationToken.None));
             Password = string.Empty;
             Change(s => s with { Server = _context.Server.AbsoluteUri, Ticket = ticket });
             SoundBoard.Play(Sfx.TootToot);
@@ -455,7 +457,7 @@ public sealed partial class DampfViewModel : ObservableObject
             try
             {
                 using var server = NewServer();
-                list = await server.GetGamesAsync(ticket, ThisPc, CancellationToken.None, all: true); // the hidden ones too (shown in hidden mode)
+                list = await Task.Run(() => server.GetGamesAsync(ticket, ThisPc, CancellationToken.None, all: true)); // the hidden ones too (shown in hidden mode)
                 ListProblem = null;
             }
             catch (WrongPasswordException e)
@@ -474,7 +476,11 @@ public sealed partial class DampfViewModel : ObservableObject
             var known = list?.Select(a => new KnownGame { Name = a.Name, DisplayName = a.DisplayName, Hidden = a.Hidden }).ToList() ?? _settings.Games?.ToList() ?? [];
             if (list != null)
             {
-                Change(s => s with { Games = known });
+                if (_settings.Games is not { } last || !known.SequenceEqual(last))
+                {
+                    Change(s => s with { Games = known }); // (not every minute: only when something changed)
+                }
+
                 _infos = list;
             }
 
@@ -601,16 +607,22 @@ public sealed partial class DampfViewModel : ObservableObject
             return;
         }
 
-        game.Sound = await GameArt.LoadSoundAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "sounds"), _handler, _settings.Ticket, CancellationToken.None);
+        string? ticket = _settings.Ticket;
+        game.Sound = await Task.Run(() => GameArt.LoadSoundAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "sounds"), _handler, ticket, CancellationToken.None));
     }
 
     private async Task LoadArtAsync(GameViewModel game)
     {
-        var icon = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, _settings.Ticket, CancellationToken.None);
+        string? ticket = _settings.Ticket;
+        var (icon, haze) = await Task.Run(async () =>
+        {
+            var loaded = await GameArt.LoadIconAsync(_context.Server, game.Name, Path.Combine(_dataDirectory, "icons"), _handler, ticket, CancellationToken.None);
+            return (loaded, loaded == null ? null : GameArt.Haze(loaded));
+        });
         if (icon != null)
         {
             game.Icon = icon;
-            game.Haze = GameArt.Haze(icon);
+            game.Haze = haze;
         }
     }
 
@@ -1050,7 +1062,7 @@ public sealed partial class DampfViewModel : ObservableObject
         try
         {
             using var server = NewServer();
-            _update = await SelfUpdate.FindUpdateAsync(_context, server, CancellationToken.None);
+            _update = await Task.Run(() => SelfUpdate.FindUpdateAsync(_context, server, CancellationToken.None));
         }
         catch (Exception e) when (e is UpdateException or HttpRequestException or OperationCanceledException or IOException)
         {
@@ -1303,30 +1315,54 @@ public sealed partial class DampfViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Changes the settings: reads the file first (so what someone changed in it meanwhile stays), changes only this,
-    /// and saves. A file that cannot be read is left alone (the change then lasts until Dampf closes).
+    /// Changes the settings: at once for the window, and in the file away from its thread (see <see cref="DiskQueue"/>),
+    /// where the file is read first (so what someone changed in it meanwhile stays), only this is changed, and it is
+    /// saved. A file that cannot be read is left alone (the change then lasts until Dampf closes).
     /// </summary>
     private void Change(Func<DampfSettings, DampfSettings> change)
     {
-        var before = _settings;
-        var onDisk = DampfSettings.TryLoad(_settingsPath, out var problem);
-        if (problem != null)
+        Use(Placed(change(_settings)));
+        var now = _settings;
+        int number = ++_changes;
+        DiskQueue.Add(() =>
         {
-            _settings = change(_settings);
-            SettingsProblem = $"{DampfSettings.FileName} could not be read ({problem}), so Dampf leaves it as it is; this change lasts until Dampf closes.";
-        }
-        else
-        {
-            var changed = change(onDisk is { } read ? Scrub(read) : _settings);
-            _settings = changed with { GamesFolder = DampfSettings.Relative(changed.GamesFolder, _baseDirectory) };
-            _settings.Save(_settingsPath);
-        }
+            var onDisk = DampfSettings.TryLoad(_settingsPath, out var problem);
+            var saved = now;
+            if (problem == null)
+            {
+                saved = Placed(change(onDisk is { } read ? Scrub(read) : now));
+                saved.Save(_settingsPath);
+            }
 
-        if (before.Ticket != _settings.Ticket)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (problem != null)
+                {
+                    SettingsProblem = $"{DampfSettings.FileName} could not be read ({problem}), so Dampf leaves it as it is; this change lasts until Dampf closes.";
+                }
+                else if (number == _changes)
+                {
+                    Use(saved); // with what someone changed in the file (unless there is a newer change: that one brings it)
+                }
+            });
+        });
+    }
+
+    /// <summary>How many times the settings were changed (so the last change's outcome is the one that counts).</summary>
+    private int _changes;
+
+    private void Use(DampfSettings settings)
+    {
+        var before = _settings;
+        _settings = settings;
+        if (before.Ticket != settings.Ticket)
         {
             OnPropertyChanged(nameof(NeedsPassword));
         }
     }
+
+    /// <summary>A games folder below Dampf's is written relative to it.</summary>
+    private DampfSettings Placed(DampfSettings settings) => settings with { GamesFolder = DampfSettings.Relative(settings.GamesFolder, _baseDirectory) };
 
     /// <summary>A sign-in (and list of games) for another server does not count here.</summary>
     private DampfSettings Scrub(DampfSettings settings)
@@ -1341,6 +1377,7 @@ public sealed partial class DampfViewModel : ObservableObject
     {
         try
         {
+            DiskQueue.Finish(TimeSpan.FromSeconds(5)); // the editor shows the last change too
             if (!File.Exists(_settingsPath))
             {
                 _settings.Save(_settingsPath);

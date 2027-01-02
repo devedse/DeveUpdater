@@ -107,18 +107,23 @@ public sealed class DampfLog(string path)
         Save();
     }
 
+    /// <summary>Writes the log as it is now, away from the window's thread (see <see cref="DiskQueue"/>).</summary>
     private void Save()
     {
-        try
+        var now = new DampfLogFile { Entries = [.. _file.Entries], Seen = new(_file.Seen) };
+        DiskQueue.Add(() =>
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path + ".new", JsonSerializer.Serialize(_file, DampfJson.Default.DampfLogFile));
-            File.Move(path + ".new", path, overwrite: true);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Only a log: kept in memory until it can be written.
-        }
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path + ".new", JsonSerializer.Serialize(now, DampfJson.Default.DampfLogFile));
+                File.Move(path + ".new", path, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Only a log: kept in memory until it can be written.
+            }
+        });
     }
 
     private static DampfLogFile Read(string path)

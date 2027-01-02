@@ -66,7 +66,7 @@ internal static class DampfChecks
         Publish("nightline");
 
         catalog.Tick(now.AddMinutes(30));
-        var fake = new FakeServer(catalog) { HonorPlatform = true };
+        var fake = new FakeServer(catalog) { HonorPlatform = true, OnWindowThread = Dispatcher.UIThread.CheckAccess };
         bool offline = false, passwordChanged = false;
         string ticket = Core.Dampf.TicketFor(Password);
         using var gate = new ManualResetEventSlim(true);
@@ -234,7 +234,7 @@ internal static class DampfChecks
         // The right one: two toots, steam from the whistle, and off it goes; then the games.
         model.Password = Password;
         Await(model.SignInCommand.ExecuteAsync(null));
-        Check(station.Leaving && DampfSettings.Load(settings).Ticket == ticket, "the right password: the ticket is kept (not the password) and the train leaves");
+        Check(station.Leaving && Saved(settings).Ticket == ticket, "the right password: the ticket is kept (not the password) and the train leaves");
         string? frames = Environment.GetEnvironmentVariable("DAMPF_FRAMES");
         if (frames != null)
         {
@@ -400,7 +400,7 @@ internal static class DampfChecks
         model.Tray = true;
         model.Tray = false;
         model.StartsWithSystem = true;
-        Check(!model.StartsWithSystem && model.SettingsProblem != null && !DampfSettings.Load(settings).StartWithSystem,
+        Check(!model.StartsWithSystem && model.SettingsProblem != null && !Saved(settings).StartWithSystem,
             "a development build does not start with the system, and says why: " + model.SettingsProblem);
 
         // Updating by itself, once turned on: a new build of Lowbeam is downloaded without asking.
@@ -513,14 +513,14 @@ internal static class DampfChecks
 
         // Sound off: the sad goodbye, then quiet; and on again.
         again.Sound = false;
-        Check(!DeveUpdater.Client.Dampf.Sound.SoundBoard.Enabled && !DampfSettings.Load(settings).Sound, "the sound can be turned off (after one last sad poot)");
+        Check(!DeveUpdater.Client.Dampf.Sound.SoundBoard.Enabled && !Saved(settings).Sound, "the sound can be turned off (after one last sad poot)");
         again.ToggleSoundCommand.Execute(null);
         Check(DeveUpdater.Client.Dampf.Sound.SoundBoard.Enabled && again.Sound, "and on again");
 
         // The password changed on the server: back to the station, and it says why.
         passwordChanged = true;
         Await(again.LoadGamesAsync());
-        Check(again.IsSignIn && again.SignInProblem != null && DampfSettings.Load(settings).Ticket == null, "a changed password: back to the station: " + again.SignInProblem);
+        Check(again.IsSignIn && again.SignInProblem != null && Saved(settings).Ticket == null, "a changed password: back to the station: " + again.SignInProblem);
         passwordChanged = false;
 
         // No server: the games from last time, still playable.
@@ -774,6 +774,7 @@ internal static class DampfChecks
         Save(linuxWindow, output, "dampf-linux");
         linuxWindow.Close();
         Check(refused.IsEmpty, "to the end, every request about a game carried Dampf's ticket: " + string.Join(", ", refused.Take(3)));
+        Check(fake.AskedByWindow.IsEmpty, "to the end, no request was started on the window's thread (it could hold the window): " + string.Join(", ", fake.AskedByWindow.Distinct().Take(5)));
         Console.WriteLine("All Dampf checks passed.");
     }
 
@@ -956,7 +957,7 @@ internal static class DampfChecks
         }
 
         Save(window, output, "dampf-hidden");
-        Check(DampfSettings.Load(settings) is { ShowHidden: true }, "hidden mode is kept in dampf-settings.json");
+        Check(Saved(settings) is { ShowHidden: true }, "hidden mode is kept in dampf-settings.json");
 
         // A restart: still in hidden mode.
         var again = newModel();
@@ -975,7 +976,7 @@ internal static class DampfChecks
         Keys();
         Check(!model.ShowsHidden && model.Games.All(g => g.Name != "nightline") && !DampfLook.IsSecret(window.View), "the keys again: the normal games and look");
         Wave("off", picture: 0.75);
-        Check(DampfSettings.Load(settings) is { ShowHidden: false }, "and that is kept too");
+        Check(Saved(settings) is { ShowHidden: false }, "and that is kept too");
         Keys();
         Check(model.ShowsHidden && model.Games.Any(g => g.Name == "nightline"), "and again: hidden mode");
         Juice.Step(3);
@@ -1145,11 +1146,11 @@ internal static class DampfChecks
         new DampfSettings { GamesFolder = Path.Combine(folder, "MyGames") }.Save(file);
         var context0 = new ClientContext { App = Core.Dampf.Name, DisplayName = Core.Dampf.DisplayName, Server = FakeServer.Address, ProgramDirectory = null };
         var normalised = new DampfViewModel(context0, file);
-        Check(DampfSettings.Load(file).GamesFolder == "MyGames" && normalised.Library == Path.Combine(folder, "MyGames"),
+        Check(Saved(file).GamesFolder == "MyGames" && normalised.Library == Path.Combine(folder, "MyGames"),
             "a full path below Dampf's folder in the file becomes relative when Dampf starts (the same folder)");
         new DampfSettings { GamesFolder = Path.Combine(root, "Elsewhere") }.Save(file);
         _ = new DampfViewModel(context0, file);
-        Check(DampfSettings.Load(file).GamesFolder == Path.Combine(root, "Elsewhere"), "one elsewhere is left as it is");
+        Check(Saved(file).GamesFolder == Path.Combine(root, "Elsewhere"), "one elsewhere is left as it is");
 
         new DampfSettings().Save(file);
         string text = File.ReadAllText(file);
@@ -1162,14 +1163,26 @@ internal static class DampfChecks
         Check(model.Library == Path.Combine(folder, "Games"), "the games go into Games next to Dampf: " + model.Library);
         File.WriteAllText(file, File.ReadAllText(file).Replace("\"gamesFolder\": \"Games\"", "\"gamesFolder\": \"D:\\\\Spiele\"", StringComparison.Ordinal));
         model.UpdateGames = true;
-        var after = DampfSettings.TryLoad(file, out _)!;
+        var after = Saved(file);
         Check(after.GamesFolder == @"D:\Spiele" && after.UpdateGames, "a setting changed in Dampf keeps what was changed in the file meanwhile");
         Check(new DampfViewModel(context, file).Library == DampfSettings.ResolveFolder(@"D:\Spiele", folder), "and the next start uses the new games folder");
+
+        // The disk is busy (a big game being installed): Dampf goes on at once, and the change is written when it can be.
+        using (var busy = new ManualResetEventSlim())
+        {
+            DiskQueue.Add(busy.Wait);
+            model.UpdateGames = false;
+            Check(!model.UpdateGames && DampfSettings.Load(file).UpdateGames, "a setting changes at once, also when the disk takes its time");
+            busy.Set();
+            Check(!Saved(file).UpdateGames, "and it is saved when the disk is ready");
+        }
 
         // A file with a typo is left alone, and Dampf says why.
         File.WriteAllText(file, "{ \"gamesFolder\": \"Games\", oops }");
         var broken = new DampfViewModel(context, file);
         broken.Smoke = false;
+        DiskQueue.Finish(TimeSpan.FromMinutes(1));
+        Pump();
         Check(broken.SettingsProblem != null && File.ReadAllText(file) == "{ \"gamesFolder\": \"Games\", oops }", "a file that cannot be read is not overwritten, and Dampf says so: " + broken.SettingsProblem);
 
         // The settings of an earlier Dampf (in app data) move next to Dampf once, so the password is not asked again.
@@ -1243,6 +1256,13 @@ internal static class DampfChecks
         {
             strip.Animate = false;
         }
+    }
+
+    /// <summary>The settings file, once what Dampf saves in the background is in it.</summary>
+    private static DampfSettings Saved(string file)
+    {
+        Check(DiskQueue.Finish(TimeSpan.FromMinutes(1)), "what Dampf saves is written");
+        return DampfSettings.Load(file);
     }
 
     private static void Pump()

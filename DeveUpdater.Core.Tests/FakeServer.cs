@@ -34,8 +34,19 @@ internal sealed class FakeServer(AppCatalog catalog) : HttpMessageHandler
     /// </summary>
     public bool HonorPlatform { get; set; }
 
+    /// <summary>Whether this is the window's thread (the client's checks set it): a request started there can hold the window.</summary>
+    public Func<bool>? OnWindowThread { get; set; }
+
+    /// <summary>The requests that were started on the window's thread.</summary>
+    public ConcurrentQueue<string> AskedByWindow { get; } = new();
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (OnWindowThread?.Invoke() == true)
+        {
+            AskedByWindow.Enqueue(request.RequestUri!.AbsolutePath);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         if (Intercept?.Invoke(request) is { } intercepted)
         {
