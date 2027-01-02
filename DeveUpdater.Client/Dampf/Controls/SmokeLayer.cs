@@ -30,7 +30,7 @@ public enum PuffKind
 /// </summary>
 /// <remarks>
 /// The puffs live and are drawn on the render thread (a composition visual, <see cref="Steamworks"/>), at the screen's
-/// own refresh rate: whatever the window's own thread is busy with (a progress report, a layout), the smoke keeps
+/// own refresh rate (up to about 80 a second): whatever the window's own thread is busy with (a progress report, a layout), the smoke keeps
 /// moving smoothly. This control only sends it messages: "puff here", the settings, and (in tests) "move on by".
 /// </remarks>
 public sealed class SmokeLayer : Control
@@ -191,7 +191,7 @@ public sealed class SmokeLayer : Control
 
     private void SendSettings() => _visual?.SendHandlerMessage(new Steamworks.Settings(_isOn, _ambient && _steaming, _wind, _animate, DampfLook.IsSecret(this)));
 
-    /// <summary>The smoke itself, on the render thread: every puff, moved and drawn once per screen refresh.</summary>
+    /// <summary>The smoke itself, on the render thread: every puff, moved and drawn as the screen refreshes.</summary>
     private sealed class Steamworks : CompositionCustomVisualHandler
     {
         public sealed record Puffs(Point At, PuffKind Kind, double Strength, Vector? Direction);
@@ -233,6 +233,15 @@ public sealed class SmokeLayer : Control
         private bool _isOn = true, _ambient = true, _animate = true, _running, _secret;
         private double _wind = 14, _untilCloud = 1.5;
 
+        /// <summary>
+        /// Smoke moves at most about 80 times a second: it is soft and slow, and on a 240 Hz screen drawing it for every
+        /// refresh is three times the work for the same picture.
+        /// </summary>
+        private static readonly TimeSpan Shortest = TimeSpan.FromMilliseconds(11.5);
+
+        private TimeSpan _moved;
+        private Rect _area;
+
         public override void OnMessage(object message)
         {
             switch (message)
@@ -268,10 +277,45 @@ public sealed class SmokeLayer : Control
                 return;
             }
 
-            Move(_clock.Tick(CompositionNow));
-            Invalidate();
+            if (CompositionNow - _moved >= Shortest || CompositionNow < _moved)
+            {
+                _moved = CompositionNow;
+                Move(_clock.Tick(CompositionNow));
+                Redraw();
+            }
+
             Run();
         }
+
+        /// <summary>
+        /// Draws again only where there is smoke, or was: a puff from the status bar's little train (which puffs as long
+        /// as a game downloads) does not draw the whole window again.
+        /// </summary>
+        private void Redraw()
+        {
+            var area = default(Rect);
+            foreach (var p in _puffs)
+            {
+                double r = Reach(p) + 2;
+                var puff = new Rect(p.X - r, p.Y - r, 2 * r, 2 * r);
+                area = area == default ? puff : area.Union(puff);
+            }
+
+            if (_area != default)
+            {
+                Invalidate(_area);
+            }
+
+            if (area != default && area != _area)
+            {
+                Invalidate(area);
+            }
+
+            _area = area;
+        }
+
+        /// <summary>How far a puff is drawn from its middle.</summary>
+        private static double Reach(in Puff p) => p.Kind == PuffKind.Spark ? p.Radius * 2.2 : p.Radius;
 
         /// <summary>Asks for the next frame while there is something to move.</summary>
         private void Run()
@@ -403,7 +447,7 @@ public sealed class SmokeLayer : Control
                     continue;
                 }
 
-                double r = p.Kind == PuffKind.Spark ? p.Radius * 2.2 : p.Radius;
+                double r = Reach(p);
                 context.DrawEllipse(brushes[(int)p.Kind][p.Shade][step], null, new Point(p.X, p.Y), r, r);
             }
         }

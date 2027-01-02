@@ -153,9 +153,17 @@ public sealed class LookSwitch : Control
             20 + (random.NextDouble() * 110),
             1.4 + (random.NextDouble() * 2.6),
             random.NextDouble() * Math.Tau)).ToArray();
+        double drawn = -1;
         Juice.Animate(this, "switch", seconds, t =>
         {
-            _t = t;
+            // The whole window is drawn again, with a wall of steam: about 80 times a second is as smooth as it gets, and
+            // a third of the work on a 240 Hz screen.
+            if (t > 0 && t < 1 && (t - drawn) * seconds < 0.0115)
+            {
+                return;
+            }
+
+            _t = drawn = t;
             InvalidateVisual();
         }, done: Release);
 

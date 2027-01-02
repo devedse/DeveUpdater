@@ -54,5 +54,14 @@ internal static class Program
         }
     }
 
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+    /// <summary>
+    /// How much graphics memory the drawing may keep for the next frame (it is only used when it is needed). Avalonia's
+    /// own limit is 28 MB, less than two layers the size of a 2560 × 1600 window: every frame of a big window threw its
+    /// layers away and made them again, and the graphics driver kept more and more of them (over a gigabyte after an
+    /// hour of hidden mode).
+    /// </summary>
+    private const long GraphicsMemory = 256L * 1024 * 1024;
+
+    public static AppBuilder BuildAvaloniaApp()
+        => AppBuilder.Configure<App>().UsePlatformDetect().With(new SkiaOptions { MaxGpuResourceSizeBytes = GraphicsMemory }).LogToTrace();
 }

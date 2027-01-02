@@ -2,12 +2,15 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
+using Avalonia.Threading;
 
 namespace DeveUpdater.Client.Dampf.Controls;
 
 /// <summary>
 /// A night sky behind the header and the status bar in hidden mode: small stars that twinkle, and now and then a
-/// shooting star. Only moves while it is shown (and the sky is the same every time: the stars have their places).
+/// shooting star. Only moves while it is shown (and the sky is the same every time: the stars have their places), and
+/// then <see cref="Rate"/> times a second: twinkling needs no more, and drawing it at every refresh of a fast screen
+/// (240 a second) kept a processor core and the graphics busy for as long as hidden mode was on.
 /// </summary>
 public sealed class Stars : Control
 {
@@ -17,15 +20,20 @@ public sealed class Stars : Control
     private static readonly IBrush[] Light = Enumerable.Range(0, Steps).Select(i => (IBrush)new ImmutableSolidColorBrush(Color.Parse("#efe6ff"), (double)i / (Steps - 1))).ToArray();
     private static readonly IBrush[] Warm = Enumerable.Range(0, Steps).Select(i => (IBrush)new ImmutableSolidColorBrush(Color.Parse("#ffd9f2"), (double)i / (Steps - 1))).ToArray();
 
-    private readonly FrameClock _clock = new();
+    /// <summary>How many times a second the sky moves; a shooting star, which goes fast, twice as often.</summary>
+    private const double Rate = 20;
+
+    private readonly DispatcherTimer _timer;
+    private long _last;
     private (double X, double Y, double Size, double Speed, double Phase, bool Warm)[] _stars = [];
     private double _time, _untilShooting = 4;
     private (double X, double Y, double Age)? _shooting;
-    private bool _running;
 
     public Stars()
     {
         IsHitTestVisible = false;
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1 / Rate) };
+        _timer.Tick += (_, _) => Move();
     }
 
     public int Count
@@ -38,6 +46,12 @@ public sealed class Stars : Control
     {
         base.OnAttachedToVisualTree(e);
         Run();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _timer.Stop();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -56,36 +70,42 @@ public sealed class Stars : Control
 
     private void Run()
     {
-        if (_running || !IsEffectivelyVisible || TopLevel.GetTopLevel(this) is not { } top)
+        if (!_timer.IsEnabled && IsEffectivelyVisible && TopLevel.GetTopLevel(this) != null)
         {
+            _last = Environment.TickCount64;
+            _timer.Start();
+        }
+    }
+
+    private void Move()
+    {
+        if (!IsEffectivelyVisible)
+        {
+            _timer.Stop(); // out of hidden mode: started again when it is shown
             return;
         }
 
-        _running = true;
-        top.RequestAnimationFrame(now =>
+        long now = Environment.TickCount64;
+        double seconds = Math.Min((now - _last) / 1000.0, FrameClock.Longest);
+        _last = now;
+        if (TopLevel.GetTopLevel(this) is Window { WindowState: WindowState.Minimized } or { IsVisible: false })
         {
-            _running = false;
-            if (!IsEffectivelyVisible)
-            {
-                _clock.Reset();
-                return;
-            }
+            return; // minimised or in the tray: the sky waits
+        }
 
-            double seconds = _clock.Tick(now);
-            _time += seconds;
-            if (_shooting is { } s)
-            {
-                _shooting = s.Age + seconds > 0.9 ? null : (s.X, s.Y, s.Age + seconds);
-            }
-            else if ((_untilShooting -= seconds) <= 0)
-            {
-                _untilShooting = 7 + (Random.Shared.NextDouble() * 9);
-                _shooting = (Bounds.Width * (0.15 + (Random.Shared.NextDouble() * 0.6)), Bounds.Height * Random.Shared.NextDouble() * 0.4, 0);
-            }
+        _time += seconds;
+        if (_shooting is { } s)
+        {
+            _shooting = s.Age + seconds > 0.9 ? null : (s.X, s.Y, s.Age + seconds);
+        }
+        else if ((_untilShooting -= seconds) <= 0)
+        {
+            _untilShooting = 7 + (Random.Shared.NextDouble() * 9);
+            _shooting = (Bounds.Width * (0.15 + (Random.Shared.NextDouble() * 0.6)), Bounds.Height * Random.Shared.NextDouble() * 0.4, 0);
+        }
 
-            InvalidateVisual();
-            Run();
-        });
+        _timer.Interval = TimeSpan.FromSeconds(1 / (_shooting == null ? Rate : 2 * Rate));
+        InvalidateVisual();
     }
 
     public override void Render(DrawingContext context)
