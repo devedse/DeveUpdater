@@ -132,7 +132,11 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
 
     public string ButtonTip => IsWaiting ? "Another game is updating first; this one starts right after it. Click to take it out of the line."
         : IsRunning && Main.State != ScreenState.Working ? $"{DisplayName} is running. It is not updated while it runs (its files are in use): close it, and an update waiting for it starts (by itself, when Dampf updates games by itself)."
+        : CanPlay ? $"{Main.ButtonTip} A double-click on it in the list does the same."
         : Main.ButtonTip;
+
+    /// <summary>Whether the big button says Play.</summary>
+    public bool CanPlay => !IsWaiting && !IsRunning && (Main.State == ScreenState.UpToDate || (Main.State == ScreenState.WaitingForBuild && Main.Installed));
 
     public bool CanPress => Main.State != ScreenState.Checking && !(Main.State == ScreenState.WaitingForBuild && !Main.Installed) && !(IsRunning && Main.State != ScreenState.Working);
 
@@ -317,6 +321,12 @@ public sealed partial class GameViewModel : ObservableObject, IViewServices
                 break;
         }
     }
+
+    /// <summary>
+    /// A double-click in the list: starts the game, as Play does. Only that: it does not install a game, and it does not stop
+    /// an update (the big button says what it does; a double-click does not).
+    /// </summary>
+    public Task PlayAsync() => CanPlay ? PressAsync() : Task.CompletedTask;
 
     /// <summary>Reads every file and repairs what is damaged (in the line like an update).</summary>
     [RelayCommand]

@@ -94,7 +94,7 @@
           <TextBlock DockPanel.Dock="Top" Classes="fog" Text="Your games" FontWeight="SemiBold" FontSize="13" Margin="18,16,18,8" />
           <TextBlock DockPanel.Dock="Top" Classes="problem" Text="{Binding ListProblem}" FontSize="12" Margin="18,0,18,8"
                      IsVisible="{Binding ListProblem, Converter={x:Static ObjectConverters.IsNotNull}}" />
-          <ListBox Classes="games" ItemsSource="{Binding Games}" SelectedItem="{Binding Selected}">
+          <ListBox Classes="games" ItemsSource="{Binding Games}" SelectedItem="{Binding Selected}" DoubleTapped="OnGamesDoubleTapped">
             <ListBox.ItemTemplate>
               <DataTemplate DataType="d:GameViewModel">
                 <Grid Classes="line" ColumnDefinitions="44,*" ColumnSpacing="12">

@@ -210,6 +210,15 @@ public sealed partial class DampfView : UserControl
         }
     }
 
+    /// <summary>A double-click on a game in the list starts it (beside the games, or on the scroll bar, it does nothing).</summary>
+    private void OnGamesDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is GameViewModel game)
+        {
+            _ = game.PlayAsync();
+        }
+    }
+
     /// <summary>A click beside the question: the careful answer.</summary>
     private void OnShadePressed(object? sender, PointerPressedEventArgs e) => _model?.AnswerNoCommand.Execute(null);
 

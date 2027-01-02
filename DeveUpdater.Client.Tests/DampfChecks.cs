@@ -439,6 +439,8 @@ internal static class DampfChecks
         Settle(m => lowbeam.Mood != GameMood.Fresh, model);
         Check(lowbeam is { Status: "Ready to play", Mood: GameMood.Ready } && !model.IdleText.Contains("was updated", StringComparison.Ordinal), "once the player has looked at it, it is just ready to play again");
 
+        DoubleClickChecks(window, model, lowbeam, playing);
+
         // Uninstall (in the ••• menu): it asks first; "Keep it" keeps it; "Uninstall" deletes its folder (read-only files
         // and the saves the game kept there too), and the game stays in the list, not installed. Not while it runs.
         {
@@ -1226,6 +1228,71 @@ internal static class DampfChecks
         }
 
         Check(over && flips == 0, $"a game's line under the mouse at its very edge stays under the mouse (no flicker; changed {flips} times)");
+        window.MouseMove(new Point(-50, -50));
+        Pump();
+    }
+
+    /// <summary>
+    /// A double-click on a game in the list starts it, also when another one was selected; a single click only selects it.
+    /// A game that is not installed, runs already, or has an update waiting is left alone. (The test's games are no real
+    /// programs: that one was started shows by the system refusing it.)
+    /// </summary>
+    private static void DoubleClickChecks(DampfWindow window, DampfViewModel model, GameViewModel ready, IDictionary<string, bool> playing)
+    {
+        bool launched = false;
+        model.Launched += _ => launched = true;
+        var other = model.Games.First(g => g != ready);
+
+        // Clicks on the game's name this many times, and tells whether it was started.
+        bool Clicked(GameViewModel game, int times)
+        {
+            launched = false;
+            ready.Main.Error = other.Main.Error = null;
+            Settle(_ => true, model);
+            var name = window.GetVisualDescendants().OfType<ListBoxItem>().Single(i => i.DataContext == game).GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == game.DisplayName);
+            var at = name.TranslatePoint(new Point(12, name.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(at);
+            for (int i = 0; i < times; i++)
+            {
+                window.MouseDown(at, Avalonia.Input.MouseButton.Left);
+                window.MouseUp(at, Avalonia.Input.MouseButton.Left);
+            }
+
+            var until = DateTime.UtcNow.AddSeconds(times == 2 && game == ready && game.CanPlay ? 30 : 0.7); // (0.7: longer than a double-click may take, for the next one)
+            while (!(launched || game.Main.Error != null) && DateTime.UtcNow < until)
+            {
+                Pump();
+            }
+
+            Check(model.Selected == game, $"a click on {game.DisplayName} selects it");
+            return launched || game.Main.Error != null;
+        }
+
+        model.Selected = other;
+        Check(ready.CanPlay && !Clicked(ready, 1), "one click on a game does not start it");
+        Thread.Sleep(600);
+        model.Selected = other;
+        Check(Clicked(ready, 2), "a double-click on a game in the list starts it: " + (ready.Main.Error ?? "started"));
+        Settle(_ => !ready.Main.IsStarting, model);
+        ready.Main.Error = null;
+
+        playing[ready.Main.InstallDirectory] = true;
+        Await(model.RefreshAsync());
+        Check(ready.IsRunning && !Clicked(ready, 2), "not when it runs already");
+        playing.Clear();
+        Await(model.RefreshAsync());
+        Settle(_ => !ready.IsRunning, model);
+
+        var (state, installed) = (other.Main.State, other.Main.Installed);
+        foreach (var not in new[] { ScreenState.NotInstalled, ScreenState.UpdateAvailable })
+        {
+            other.Main.State = not;
+            Thread.Sleep(600);
+            Check(!Clicked(other, 2) && other.Main.State == not && !other.IsBusy, $"a double-click on a game that cannot be played yet does nothing ({not})");
+        }
+
+        (other.Main.State, other.Main.Installed) = (state, installed);
+        model.Selected = ready;
         window.MouseMove(new Point(-50, -50));
         Pump();
     }
